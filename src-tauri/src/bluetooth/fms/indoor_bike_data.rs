@@ -3,6 +3,8 @@ use enum_map::{Enum, enum_map, EnumMap};
 use serde::Serialize;
 use crate::bluetooth::byte_utility::{is_flag_set_u8, get_as_u8, get_as_u16, get_as_u32};
 
+use super::fitness_machine_service::FitnessMachineService;
+
 
 #[derive(Debug, Clone, Serialize)]
 pub struct IndoorBikeData {
@@ -17,7 +19,7 @@ pub struct IndoorBikeData {
 }
 
 #[repr(u8)]
-#[derive(Debug, Sequence, Enum, PartialEq, PartialOrd)]
+#[derive(Debug, Sequence, Enum, PartialEq, PartialOrd, Copy, Clone)]
 pub enum IndoorBikeDataFlags {
     InstantaneousSpeed = 0,
     AverageSpeed = 1, 
@@ -61,9 +63,10 @@ fn get_data_field_size_bytes(data_flag: &IndoorBikeDataFlags) -> usize {
  */
 fn get_data_start_idx(available_fields: &EnumMap<IndoorBikeDataFlags, bool>, flag: IndoorBikeDataFlags) -> usize {
     all::<IndoorBikeDataFlags>()
-        .filter(|f| 
-            f < &flag && 
-            available_fields[IndoorBikeDataFlags::from_usize(f.into_usize())]
+        .filter(|f| {
+            let f2: IndoorBikeDataFlags = f.to_owned();
+            f2 < flag && available_fields[f2]
+        }
         )
         .map(|f| get_data_field_size_bytes(&f))
         .sum::<usize>() + FLAGS_SIZE
