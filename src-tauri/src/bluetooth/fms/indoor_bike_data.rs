@@ -3,8 +3,6 @@ use enum_map::{Enum, enum_map, EnumMap};
 use serde::Serialize;
 use crate::bluetooth::byte_utility::{is_flag_set_u8, get_as_u8, get_as_u16, get_as_u32};
 
-use super::fitness_machine_service::FitnessMachineService;
-
 
 #[derive(Debug, Clone, Serialize)]
 pub struct IndoorBikeData {
