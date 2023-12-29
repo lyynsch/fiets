@@ -2,18 +2,21 @@ use std::error::Error;
 
 use btleplug::api::{Peripheral as _, Service, CharPropFlags};
 use btleplug::platform::Peripheral;
+use serde::Serialize;
 use uuid::Uuid;
 
 /**
  * Failure reasons when subscribing to a peripheral's characteristic
  * failed.
  */
+#[derive(Debug, Clone, Serialize)]
 pub enum SubscriptionFailure {
     UnkownFailure(String),
     NotifyPropMissing, // chracteristic does not have notify property
     UnsupportedCharacteristic, // subscription not supported
 }
 
+#[derive(Debug, Clone, Serialize)]
 pub enum ConnectionFailure {
     UnkownFailure(String)
 }
