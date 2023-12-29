@@ -1,16 +1,19 @@
 use btleplug::api::{Central, Peripheral as _, Service, CharPropFlags};
-use btleplug::platform::{Peripheral, Adapter}; 
+use btleplug::platform::{Peripheral, Adapter};
+use futures::StreamExt; 
 use std::error::Error;
 use tokio::sync::{Mutex, RwLock};
+use tokio_util::sync::CancellationToken;
 use serde::Serialize;
 use uuid::Uuid;
 
 use crate::bluetooth::connection::{SubscriptionFailure, ConnectionFailure};
 use crate::bluetooth::utils::get_peripheral_name;
 
+use super::indoor_bike_data::{IndoorBikeData, parse_indoor_bike_data};
 use super::uuids::{FITNESS_MACHINE_SERVICE_UUID, FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID};
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Debug)]
 pub enum TrainingSessionStatus {
     RFU = 0,
     READY,
@@ -66,6 +69,7 @@ pub struct FitnessMachineService {
     subscriptions: Mutex<Vec<Uuid>>
 
 }
+
 
 impl FitnessMachineService {
     pub fn new(peripheral: Peripheral, service: Service) -> FitnessMachineService {
@@ -153,12 +157,54 @@ impl FitnessMachineService {
         if subs_lock.contains(&uuid) {
             let s = self.service.lock().await;
             let characteristic = s.characteristics.iter().find(|c| c.uuid == uuid).unwrap();
+            self.peripheral.lock().await.unsubscribe(characteristic).await?;
 
             let index = subs_lock.iter().position(|x| *x == characteristic.uuid).unwrap();
             subs_lock.remove(index);
-            self.peripheral.lock().await.unsubscribe(characteristic).await?;
         }
 
         Ok(())
+    }
+
+    pub async fn get_indoor_bike_data<F: Fn(IndoorBikeData) + Send + Sync + 'static>(
+        &self, handler: F, token: CancellationToken
+    ) -> Result<(), String> {
+        let subs = self.subscriptions.lock().await;
+        if !subs.contains(&FMC_INDOOR_BIKE_DATA_UUID) {
+            match self.subscribe(FMC_INDOOR_BIKE_DATA_UUID).await {
+                Ok(_) => { 
+                    log::trace!(target: &FMS_LOGGER_TARGET, "Successfully subscribed to IBD characteristic.");
+                },
+                Err(e) => {
+                    log::error!(
+                        "Failed to subscribe to IBD characteristic. Cannot add hanlder. Error: {:?}", e
+                    );
+
+                    return Err(String::from(""));
+                }
+            }
+        }
+
+        let p = self.peripheral.lock().await;
+        let Ok(mut data_stream) = p.notifications().await else {
+            log::error!("Could not get IBD notifications");
+            return Err(String::from(""));
+        }; 
+
+        drop(p);
+
+        tokio::spawn(async move {
+            while let Some(notification) = data_stream.next().await {
+                if token.is_cancelled() {
+                    break;
+                }
+                
+                let parsed = parse_indoor_bike_data(notification.value);
+                handler(parsed);
+            }
+        });
+
+        Ok(())
+
     }
 }
