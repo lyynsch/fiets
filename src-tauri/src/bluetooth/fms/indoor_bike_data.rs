@@ -16,6 +16,9 @@ pub struct IndoorBikeData {
     distance: u32,
 }
 
+unsafe impl Send for IndoorBikeData {}
+unsafe impl Sync for IndoorBikeData {}
+
 #[repr(u8)]
 #[derive(Debug, Sequence, Enum, PartialEq, PartialOrd, Copy, Clone)]
 pub enum IndoorBikeDataFlags {
