@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::bluetooth::connection::{SubscriptionFailure, ConnectionFailure};
+use crate::bluetooth::connectivity::{SubscriptionFailure, ConnectionFailure};
 use crate::bluetooth::utils::get_peripheral_name;
 
 use super::indoor_bike_data::{IndoorBikeData, parse_indoor_bike_data};
@@ -21,6 +21,7 @@ pub enum TrainingSessionStatus {
     PAUSED,
     STOPPED
 }
+
 
 pub async fn find_fitness_machine_service(central: &Adapter) -> Option<FitnessMachineService> {
     log::debug!(target: &FMS_LOGGER_TARGET, "Looking for fms...");
@@ -67,7 +68,6 @@ pub struct FitnessMachineService {
     service: Mutex<Service>,
     has_control: RwLock<bool>,
     subscriptions: Mutex<Vec<Uuid>>
-
 }
 
 
