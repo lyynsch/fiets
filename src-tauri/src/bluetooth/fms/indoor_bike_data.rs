@@ -7,17 +7,11 @@ use crate::bluetooth::byte_utility::{is_flag_set_u8, get_as_u8, get_as_u16, get_
 #[derive(Debug, Clone, Serialize)]
 pub struct IndoorBikeData {
     speed: u16,
-    avg_speed: u16,
     power: u16,
-    avg_power: u16,
-    avg_cadence: u16,
     cadence: u16,
     resistance: u8,
     distance: u32,
 }
-
-unsafe impl Send for IndoorBikeData {}
-unsafe impl Sync for IndoorBikeData {}
 
 #[repr(u8)]
 #[derive(Debug, Sequence, Enum, PartialEq, PartialOrd, Copy, Clone)]
@@ -139,12 +133,9 @@ pub fn parse_indoor_bike_data(data: Vec<u8>) -> IndoorBikeData {
     let available_fields = get_available_data_fields(&data);
     IndoorBikeData {
         speed: try_get_data_u16(&available_fields, IndoorBikeDataFlags::InstantaneousSpeed, &data).unwrap_or(0) / 100,
-        avg_speed: try_get_data_u16(&available_fields, IndoorBikeDataFlags::AverageSpeed, &data).unwrap_or(0) / 100,
         cadence: try_get_data_u16(&available_fields, IndoorBikeDataFlags::InstantaneousCadence, &data).unwrap_or(0) / 2,
-        avg_cadence: try_get_data_u16(&available_fields, IndoorBikeDataFlags::AverageCadence, &data).unwrap_or(0) / 2,
         distance: try_get_data_u32(&available_fields, IndoorBikeDataFlags::TotalDistance, &data).unwrap_or(0), 
         resistance: try_get_data_u8(&available_fields, IndoorBikeDataFlags::ResistanceLevel, &data).unwrap_or(0), 
         power: try_get_data_u16(&available_fields, IndoorBikeDataFlags::InstantaneousPower, &data).unwrap_or(0),
-        avg_power: try_get_data_u16(&available_fields, IndoorBikeDataFlags::AveragePower, &data).unwrap_or(0),
     }
 }
