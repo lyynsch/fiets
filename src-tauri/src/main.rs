@@ -2,16 +2,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
 
-use std::process::exit;
+use std::{process::exit, sync::Arc};
 use log::LevelFilter;
 use tokio::sync::{Mutex, RwLock};
 
-use bluetooth::{context::{DeviceContext, try_create_context}, fms::{uuids::FMC_INDOOR_BIKE_DATA_UUID, indoor_bike_data::IndoorBikeData}};
-use tauri::{AppHandle, Manager, State};
+use bluetooth::{context::{DeviceContext, try_create_context}, fms::{uuids::FMC_INDOOR_BIKE_DATA_UUID, indoor_bike_data::IndoorBikeData, control_point::FMControlPointOpCode}};
+use tauri::{AppHandle, Manager, State, async_runtime::handle};
 use tauri_plugin_log::{self, LogTarget};
 use tokio_util::sync::CancellationToken;
 
 mod bluetooth;
+
+#[tauri::command(async)]
+async fn retry_create_context(app_handle: tauri::AppHandle) -> Result<(), ()> {
+    init_app_state(app_handle).await;
+    Ok(())
+}
 
 #[tauri::command(async)]
 async fn start_emit_ibd(app: State<'_, AppState>, device_ctx: State<'_, BluetoothContext>) -> Result<(), ()> {
@@ -45,7 +51,6 @@ async fn start_emit_ibd(app: State<'_, AppState>, device_ctx: State<'_, Bluetoot
 
     Ok(())
 }
-
 
 #[tauri::command(async)]
 async fn stop_emit_ibd(app: State<'_, AppState>) -> Result<(), ()> {
@@ -90,7 +95,7 @@ async fn connect_fms(state:  State<'_, BluetoothContext>) -> Result<(), ()> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 async fn disconnect_fms(state:  State<'_, BluetoothContext>) -> Result<(), ()> {
     let ctx_opt = state.0.lock().await;
     let Some(ctx) = ctx_opt.as_ref() else {
@@ -104,7 +109,6 @@ async fn disconnect_fms(state:  State<'_, BluetoothContext>) -> Result<(), ()> {
         return Ok(());
     };
 
-
     match fms.disconnect().await {
         Ok(_) =>  {
             log::info!("Successfully disconnected");
@@ -117,7 +121,7 @@ async fn disconnect_fms(state:  State<'_, BluetoothContext>) -> Result<(), ()> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 async fn subscribe_ibd(state: State<'_, BluetoothContext>) -> Result<(), ()> {
     let ctx_opt = state.0.lock().await;
     let Some(ctx) = ctx_opt.as_ref() else {
@@ -131,7 +135,6 @@ async fn subscribe_ibd(state: State<'_, BluetoothContext>) -> Result<(), ()> {
         return Ok(());
     };
 
-
     match fms.subscribe(FMC_INDOOR_BIKE_DATA_UUID).await {
         Ok(_) =>  {
             log::info!("Successfully subscribed");
@@ -144,20 +147,21 @@ async fn subscribe_ibd(state: State<'_, BluetoothContext>) -> Result<(), ()> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 async fn unsubscribe_ibd(state: State<'_, BluetoothContext>) -> Result<(), ()> {
     let ctx_opt = state.0.lock().await;
     let Some(ctx) = ctx_opt.as_ref() else {
         log::error!("Bluetooth context is none");
         return Ok(());
     };
-    
+
     let fms_opt = ctx.fitness_machine_service.lock().await;
+
     let Some(fms) = fms_opt.as_ref() else {
         log::error!("FMS is none");
         return Ok(());
     };
-
+    
 
     match fms.unsubscribe(FMC_INDOOR_BIKE_DATA_UUID).await {
         Ok(_) =>  {
@@ -171,11 +175,39 @@ async fn unsubscribe_ibd(state: State<'_, BluetoothContext>) -> Result<(), ()> {
     }
 }
 
-struct BluetoothContext(Mutex<Option<DeviceContext>>);
+#[tauri::command(async)]
+async fn set_target_power(power: u16, handle: AppHandle) -> Result<(), ()>  {
+    let bt_ctx = handle.state::<BluetoothContext>();
+    let ctx_opt = bt_ctx.0.lock().await;
+    let Some(ctx) = ctx_opt.as_ref() else {
+        log::error!("Bluetooth context is none");
+        return Ok(());
+    };
+    
+    let fms_opt = ctx.fitness_machine_service.lock().await;
+
+    let Some(fms) = fms_opt.as_ref() else {
+        log::error!("FMS is none");
+        return Ok(());
+    };
+
+    match fms.send_command(FMControlPointOpCode::TargetPower, power).await {
+        Ok(_) =>  {
+            log::info!("Successfully set target power");
+            Ok(())
+        },
+        Err(_) => {
+            log::info!("Failed to set target power");
+            Ok(())
+        }
+    }
+}
+
+struct BluetoothContext(Arc<Mutex<Option<DeviceContext>>>);
 
 struct AppState {
-    app_handler: Mutex<AppHandle>,
-    ibd_token: RwLock<Option<CancellationToken>>
+    app_handler: Arc<Mutex<AppHandle>>,
+    ibd_token: Arc<RwLock<Option<CancellationToken>>>
 }
 
 async fn init_app_state(handle: AppHandle) {
@@ -189,8 +221,12 @@ async fn init_app_state(handle: AppHandle) {
         }
     };
     
-    handle.manage(AppState { app_handler: Mutex::new(handle.clone()), ibd_token: RwLock::new(None) });
-    handle.manage(BluetoothContext(Mutex::new(context)));
+    handle.manage(AppState 
+        { 
+            app_handler: Arc::new(Mutex::new(handle.clone())), 
+            ibd_token: Arc::new(RwLock::new(None))
+        });
+    handle.manage(BluetoothContext(Arc::new(Mutex::new(context))));
 }
 
 
@@ -215,12 +251,14 @@ fn main() {
         })
         .invoke_handler(
             tauri::generate_handler![
+                retry_create_context,
                 connect_fms,
                 disconnect_fms,
                 subscribe_ibd,
                 unsubscribe_ibd,
                 start_emit_ibd,
-                stop_emit_ibd
+                stop_emit_ibd,
+                set_target_power
             ]
         )
         .run(tauri::generate_context!())

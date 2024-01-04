@@ -1,5 +1,12 @@
+use std::{mem, ops::IndexMut};
+
 use enum_iterator::Sequence;
 use enum_map::Enum;
+use num_traits::ToBytes;
+use serde::Serialize;
+use serde_json::value::Index;
+
+use super::fitness_machine_service::FitnessMachineService;
 
 #[derive(Debug, Sequence, Enum)]
 pub enum FMControlPointOpCode {
@@ -12,9 +19,10 @@ pub enum FMControlPointOpCode {
     StartOrResume = 0x07, 
     StopOrPause = 0x08,
     SpinDown = 0x13,
-    TargetCadence = 0x14,
-    Success = 0x80
+    TargetCadence = 0x14, // u16, 1/minute (res: 0.5)
 }
+
+pub const FMCONTROL_POINT_SUCCESS: u8 = 0x80;
 
 /*
  * If successful, FM control point indicated with Response Code Op Code,
@@ -35,3 +43,49 @@ pub const FMS_PAUSE_OP_CODE: u8 = 0x02;
 
 pub const FMS_START_OP_CODE: u8 = 0x01;
 pub const FMS_RESUME_OP_CODE: u8 = 0x02;
+
+
+fn as_payload<T: ToBytes>(op_code: u8, value: T) -> Vec<u8> {
+    let mut bytes = ToBytes::to_le_bytes(&value);
+    let mut payload = Vec::from(bytes.as_mut());
+    payload.insert(0, op_code);
+    payload
+}
+
+pub fn convert_to_payload<T: ToBytes>(op_code: &FMControlPointOpCode, value: T) -> Vec<u8> {
+    match op_code {
+        FMControlPointOpCode::RequestControl => vec![FMControlPointOpCode::RequestControl as u8],
+        FMControlPointOpCode::Reset => vec![FMControlPointOpCode::Reset as u8],
+        FMControlPointOpCode::TargetSpeed => {
+            as_payload(FMControlPointOpCode::TargetSpeed as u8, value)
+        },
+        FMControlPointOpCode::TargetIncline => {
+            as_payload(FMControlPointOpCode::TargetIncline as u8, value)
+        },
+        FMControlPointOpCode::TargetResistance => {
+            as_payload(FMControlPointOpCode::TargetResistance as u8, value)
+        },
+        FMControlPointOpCode::TargetPower => {
+            as_payload(FMControlPointOpCode::TargetPower as u8, value)
+        },
+        FMControlPointOpCode::StartOrResume => {
+            as_payload(FMControlPointOpCode::StartOrResume as u8, value)
+        },
+        FMControlPointOpCode::StopOrPause => {
+            as_payload(FMControlPointOpCode::StopOrPause as u8, value)
+        },
+        FMControlPointOpCode::SpinDown => vec![FMControlPointOpCode::SpinDown as u8],
+        FMControlPointOpCode::TargetCadence => {
+            as_payload(FMControlPointOpCode::TargetCadence as u8, value)
+        },
+    }
+}
+
+
+#[derive(Clone, Serialize, Debug)]
+pub enum ControlPointError {
+    Unknown(String),
+    NoControl,
+    ConnectionError,
+    WriteFailed
+}
