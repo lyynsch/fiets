@@ -3795,6 +3795,7 @@ dependencies = [
  "futures",
  "lazy_static",
  "log",
+ "num-traits",
  "serde",
  "serde_json",
  "tauri",
