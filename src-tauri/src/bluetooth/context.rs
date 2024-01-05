@@ -39,6 +39,8 @@ pub async fn try_create_context() -> Result<DeviceContext, Box<dyn Error>> {
 /**
  * Thread-safe context for bluetooth connections.
  */
+
+ #[derive(Debug)]
 pub struct DeviceContext {
     manager: Arc<Mutex<Manager>>,
     central: Arc<Mutex<Adapter>>,
