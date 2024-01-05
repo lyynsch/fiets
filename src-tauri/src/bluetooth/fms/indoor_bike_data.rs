@@ -6,11 +6,11 @@ use crate::bluetooth::byte_utility::{is_flag_set_u8, get_as_u8, get_as_u16, get_
 
 #[derive(Debug, Clone, Serialize)]
 pub struct IndoorBikeData {
-    speed: u16,
-    power: u16,
-    cadence: u16,
-    resistance: u8,
-    distance: u32,
+    pub speed: u16,
+    pub power: u16,
+    pub cadence: u16,
+    pub resistance: u8,
+    pub distance: u32,
 }
 
 #[repr(u8)]
