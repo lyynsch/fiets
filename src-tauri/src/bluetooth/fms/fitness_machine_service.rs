@@ -1,6 +1,6 @@
 use btleplug::api::{Central, Peripheral as _, Service, CharPropFlags, WriteType, Characteristic};
 use btleplug::platform::{Peripheral, Adapter};
-use futures::StreamExt;
+use futures::{StreamExt, Future};
 use num_traits::ToBytes; 
 use std::error::Error;
 use std::sync::Arc;
@@ -246,7 +246,7 @@ impl FitnessMachineService {
         }
     }
 
-    pub async fn get_indoor_bike_data<F: Fn(IndoorBikeData) + Send + Sync + 'static>(
+    pub async fn get_indoor_bike_data<F: (Fn(IndoorBikeData)) + Send + Sync + 'static>(
         &self, handler: F, token: CancellationToken
     ) -> Result<(), ()> {
         let subscriptions = self.subscriptions.lock().await;
