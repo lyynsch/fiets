@@ -12,6 +12,8 @@ use tauri_plugin_log::{self, LogTarget};
 use tokio_util::sync::CancellationToken;
 
 mod bluetooth;
+mod ride;
+mod shared;
 
 #[tauri::command(async)]
 async fn retry_create_context(app_handle: tauri::AppHandle) -> Result<(), ()> {

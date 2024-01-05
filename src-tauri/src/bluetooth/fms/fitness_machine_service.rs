@@ -66,6 +66,7 @@ pub async fn find_fitness_machine_service(central: &Adapter) -> Option<FitnessMa
 
 static FMS_LOGGER_TARGET: &str = "FMS";
 
+#[derive(Debug)]
 pub struct FitnessMachineService {
     peripheral: Arc<Mutex<Peripheral>>,
     service: Arc<Mutex<Service>>,
@@ -218,8 +219,6 @@ impl FitnessMachineService {
     }
 
     pub async fn send_command<T: ToBytes>(&self, op_code: FMControlPointOpCode, value: T) -> Result<(), ControlPointError> {
-        self.connect().await.unwrap();
-        log::debug!(target: &FMS_LOGGER_TARGET, "Sending command to FMS...");
         let has_control = self.has_control.read().await;
         if !*has_control {
             drop(has_control);
@@ -231,7 +230,6 @@ impl FitnessMachineService {
             };
         }
 
-        log::debug!(target: &FMS_LOGGER_TARGET, "Getting payload");
         let payload = convert_to_payload(&op_code, value);
 
         let cp = self.control_point.lock().await;
