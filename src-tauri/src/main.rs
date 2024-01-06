@@ -22,6 +22,12 @@ mod bluetooth;
 mod ride;
 mod shared;
 
+/**
+ * POC commands to check if connecting to devices
+ * sending commands and receiving notifications works
+ */
+
+// TODO: move commands to respective creates
 #[tauri::command(async)]
 async fn retry_create_context(app_handle: tauri::AppHandle) -> Result<(), ()> {
     init_app_state(app_handle).await;
@@ -220,6 +226,11 @@ struct AppState {
     ibd_token: Arc<RwLock<Option<CancellationToken>>>,
 }
 
+/**
+ * TODO: Write non-blocking initialization.
+ * Show some kind of indicator when the devices were found
+ * and everything is connected.
+ */
 async fn init_app_state(handle: AppHandle) {
     log::debug!("Initializing app state.");
     let device_context = try_create_context().await;
