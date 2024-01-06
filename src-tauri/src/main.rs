@@ -2,7 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
 
-use std::{ process::exit, sync::Arc };
+use std::{ process::exit, sync::Arc, error::Error };
 use log::LevelFilter;
 use tokio::sync::{ Mutex, RwLock };
 
@@ -231,22 +231,24 @@ struct AppState {
  * Show some kind of indicator when the devices were found
  * and everything is connected.
  */
-async fn init_app_state(handle: AppHandle) {
+async fn init_app_state(handle: AppHandle) -> Result<(), Box<dyn Error>> {
     log::debug!("Initializing app state.");
     let device_context = try_create_context().await;
     let context = match device_context {
         Ok(context) => Some(context),
         Err(e) => {
             log::error!("Failed to initialize bluetooth context: {e}");
-            None
+            panic!("Could not create device context");
         }
     };
 
+    handle.manage(BluetoothContext(Arc::new(Mutex::new(context))));
     handle.manage(AppState {
         app_handler: Arc::new(Mutex::new(handle.clone())),
         ibd_token: Arc::new(RwLock::new(None)),
     });
-    handle.manage(BluetoothContext(Arc::new(Mutex::new(context))));
+
+    Ok(())
 }
 
 fn main() {
@@ -260,17 +262,18 @@ fn main() {
                 .build()
         )
         .setup(move |app| {
-            match
-                tauri::async_runtime::block_on(
-                    tauri::async_runtime::spawn(init_app_state(app.app_handle()))
-                )
-            {
-                Ok(_) => Ok(()),
-                Err(e) => {
-                    log::error!("Failed to initialize app state, {e}");
-                    exit(1);
+            let handle = app.handle();
+            tauri::async_runtime::spawn(async move {
+                match init_app_state(handle).await {
+                    Ok(_) => {
+                        log::info!("App initialized");
+                    }
+                    Err(_) => {
+                        log::error!("Could not initialize app.");
+                    }
                 }
-            }
+            });
+            Ok(())
         })
         .invoke_handler(
             tauri::generate_handler![
