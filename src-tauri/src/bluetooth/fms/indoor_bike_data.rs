@@ -1,8 +1,7 @@
-use enum_iterator::{all, Sequence};
-use enum_map::{Enum, enum_map, EnumMap};
+use enum_iterator::{ all, Sequence };
+use enum_map::{ Enum, enum_map, EnumMap };
 use serde::Serialize;
-use crate::bluetooth::byte_utility::{is_flag_set_u8, get_as_u8, get_as_u16, get_as_u32};
-
+use crate::bluetooth::byte_utility::{ is_flag_set_u8, get_as_u8, get_as_u16, get_as_u32 };
 
 #[derive(Debug, Clone, Serialize)]
 pub struct IndoorBikeData {
@@ -17,10 +16,10 @@ pub struct IndoorBikeData {
 #[derive(Debug, Sequence, Enum, PartialEq, PartialOrd, Copy, Clone)]
 pub enum IndoorBikeDataFlags {
     InstantaneousSpeed = 0,
-    AverageSpeed = 1, 
+    AverageSpeed = 1,
     InstantaneousCadence = 2,
-    AverageCadence = 3, 
-    TotalDistance = 4, 
+    AverageCadence = 3,
+    TotalDistance = 4,
     ResistanceLevel = 5,
     InstantaneousPower = 6,
     AveragePower = 7,
@@ -37,15 +36,15 @@ const FLAGS_SIZE: usize = 2;
  */
 fn get_data_field_size_bytes(data_flag: &IndoorBikeDataFlags) -> usize {
     match data_flag {
-        IndoorBikeDataFlags::InstantaneousSpeed |
-        IndoorBikeDataFlags::InstantaneousPower | 
-        IndoorBikeDataFlags::AveragePower |
-        IndoorBikeDataFlags::AverageSpeed |
-        IndoorBikeDataFlags::InstantaneousCadence |
-        IndoorBikeDataFlags::AverageCadence => 2,
+        | IndoorBikeDataFlags::InstantaneousSpeed
+        | IndoorBikeDataFlags::InstantaneousPower
+        | IndoorBikeDataFlags::AveragePower
+        | IndoorBikeDataFlags::AverageSpeed
+        | IndoorBikeDataFlags::InstantaneousCadence
+        | IndoorBikeDataFlags::AverageCadence => 2,
         IndoorBikeDataFlags::TotalDistance => 3,
         IndoorBikeDataFlags::ResistanceLevel => 1,
-    }  
+    }
 }
 
 /**
@@ -56,13 +55,15 @@ fn get_data_field_size_bytes(data_flag: &IndoorBikeDataFlags) -> usize {
  * The base offset of the data fields is always at least 2, since the first
  * 2 bytes are the flags.
  */
-fn get_data_start_idx(available_fields: &EnumMap<IndoorBikeDataFlags, bool>, flag: IndoorBikeDataFlags) -> usize {
+fn get_data_start_idx(
+    available_fields: &EnumMap<IndoorBikeDataFlags, bool>,
+    flag: IndoorBikeDataFlags
+) -> usize {
     all::<IndoorBikeDataFlags>()
         .filter(|f| {
             let f2: IndoorBikeDataFlags = f.to_owned();
             f2 < flag && available_fields[f2]
-        }
-        )
+        })
         .map(|f| get_data_field_size_bytes(&f))
         .sum::<usize>() + FLAGS_SIZE
 }
@@ -72,7 +73,11 @@ fn get_data_start_idx(available_fields: &EnumMap<IndoorBikeDataFlags, bool>, fla
  * depending on the other data fields that may be present.
  * If the data field is not present in the payload None is returned.
  */
-fn try_get_data_u8(available_fields: &EnumMap<IndoorBikeDataFlags, bool>, flag: IndoorBikeDataFlags, data: &Vec<u8>) -> Option<u8> {
+fn try_get_data_u8(
+    available_fields: &EnumMap<IndoorBikeDataFlags, bool>,
+    flag: IndoorBikeDataFlags,
+    data: &Vec<u8>
+) -> Option<u8> {
     if available_fields[flag] {
         let idx_start = get_data_start_idx(&available_fields, flag);
         let raw = get_as_u8(data[idx_start]);
@@ -87,7 +92,11 @@ fn try_get_data_u8(available_fields: &EnumMap<IndoorBikeDataFlags, bool>, flag: 
  * depending on the other data fields that may be present.
  * If the data field is not present in the payload None is returned.
  */
-fn try_get_data_u16(available_fields: &EnumMap<IndoorBikeDataFlags, bool>, flag: IndoorBikeDataFlags, data: &Vec<u8>) -> Option<u16> {
+fn try_get_data_u16(
+    available_fields: &EnumMap<IndoorBikeDataFlags, bool>,
+    flag: IndoorBikeDataFlags,
+    data: &Vec<u8>
+) -> Option<u16> {
     if available_fields[flag] {
         let idx_start = get_data_start_idx(&available_fields, flag);
         let raw = get_as_u16(data[idx_start], data[idx_start + 1]);
@@ -102,7 +111,11 @@ fn try_get_data_u16(available_fields: &EnumMap<IndoorBikeDataFlags, bool>, flag:
  * Considers the offset within the payload depending on the other data fields that may be present.
  * If the data field is not present in the payload None is returned.
  */
-fn try_get_data_u32(available_fields: &EnumMap<IndoorBikeDataFlags, bool>, flag: IndoorBikeDataFlags, data: &Vec<u8>) -> Option<u32> {
+fn try_get_data_u32(
+    available_fields: &EnumMap<IndoorBikeDataFlags, bool>,
+    flag: IndoorBikeDataFlags,
+    data: &Vec<u8>
+) -> Option<u32> {
     if available_fields[flag] {
         let idx_start = get_data_start_idx(&available_fields, flag);
         let raw = get_as_u32(data[idx_start], data[idx_start + 1], data[idx_start + 2]);
@@ -132,10 +145,30 @@ fn get_available_data_fields(data: &Vec<u8>) -> EnumMap<IndoorBikeDataFlags, boo
 pub fn parse_indoor_bike_data(data: Vec<u8>) -> IndoorBikeData {
     let available_fields = get_available_data_fields(&data);
     IndoorBikeData {
-        speed: try_get_data_u16(&available_fields, IndoorBikeDataFlags::InstantaneousSpeed, &data).unwrap_or(0) / 100,
-        cadence: try_get_data_u16(&available_fields, IndoorBikeDataFlags::InstantaneousCadence, &data).unwrap_or(0) / 2,
-        distance: try_get_data_u32(&available_fields, IndoorBikeDataFlags::TotalDistance, &data).unwrap_or(0), 
-        resistance: try_get_data_u8(&available_fields, IndoorBikeDataFlags::ResistanceLevel, &data).unwrap_or(0), 
-        power: try_get_data_u16(&available_fields, IndoorBikeDataFlags::InstantaneousPower, &data).unwrap_or(0),
+        speed: try_get_data_u16(
+            &available_fields,
+            IndoorBikeDataFlags::InstantaneousSpeed,
+            &data
+        ).unwrap_or(0) / 100,
+        cadence: try_get_data_u16(
+            &available_fields,
+            IndoorBikeDataFlags::InstantaneousCadence,
+            &data
+        ).unwrap_or(0) / 2,
+        distance: try_get_data_u32(
+            &available_fields,
+            IndoorBikeDataFlags::TotalDistance,
+            &data
+        ).unwrap_or(0),
+        resistance: try_get_data_u8(
+            &available_fields,
+            IndoorBikeDataFlags::ResistanceLevel,
+            &data
+        ).unwrap_or(0),
+        power: try_get_data_u16(
+            &available_fields,
+            IndoorBikeDataFlags::InstantaneousPower,
+            &data
+        ).unwrap_or(0),
     }
 }
