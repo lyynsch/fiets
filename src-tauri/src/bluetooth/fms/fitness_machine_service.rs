@@ -1,21 +1,26 @@
-use btleplug::api::{Central, Peripheral as _, Service, CharPropFlags, WriteType, Characteristic};
-use btleplug::platform::{Peripheral, Adapter};
-use futures::{StreamExt, Future};
-use num_traits::ToBytes; 
+use btleplug::api::{ Central, CharPropFlags, Characteristic, Peripheral as _, Service, WriteType };
+use btleplug::platform::{ Adapter, Peripheral };
+use futures::{ Future, StreamExt };
+use num_traits::ToBytes;
+use serde::Serialize;
 use std::error::Error;
 use std::sync::Arc;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{ Mutex, RwLock };
 use tokio_util::sync::CancellationToken;
-use serde::Serialize;
 use uuid::Uuid;
 
-use crate::bluetooth::connectivity::{SubscriptionFailure, ConnectionFailure};
+use crate::bluetooth::connectivity::{ ConnectionFailure, SubscriptionFailure };
 use crate::bluetooth::fms::control_point::ControlPointError;
 use crate::bluetooth::utils::get_peripheral_name;
 
-use super::control_point::{FMControlPointOpCode, convert_to_payload};
-use super::indoor_bike_data::{IndoorBikeData, parse_indoor_bike_data};
-use super::uuids::{FITNESS_MACHINE_SERVICE_UUID, FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID, FMC_CONTROL_POINT_UUID};
+use super::control_point::{ convert_to_payload, FMControlPointOpCode };
+use super::indoor_bike_data::{ parse_indoor_bike_data, IndoorBikeData };
+use super::uuids::{
+    FITNESS_MACHINE_SERVICE_UUID,
+    FMC_CONTROL_POINT_UUID,
+    FMC_INDOOR_BIKE_DATA_UUID,
+    FMC_STATUS_UUID,
+};
 
 #[derive(Clone, Serialize, Debug)]
 pub enum TrainingSessionStatus {
@@ -23,7 +28,7 @@ pub enum TrainingSessionStatus {
     READY,
     RUNNING,
     PAUSED,
-    STOPPED
+    STOPPED,
 }
 
 pub async fn find_fitness_machine_service(central: &Adapter) -> Option<FitnessMachineService> {
@@ -40,17 +45,17 @@ pub async fn find_fitness_machine_service(central: &Adapter) -> Option<FitnessMa
         let Ok(_) = p.discover_services().await else {
             let device_name = match get_peripheral_name(p).await {
                 Some(name) => name,
-                None => String::from("unknown")
+                None => String::from("unknown"),
             };
 
             log::debug!(target: &FMS_LOGGER_TARGET, "Could not discover services for peripheral '{device_name}'.");
             continue;
         };
 
-        let s = p.services()
+        let s = p
+            .services()
             .into_iter()
             .find(|s| s.uuid == FITNESS_MACHINE_SERVICE_UUID);
-        
 
         if s.is_some() {
             log::debug!(target: &FMS_LOGGER_TARGET, "Found FMS service");
@@ -72,24 +77,23 @@ pub struct FitnessMachineService {
     service: Arc<Mutex<Service>>,
     control_point: Arc<Mutex<Characteristic>>,
     has_control: Arc<RwLock<bool>>,
-    subscriptions: Arc<Mutex<Vec<Uuid>>>
+    subscriptions: Arc<Mutex<Vec<Uuid>>>,
 }
-
 
 impl FitnessMachineService {
     pub fn new(peripheral: Peripheral, service: Service) -> FitnessMachineService {
         let control_point = service.characteristics
-        .iter()
-        .find(|c| c.uuid == FMC_CONTROL_POINT_UUID)
-        .unwrap()
-        .to_owned();
+            .iter()
+            .find(|c| c.uuid == FMC_CONTROL_POINT_UUID)
+            .unwrap()
+            .to_owned();
 
         FitnessMachineService {
             peripheral: Arc::new(Mutex::new(peripheral)),
             service: Arc::new(Mutex::new(service)),
             control_point: Arc::new(Mutex::new(control_point)),
             has_control: Arc::new(RwLock::new(false)),
-            subscriptions: Arc::new(Mutex::new(Vec::new()))
+            subscriptions: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -115,9 +119,8 @@ impl FitnessMachineService {
         let p = self.peripheral.lock().await;
         match p.is_connected().await {
             Ok(is_connected) => is_connected,
-            Err(_) => false
+            Err(_) => false,
         }
-        
     }
 
     pub async fn disconnect(&self) -> Result<(), ConnectionFailure> {
@@ -140,7 +143,7 @@ impl FitnessMachineService {
     pub async fn subscribe(&self, uuid: Uuid) -> Result<(), SubscriptionFailure> {
         if uuid != FMC_INDOOR_BIKE_DATA_UUID || uuid != FMC_STATUS_UUID {
             log::info!(
-                target: &FMS_LOGGER_TARGET, 
+                target: &FMS_LOGGER_TARGET,
                 "Subscriping to unsupported characteristic {} not allowed.", uuid
             );
 
@@ -148,7 +151,10 @@ impl FitnessMachineService {
         }
 
         let service = self.service.lock().await;
-        let characteristic = service.characteristics.iter().find(|c| c.uuid == uuid).unwrap();
+        let characteristic = service.characteristics
+            .iter()
+            .find(|c| c.uuid == uuid)
+            .unwrap();
 
         if !characteristic.properties.contains(CharPropFlags::NOTIFY) {
             log::info!(
@@ -163,7 +169,7 @@ impl FitnessMachineService {
             Ok(_) => {
                 self.subscriptions.lock().await.push(characteristic.uuid);
                 Ok(())
-            },
+            }
             Err(e) => {
                 log::error!(target: &FMS_LOGGER_TARGET, "Could not subscribe to {}. Error: {e}", characteristic.uuid);
                 Err(SubscriptionFailure::UnkownFailure(e.to_string()))
@@ -176,10 +182,16 @@ impl FitnessMachineService {
 
         if subscriptions.contains(&uuid) {
             let s = self.service.lock().await;
-            let characteristic = s.characteristics.iter().find(|c| c.uuid == uuid).unwrap();
+            let characteristic = s.characteristics
+                .iter()
+                .find(|c| c.uuid == uuid)
+                .unwrap();
             self.peripheral.lock().await.unsubscribe(characteristic).await?;
 
-            let index = subscriptions.iter().position(|x| *x == characteristic.uuid).unwrap();
+            let index = subscriptions
+                .iter()
+                .position(|x| *x == characteristic.uuid)
+                .unwrap();
             subscriptions.remove(index);
         }
 
@@ -202,7 +214,7 @@ impl FitnessMachineService {
         }
 
         let payload: Vec<u8> = vec![FMControlPointOpCode::RequestControl as u8];
-        
+
         let control_point = self.control_point.lock().await;
         let peripheral = self.peripheral.lock().await;
         match peripheral.write(&control_point, &payload, WriteType::WithResponse).await {
@@ -210,7 +222,7 @@ impl FitnessMachineService {
                 let mut control_writer = self.has_control.write().await;
                 *control_writer = true;
                 Ok(())
-            },
+            }
             Err(e) => {
                 log::error!(target: &FMS_LOGGER_TARGET, "Could not request control. Error: {e}");
                 Err(())
@@ -218,11 +230,15 @@ impl FitnessMachineService {
         }
     }
 
-    pub async fn send_command<T: ToBytes>(&self, op_code: FMControlPointOpCode, value: T) -> Result<(), ControlPointError> {
+    pub async fn send_command<T: ToBytes>(
+        &self,
+        op_code: FMControlPointOpCode,
+        value: T
+    ) -> Result<(), ControlPointError> {
         let has_control = self.has_control.read().await;
         if !*has_control {
             drop(has_control);
-            
+
             log::debug!(target: &FMS_LOGGER_TARGET,  "Requesting control...");
             let Ok(_) = self.request_control().await else {
                 log::error!(target: &FMS_LOGGER_TARGET,  "Failed to request control");
@@ -238,7 +254,7 @@ impl FitnessMachineService {
             Ok(_) => {
                 log::debug!(target: &FMS_LOGGER_TARGET, "Successfully sent...");
                 Ok(())
-            },
+            }
             Err(e) => {
                 log::error!(target: &FMS_LOGGER_TARGET, "Setting value for control point {:?} failed. Error: {e}", op_code);
                 Err(ControlPointError::WriteFailed)
@@ -246,15 +262,17 @@ impl FitnessMachineService {
         }
     }
 
-    pub async fn get_indoor_bike_data<F: (Fn(IndoorBikeData)) + Send + Sync + 'static>(
-        &self, handler: F, token: CancellationToken
+    pub async fn get_indoor_bike_data<F: Fn(IndoorBikeData) + Send + Sync + 'static>(
+        &self,
+        handler: F,
+        token: CancellationToken
     ) -> Result<(), ()> {
         let subscriptions = self.subscriptions.lock().await;
         if !subscriptions.contains(&FMC_INDOOR_BIKE_DATA_UUID) {
             match self.subscribe(FMC_INDOOR_BIKE_DATA_UUID).await {
-                Ok(_) => { 
+                Ok(_) => {
                     log::info!(target: &FMS_LOGGER_TARGET, "Successfully subscribed to IBD characteristic.");
-                },
+                }
                 Err(e) => {
                     log::error!(target: &FMS_LOGGER_TARGET, "Failed to subscribe to IBD characteristic. Cannot add hanlder. Error: {:?}", e);
                     return Err(());
@@ -266,7 +284,7 @@ impl FitnessMachineService {
         let Ok(mut data_stream) = peripheral.notifications().await else {
             log::error!(target: &FMS_LOGGER_TARGET, "Could not get IBD notifications");
             return Err(());
-        }; 
+        };
 
         drop(peripheral);
 
@@ -277,13 +295,12 @@ impl FitnessMachineService {
                     drop(data_stream);
                     break;
                 }
-                
+
                 let parsed = parse_indoor_bike_data(notification.value);
                 handler(parsed);
             }
         });
 
         Ok(())
-
     }
 }

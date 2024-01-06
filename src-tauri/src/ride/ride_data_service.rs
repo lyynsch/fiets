@@ -1,15 +1,20 @@
-use std::{sync::Arc, collections::HashMap, process::Output};
+use std::{ sync::Arc, collections::HashMap, process::Output };
 
 use async_trait::async_trait;
 use enum_iterator::Sequence;
-use enum_map::{EnumMap, Enum};
-use futures::{FutureExt, Future, future};
-use serde::{Serialize, de};
-use tokio::sync::{Mutex, RwLock};
+use enum_map::{ EnumMap, Enum };
+use futures::{ FutureExt, Future, future };
+use serde::{ Serialize, de };
+use tokio::sync::{ Mutex, RwLock };
 use tokio_util::sync::CancellationToken;
 
-use crate::{bluetooth::{context::DeviceContext, fms::{uuids::FMC_INDOOR_BIKE_DATA_UUID, indoor_bike_data::IndoorBikeData}}, shared::pub_sub::Publisher};
-
+use crate::{
+    bluetooth::{
+        context::DeviceContext,
+        fms::{ uuids::FMC_INDOOR_BIKE_DATA_UUID, indoor_bike_data::IndoorBikeData },
+    },
+    shared::publisher::Publisher,
+};
 
 static LOGGER_TARGET: &str = "RideDataProvider";
 
@@ -22,16 +27,15 @@ pub struct RideData {
     resistance: u8,
     distance: u32,
     inclination: u8,
-    timestamp: u128
+    timestamp: u128,
 }
 
 pub enum RideDataProviderError {
     Unknown(String),
-    InitializationFailure
+    InitializationFailure,
 }
 
 pub type RideDataSubscriber = fn(RideData);
-
 
 #[derive(Debug, Clone)]
 pub struct RideDataProvider {
@@ -44,7 +48,7 @@ pub struct RideDataProvider {
 #[async_trait]
 impl Publisher<RideData> for RideDataProvider {
     type Subscriber = RideDataSubscriber;
-    
+
     async fn subscribe(&self, subscriber: Self::Subscriber) {
         let mut listeners = self.listeners.lock().await;
         if listeners.contains(&subscriber) {
@@ -79,7 +83,7 @@ impl RideDataProvider {
             devices,
             listeners: Arc::new(Mutex::new(Vec::with_capacity(10))),
             is_initialized: Arc::new(RwLock::new(false)),
-            token: Arc::new(RwLock::new(None))
+            token: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -97,7 +101,7 @@ impl RideDataProvider {
             log::error!(target: &LOGGER_TARGET, "Could not subscribe to indoor bike data");
             return Err(RideDataProviderError::InitializationFailure);
         };
-    
+
         let mut is_initialized = self.is_initialized.write().await;
         *is_initialized = true;
         Ok(())
@@ -122,7 +126,7 @@ impl RideDataProvider {
         drop(token);
 
         let devices = self.devices.lock().await;
-        
+
         let fms_opt = devices.fitness_machine_service.lock().await;
         let fms = fms_opt.as_ref().unwrap();
 
@@ -130,23 +134,23 @@ impl RideDataProvider {
         let token = token_lock.as_ref().unwrap();
 
         let fms_data_handler = move |data: IndoorBikeData| {
-                let ride_data = RideData {
-                    distance: 0,
-                    power: data.power,
-                    speed: data.speed,
-                    cadence: data.cadence,
-                    resistance: data.resistance,
-                    inclination: 0,
-                    timestamp: 0
-                };
-                
-                self.notify(ride_data.clone());
+            let ride_data = RideData {
+                distance: 0,
+                power: data.power,
+                speed: data.speed,
+                cadence: data.cadence,
+                resistance: data.resistance,
+                inclination: 0,
+                timestamp: 0,
+            };
+
+            self.notify(ride_data.clone());
         };
-        
+
         match fms.get_indoor_bike_data(fms_data_handler, token.child_token()).await {
             Ok(_) => {
                 log::info!(target: &LOGGER_TARGET, "Started data streaming.");
-            },
+            }
             Err(_) => {
                 log::error!(target: &LOGGER_TARGET, "Could not start data streaming.");
             }
@@ -158,15 +162,10 @@ impl RideDataProvider {
         if token.is_none() {
             return;
         }
-        
+
         let t = token.as_ref().unwrap();
         t.cancel();
 
         *token = None;
     }
-
-    async fn handle(&'static self, data: IndoorBikeData) {
-
-    }
-
 }
