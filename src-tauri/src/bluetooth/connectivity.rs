@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::fmt::Display;
 
 use btleplug::api::{ Peripheral as _, Service, CharPropFlags };
 use btleplug::platform::Peripheral;
@@ -16,9 +17,16 @@ pub enum SubscriptionFailure {
     UnsupportedCharacteristic, // subscription not supported
 }
 
+/**
+ * Failure reasons when something related to a peripheral's connection
+ * failed.
+ */
 #[derive(Debug, Clone, Serialize)]
 pub enum ConnectionFailure {
     UnkownFailure(String),
+    StartScanFailed,
+    StopScanFailed,
+    GettingPeripheralsFailed
 }
 
 pub async fn connect(peripheral: Peripheral) -> Result<(), ConnectionFailure> {
