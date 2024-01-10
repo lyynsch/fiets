@@ -1,2 +1,3 @@
-pub mod ride_data_service;
+pub mod ride;
 pub mod ride_controller;
+pub mod ride_data;

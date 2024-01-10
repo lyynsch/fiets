@@ -454,8 +454,10 @@ checksum = "7f2c685bad3eb3d45a01354cedb7d5faa66194d1d58ba6e267a8de788f79db38"
 dependencies = [
  "android-tzdata",
  "iana-time-zone",
+ "js-sys",
  "num-traits",
  "serde",
+ "wasm-bindgen",
  "windows-targets 0.48.5",
 ]
 
@@ -3791,6 +3793,7 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "btleplug",
+ "chrono",
  "enum-iterator",
  "enum-map",
  "futures",
@@ -3803,6 +3806,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-log",
  "tokio",
+ "tokio-stream",
  "tokio-util",
  "uuid",
 ]
