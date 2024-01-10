@@ -15,6 +15,10 @@ pub fn get_as_u16(byte1_le: u8, byte2_le: u8) -> u16 {
     u16::from_le_bytes([byte1_le, byte2_le])
 }
 
+pub fn get_as_i16(byte1_le: u8, byte2_le: u8) -> i16 {
+    i16::from_le_bytes([byte1_le, byte2_le])
+}
+
 // source: https://dev.to/wayofthepie/three-bytes-to-an-integer-13g5
 pub fn get_as_u32(byte1: u8, byte2: u8, byte3: u8) -> u32 {
     ((byte1 as u32) << 16) + ((byte2 as u32) << 8) + (byte3 as u32)

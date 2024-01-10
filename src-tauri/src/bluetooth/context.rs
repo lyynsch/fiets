@@ -1,8 +1,11 @@
 use btleplug::api::{ Manager as _, ScanFilter, Central };
 use btleplug::platform::{ Adapter, Manager };
+use tauri::AppHandle;
 use std::error::Error;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+
+use crate::ride::ride_data::RideData;
 
 use super::fms::fitness_machine_service::{ FitnessMachineService, find_fitness_machine_service };
 
@@ -38,7 +41,7 @@ pub async fn try_create_context() -> Result<DeviceContext, Box<dyn Error>> {
  * Thread-safe context for bluetooth connections.
  */
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DeviceContext {
     manager: Arc<Mutex<Manager>>,
     central: Arc<Mutex<Adapter>>,

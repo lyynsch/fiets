@@ -81,30 +81,11 @@ function App() {
   async function retry() {
     await invoke("retry_create_context");
   }
-  async function connect() {
-    await invoke("connect_fms");
-  }
-
-  async function disconnect() {
-    await invoke("disconnect_fms");
-  }
-
-  async function subscribe() {
-    await invoke("subscribe_ibd");
-  }
-
-  async function unsubscribe() {
-    await invoke("unsubscribe_ibd");
-  }
 
   return (
     <div style={{ display: "flex", flexDirection: "column", rowGap: "8px" }}>
       <div style={{ display: "flex", columnGap: "8px" }}>
         <button onClick={async () => await retry()}>Retry</button>
-        <button onClick={async () => await connect()}>Connect</button>
-        <button onClick={async () => await disconnect()}>Disconnect</button>
-        <button onClick={async () => await subscribe()}>Subscribe</button>
-        <button onClick={async () => await unsubscribe()}>Unsubscribe</button>
       </div>
       <DataReceiver />
       <Power />

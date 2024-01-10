@@ -1,14 +1,22 @@
 use enum_iterator::{ all, Sequence };
 use enum_map::{ Enum, enum_map, EnumMap };
 use serde::Serialize;
-use crate::bluetooth::byte_utility::{ is_flag_set_u8, get_as_u8, get_as_u16, get_as_u32 };
+use crate::bluetooth::byte_utility::{
+    is_flag_set_u8,
+    get_as_u8,
+    get_as_u16,
+    get_as_u32,
+    get_as_i16,
+};
+
+use super::units::{ Speed, Power, Cadence, Resistance };
 
 #[derive(Debug, Clone, Serialize)]
 pub struct IndoorBikeData {
-    pub speed: u16,
-    pub power: u16,
-    pub cadence: u16,
-    pub resistance: u8,
+    pub speed: Speed,
+    pub power: Power,
+    pub cadence: Cadence,
+    pub resistance: Resistance,
     pub distance: u32,
 }
 
@@ -106,6 +114,20 @@ fn try_get_data_u16(
     }
 }
 
+fn try_get_data_i16(
+    available_fields: &EnumMap<IndoorBikeDataFlags, bool>,
+    flag: IndoorBikeDataFlags,
+    data: &Vec<u8>
+) -> Option<i16> {
+    if available_fields[flag] {
+        let idx_start = get_data_start_idx(&available_fields, flag);
+        let raw = get_as_i16(data[idx_start], data[idx_start + 1]);
+        Some(raw)
+    } else {
+        None
+    }
+}
+
 /**
  * Reads the data from the payload as u32. Data fields that are actually i24 are converted to a u32 instead.
  * Considers the offset within the payload depending on the other data fields that may be present.
@@ -165,7 +187,7 @@ pub fn parse_indoor_bike_data(data: Vec<u8>) -> IndoorBikeData {
             IndoorBikeDataFlags::ResistanceLevel,
             &data
         ).unwrap_or(0),
-        power: try_get_data_u16(
+        power: try_get_data_i16(
             &available_fields,
             IndoorBikeDataFlags::InstantaneousPower,
             &data
