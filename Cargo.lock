@@ -3806,6 +3806,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-log",
  "tokio",
+ "tokio-stream",
  "tokio-util",
  "uuid",
 ]

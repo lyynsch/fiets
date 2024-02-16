@@ -2,6 +2,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
 
+mod bluetooth;
+mod ride;
+
+use bluetooth::commands::list_fms_devices;
+
 use std::{ process::exit, sync::Arc, error::Error };
 use log::LevelFilter;
 use ride::ride_data::RideData;
@@ -21,8 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ride::{ ride_data::RideDataProvider, ride_controller::RideController };
 
-mod bluetooth;
-mod ride;
+
 
 /**
  * POC commands to check if connecting to devices
@@ -79,6 +83,8 @@ async fn init_app_state(handle: &AppHandle) -> Result<(), Box<dyn Error>> {
         }
     };
 
+    handle.manage(context.clone());
+    
     let provider = RideDataProvider::new(
         Arc::new(Mutex::new(context.clone())),
         Arc::new(Mutex::new(handle.clone()))
@@ -123,7 +129,12 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![start_emit_ibd, stop_emit_ibd, set_target_power])
+        .invoke_handler(tauri::generate_handler![
+            list_fms_devices,
+            start_emit_ibd, 
+            stop_emit_ibd,
+            set_target_power
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
