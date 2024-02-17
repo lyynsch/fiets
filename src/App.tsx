@@ -1,7 +1,7 @@
-import { invoke } from "@tauri-apps/api/tauri";
-import "./App.css";
-import { useCallback, useEffect, useState } from "react";
-import { Event, listen } from "@tauri-apps/api/event";
+import { invoke } from '@tauri-apps/api/tauri';
+import './App.css';
+import { useCallback, useEffect, useState } from 'react';
+import { Event, listen } from '@tauri-apps/api/event';
 
 const Power = () => {
   const [power, setPower] = useState(0);
@@ -13,9 +13,9 @@ const Power = () => {
 
     const target = power + 10;
 
-    invoke("set_target_power", { power: target })
+    invoke('set_target_power', { power: target })
       .then(() => setPower(target))
-      .catch(() => console.error("[increase] failed to set target power"));
+      .catch(() => console.error('[increase] failed to set target power'));
   }, [power, setPower]);
 
   const decrease = useCallback(() => {
@@ -28,20 +28,15 @@ const Power = () => {
 
     const target = power - 10;
 
-    invoke("set_target_power", { power: target })
+    invoke('set_target_power', { power: target })
       .then(() => setPower(target))
-      .catch((e) =>
-        console.error(
-          "[decrease] failed to set target power",
-          JSON.stringify(e)
-        )
-      );
+      .catch((e) => console.error('[decrease] failed to set target power', JSON.stringify(e)));
   }, [power, setPower]);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", rowGap: "8px" }}>
+    <div style={{ display: 'flex', flexDirection: 'column', rowGap: '8px' }}>
       <h1>Power</h1>
-      <div style={{ display: "flex", columnGap: "8px" }}>
+      <div style={{ display: 'flex', columnGap: '8px' }}>
         <button onClick={() => increase()}>Increase</button>
         <button onClick={() => decrease()}>Decrease</button>
       </div>
@@ -51,25 +46,25 @@ const Power = () => {
 
 const DataReceiver = () => {
   async function start() {
-    console.log("Start listening.");
-    await invoke("start_emit_ibd");
+    console.log('Start listening.');
+    await invoke('start_emit_ibd');
   }
 
   async function stop() {
-    console.log("Stop listening.");
-    await invoke("stop_emit_ibd");
+    console.log('Stop listening.');
+    await invoke('stop_emit_ibd');
   }
 
   useEffect(() => {
-    listen("indoor_bike_data", (e: Event<any>) => {
+    listen('indoor_bike_data', (e: Event<any>) => {
       console.log(JSON.stringify(e.payload));
     });
   }, []);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", rowGap: "8px" }}>
+    <div style={{ display: 'flex', flexDirection: 'column', rowGap: '8px' }}>
       <h1>Data receiver</h1>
-      <div style={{ display: "flex", columnGap: "8px" }}>
+      <div style={{ display: 'flex', columnGap: '8px' }}>
         <button onClick={async () => await start()}>Start</button>
         <button onClick={async () => await stop()}>Stop</button>
       </div>
@@ -79,12 +74,12 @@ const DataReceiver = () => {
 
 function App() {
   async function retry() {
-    await invoke("retry_create_context");
+    await invoke('retry_create_context');
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", rowGap: "8px" }}>
-      <div style={{ display: "flex", columnGap: "8px" }}>
+    <div style={{ display: 'flex', flexDirection: 'column', rowGap: '8px' }}>
+      <div style={{ display: 'flex', columnGap: '8px' }}>
         <button onClick={async () => await retry()}>Retry</button>
       </div>
       <DataReceiver />
