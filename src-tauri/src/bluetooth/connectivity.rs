@@ -26,7 +26,9 @@ pub enum ConnectionFailure {
     UnkownFailure(String),
     StartScanFailed,
     StopScanFailed,
-    GettingPeripheralsFailed
+    GettingPeripheralsFailed,
+    DeviceNotFound,
+    DeviceConnectionFailed
 }
 
 pub async fn connect(peripheral: Peripheral) -> Result<(), ConnectionFailure> {

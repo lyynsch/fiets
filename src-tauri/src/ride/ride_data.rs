@@ -10,11 +10,9 @@ use tokio::sync::{ Mutex, RwLock };
 use tokio_util::sync::CancellationToken;
 
 use crate::bluetooth::{
-    context::DeviceContext,
+    device_context::DeviceContext,
     fms::{
-        uuids::FMC_INDOOR_BIKE_DATA_UUID,
-        indoor_bike_data::IndoorBikeData,
-        units::{ Speed, Power, Cadence, Resistance, Incline },
+        fitness_machine_service::FitnessMachineService, indoor_bike_data::IndoorBikeData, units::{ Cadence, Incline, Power, Resistance, Speed }, uuids::FMC_INDOOR_BIKE_DATA_UUID
     },
 };
 
@@ -53,8 +51,8 @@ pub enum RideDataProviderError {
 
 #[derive(Clone)]
 pub struct RideDataProvider {
-    devices: Arc<Mutex<DeviceContext>>,
-    listener: Arc<Mutex<AppHandle>>,
+    fitness_machine_service: Arc<Mutex<FitnessMachineService>>,
+    handler: Arc<Mutex<AppHandle>>,
     is_initialized: Arc<RwLock<bool>>,
     token: Arc<RwLock<Option<CancellationToken>>>,
 }
@@ -62,30 +60,25 @@ pub struct RideDataProvider {
 unsafe impl Send for RideDataProvider {}
 unsafe impl Sync for RideDataProvider {}
 
+// TODO hold connected fms in this class
 impl RideDataProvider {
     pub fn new(
-        devices: Arc<Mutex<DeviceContext>>,
+        fms: Arc<Mutex<FitnessMachineService>>,
         handler: Arc<Mutex<AppHandle>>
     ) -> RideDataProvider {
         RideDataProvider {
-            devices,
-            listener: handler,
+            fitness_machine_service: fms,
+            handler,
             is_initialized: Arc::new(RwLock::new(false)),
             token: Arc::new(RwLock::new(None)),
         }
     }
 
     pub async fn intialize(&self) -> Result<(), Box<dyn Error>> {
-        let devices = self.devices.lock().await;
-        let fms = devices.fitness_machine_service.lock().await;
-
-        let Some(fitness_machine) = fms.as_ref() else {
-            log::error!(target: &LOGGER_TARGET, "Fitness machine service not found");
-            panic!(""); // Err(RideDataProviderError::InitializationFailure);
-        };
-
-        fitness_machine.connect().await.unwrap();
-        let Ok(_) = fitness_machine.subscribe(FMC_INDOOR_BIKE_DATA_UUID).await else {
+        let fms = self.fitness_machine_service.lock().await;
+        
+        fms.connect().await.unwrap();
+        let Ok(_) = fms.subscribe(FMC_INDOOR_BIKE_DATA_UUID).await else {
             log::error!(target: &LOGGER_TARGET, "Could not subscribe to indoor bike data");
             panic!(""); // (RideDataProviderError::InitializationFailure);
         };
@@ -97,7 +90,6 @@ impl RideDataProvider {
 
     pub async fn start_stream(&self) {
         let token = self.token.read().await;
-        let listeners = self.listener.lock().await;
         let is_initalized = self.is_initialized.read().await;
 
         if token.is_some() || !*is_initalized {
@@ -106,22 +98,17 @@ impl RideDataProvider {
         }
 
         drop(is_initalized);
-        drop(listeners);
         drop(token);
 
         let mut token = self.token.write().await;
         *token = Some(CancellationToken::new());
         drop(token);
 
-        let devices = self.devices.lock().await;
-
-        let fms_opt = devices.fitness_machine_service.lock().await;
-        let fms = fms_opt.as_ref().unwrap();
-
+        let fms = self.fitness_machine_service.lock().await;
         let token_lock = self.token.read().await;
         let token = token_lock.as_ref().unwrap();
 
-        let handler: AppHandle = self.listener.lock().await.clone();
+        let handler: AppHandle = self.handler.lock().await.clone();
 
         let fms_data_handler = move |data: IndoorBikeData| {
             let ride_data = RideData::from(data);
