@@ -4,7 +4,7 @@ use num_traits::ToBytes;
 use tokio::sync::{ Mutex, RwLock };
 
 use crate::bluetooth::{
-    context::DeviceContext,
+    device_context::DeviceContext,
     fms::{
         control_point::{
             convert_to_payload,
@@ -30,26 +30,20 @@ pub enum RideControllerError {
 
 #[derive(Debug, Clone)]
 pub struct RideController {
-    devices: Arc<Mutex<DeviceContext>>,
+    fitness_machine_service: Arc<Mutex<FitnessMachineService>>,
     is_initialized: Arc<RwLock<bool>>,
 }
 
 impl RideController {
-    pub fn new(devices: Arc<Mutex<DeviceContext>>) -> RideController {
-        RideController { devices, is_initialized: Arc::new(RwLock::new(false)) }
+    pub fn new(devices: Arc<Mutex<FitnessMachineService>>) -> RideController {
+        RideController { fitness_machine_service: devices, is_initialized: Arc::new(RwLock::new(false)) }
     }
 
     pub async fn initialize(&self) -> Result<(), RideControllerError> {
-        let devices = self.devices.lock().await;
-        let fms = devices.fitness_machine_service.lock().await;
+        let fms = self.fitness_machine_service.lock().await;
 
-        let Some(fitness_machine) = fms.as_ref() else {
-            log::error!(target: &LOGGER_TARGET, "Fitness machine service not found");
-            return Err(RideControllerError::InitializationFailure);
-        };
-
-        fitness_machine.connect().await.unwrap();
-        match fitness_machine.request_control().await {
+        fms.connect().await.unwrap();
+        match fms.request_control().await {
             Ok(_) => {
                 let mut is_initialized = self.is_initialized.write().await;
                 *is_initialized = true;
@@ -77,17 +71,9 @@ impl RideController {
             return Err(RideControllerError::NotInitialized);
         }
 
-        let devices = self.devices.lock().await;
-        let fms = devices.fitness_machine_service.lock().await;
+        let fms = self.fitness_machine_service.lock().await;
 
-        let Some(fitness_machine) = fms.as_ref() else {
-            log::error!(target: &LOGGER_TARGET, "Fitness machine service not found");
-            return Err(
-                RideControllerError::Unknown(String::from("Missing fitness machine service."))
-            );
-        };
-
-        match fitness_machine.send_command(op_code, value).await {
+        match fms.send_command(op_code, value).await {
             Ok(_) => Ok(()),
             Err(_) => {
                 log::error!("Could not send command.");
