@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::bluetooth::connectivity::{ ConnectionFailure, SubscriptionFailure };
+use crate::bluetooth::device_context::DeviceContext;
 use crate::bluetooth::fms::control_point::ControlPointError;
 use crate::bluetooth::utils::get_peripheral_name;
 
@@ -31,9 +32,9 @@ pub enum TrainingSessionStatus {
     STOPPED,
 }
 
-pub async fn find_fitness_machine_service(central: &Adapter) -> Option<FitnessMachineService> {
+pub async fn find_fitness_machine_service(device_context: &DeviceContext) -> Option<FitnessMachineService> {
     log::debug!(target: &FMS_LOGGER_TARGET, "Looking for fms...");
-
+    let central = device_context.central.lock().await;
     for p in central.peripherals().await.unwrap() {
         log::debug!(target: &FMS_LOGGER_TARGET, "Connecting to peripheral...");
 
@@ -71,7 +72,7 @@ pub async fn find_fitness_machine_service(central: &Adapter) -> Option<FitnessMa
 
 static FMS_LOGGER_TARGET: &str = "FMS";
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FitnessMachineService {
     peripheral: Arc<Mutex<Peripheral>>,
     service: Arc<Mutex<Service>>,

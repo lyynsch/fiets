@@ -9,6 +9,7 @@ interface BluetoothDevice {
 
 export const DevicePage = () => {
   const [devices, setDevices] = useState<BluetoothDevice[]>([]);
+  const [connectedDevice, setConnectedDevice] = useState<string | undefined>();
 
   const getDevices = useCallback(() => {
     invoke('list_fms_devices').then((d: unknown) => {
@@ -17,9 +18,21 @@ export const DevicePage = () => {
     });
   }, []);
 
+  const connectToDevice = useCallback((name: string) => {
+    invoke('connect_to_device', { name })
+      .then(() => setConnectedDevice(name))
+      .catch((message) => console.error(message));
+  }, []);
+
   useEffect(() => {
     getDevices();
   }, []);
+
+  const deviceList = devices?.map((d) => (
+    <Flex>
+      <Text>{d.name}</Text>
+    </Flex>
+  ));
 
   return (
     <Box>
@@ -33,7 +46,7 @@ export const DevicePage = () => {
         Compatible devices
       </Heading>
       <Flex direction="column">
-        {devices.length > 0 ? devices.map((d) => <Text>{d.name}</Text>) : 'No devices found'}
+        {deviceList ?? 'No devices found'}
       </Flex>
     </Box>
   );

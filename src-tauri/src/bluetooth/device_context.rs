@@ -1,4 +1,4 @@
-use btleplug::api::{ Manager as _, ScanFilter, Central, Peripheral as ApiPeripheral };
+use btleplug::api::{ Central, CentralEvent, Manager as _, Peripheral as ApiPeripheral, ScanFilter };
 use btleplug::platform::{ Adapter, Manager, Peripheral };
 use futures::{stream, StreamExt};
 use tauri::AppHandle;
@@ -34,19 +34,7 @@ pub async fn try_create_context() -> Result<DeviceContext, Box<dyn Error>> {
 
     let central = get_central(&manager).await;
 
-    match central.start_scan(ScanFilter::default()).await {
-        Ok(_) => {
-            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Started scanning.");
-        }
-        Err(e) => {
-            log::warn!(target: &CONTEXT_LOGGER_TARGET, "Starting the scan failed: {e}");
-            return Ok(DeviceContext::new(manager, central, None));
-        }
-    }
-
-    let fms = find_fitness_machine_service(&central).await;
-
-    Ok(DeviceContext::new(manager, central, fms))
+    Ok(DeviceContext::new(manager, central))
 }
 
 /**
@@ -58,11 +46,9 @@ pub async fn try_create_context() -> Result<DeviceContext, Box<dyn Error>> {
 #[derive(Debug, Clone)]
 pub struct DeviceContext {
     manager: Arc<Mutex<Manager>>,
-    central: Arc<Mutex<Adapter>>,
+    pub central: Arc<Mutex<Adapter>>,
 
     is_scanning: Arc<RwLock<bool>>,
-
-    pub fitness_machine_service: Arc<Mutex<Option<FitnessMachineService>>>,
 }
 
 async fn get_central(manager: &Manager) -> Adapter {
@@ -92,16 +78,19 @@ async fn has_service(peripheral: &Peripheral, service_uuid: &Uuid) -> bool {
     
 }
 
+/**
+ * TODO move fms to RideDataController
+ * TODO store devices in list/map
+ * TODO subscribe to 
+ */
 impl DeviceContext {
     fn new(
         manager: Manager,
-        central: Adapter,
-        fms: Option<FitnessMachineService>
+        central: Adapter
     ) -> DeviceContext {
         DeviceContext {
             manager: Arc::new(Mutex::new(manager)),
             central: Arc::new(Mutex::new(central)),
-            fitness_machine_service: Arc::new(Mutex::new(fms)),
             is_scanning: Arc::new(RwLock::new(false))
         }
     }
@@ -183,7 +172,7 @@ impl DeviceContext {
     /**
      * Get a list of available devices that have a given service.
      */
-    pub async fn find_devices_with_service(&self, service_uuid: &Uuid) -> Result<Vec<Peripheral>, ConnectionFailure>{
+    pub async fn find_devices_with_service(&self, service_uuid: &Uuid) -> Result<Vec<Peripheral>, ConnectionFailure> {
         match self.get_devices().await {
             Ok(devices) => {
                 let mut d = vec![];
@@ -203,4 +192,40 @@ impl DeviceContext {
         }
     }
 
+    /**
+     * Connect to a device using its local name
+     */
+    pub async fn try_connect_to_device_by_name(&self, device_name: &String) -> Result<Peripheral, ConnectionFailure> {
+        match self.get_devices().await {
+            Ok(devices) => {
+                for p in devices {
+                    if p.properties()
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .local_name
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(&device_name)) {
+                            match p.connect().await {
+                                Ok(_) => {
+                                    log::info!(target: &CONTEXT_LOGGER_TARGET, "Connected to device {device_name}");
+                                    return Ok(p);
+                                },
+                                Err(e) => {
+                                    log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to connect to device {device_name}, reason: {:?}", e);
+                                    return Err(ConnectionFailure::DeviceConnectionFailed);
+                                },
+                            }
+                        }
+                }
+                return Err(ConnectionFailure::DeviceNotFound);
+            }, 
+            Err(e) => {
+                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to find devices, reason: {:?}", e);
+                return Err(ConnectionFailure::UnkownFailure(String::from("Failed to find devices")));
+            }
+        }
+    }
+
+    // pub async fn subscribe_to_event(&self, event: CentralEvent, consumer: ) -> Result<(), ConnectionFailure> {}
 }

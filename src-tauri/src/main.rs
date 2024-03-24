@@ -5,15 +5,15 @@
 mod bluetooth;
 mod ride;
 
-use bluetooth::commands::list_fms_devices;
+use bluetooth::commands::{list_fms_devices, connect_to_device};
 
-use std::{ process::exit, sync::Arc, error::Error };
+use std::{ borrow::{Borrow, BorrowMut}, error::Error, process::exit, sync::Arc };
 use log::LevelFilter;
 use ride::ride_data::RideData;
 use tokio::{ sync::{ Mutex, RwLock }, time::error::Elapsed };
 
 use bluetooth::{
-    context::{ DeviceContext, try_create_context },
+    device_context::{ DeviceContext, try_create_context },
     fms::{
         uuids::FMC_INDOOR_BIKE_DATA_UUID,
         indoor_bike_data::IndoorBikeData,
@@ -24,9 +24,7 @@ use tauri::{ AppHandle, Manager, State, async_runtime::handle };
 use tauri_plugin_log::{ self, LogTarget };
 use tokio_util::sync::CancellationToken;
 
-use crate::ride::{ ride_data::RideDataProvider, ride_controller::RideController };
-
-
+use crate::{bluetooth::fms::fitness_machine_service::{find_fitness_machine_service, FitnessMachineService}, ride::{ ride_controller::RideController, ride_data::RideDataProvider }};
 
 /**
  * POC commands to check if connecting to devices
@@ -58,22 +56,52 @@ async fn set_target_power(power: i16, controller: State<'_, RideController>) -> 
     }
 }
 
-struct BluetoothContext(Arc<Mutex<DeviceContext>>);
-
 struct AppState {
     app_handler: Arc<Mutex<AppHandle>>,
 }
 
-struct InitError();
-unsafe impl Send for InitError {}
+/**
+ * Creates a FitnessMachineService and adds it to the app state.
+ * If creating the FitnessMachineService was successful, a RideDataProvider and a
+ * RideController are added to the app state.
+ */
+async fn init_fitness_machine_service(handle: &AppHandle) -> Result<(), Box<dyn Error>> {
+    log::debug!("Initializing fitness machine service.");
+
+    let context = handle.state::<DeviceContext>();
+    let fms = find_fitness_machine_service(&context).await;
+
+    match fms {
+        Some(f) => {
+            handle.manage(f.clone());
+
+            let provider = RideDataProvider::new(
+                Arc::new(Mutex::new(f.clone())),
+                Arc::new(Mutex::new(handle.clone()))
+            );
+            handle.manage(provider);
+            log::debug!("Added RideDataProvider to app state.");
+
+            let ride_controller = RideController::new(Arc::new(Mutex::new(f.clone())));
+            handle.manage(ride_controller);
+            log::debug!("Added RideController to app state.");
+        },
+        None => {
+            log::debug!("Did not find a fitness machine service on app start up");
+        },
+    }
+
+    Ok(())
+}
 
 /**
- * TODO: Write non-blocking initialization.
- * Show some kind of indicator when the devices were found
- * and everything is connected.
+ * Creates a DeviceContext and adds it to the app state
  */
-async fn init_app_state(handle: &AppHandle) -> Result<(), Box<dyn Error>> {
-    log::debug!("Initializing app state.");
+async fn init_device_context(handle: &AppHandle) -> Result<(), Box<dyn Error>> {
+    handle.manage(AppState {
+        app_handler: Arc::new(Mutex::new(handle.clone())),
+    });
+
     let device_context = try_create_context().await;
     let context = match device_context {
         Ok(context) => context,
@@ -84,22 +112,11 @@ async fn init_app_state(handle: &AppHandle) -> Result<(), Box<dyn Error>> {
     };
 
     handle.manage(context.clone());
-    
-    let provider = RideDataProvider::new(
-        Arc::new(Mutex::new(context.clone())),
-        Arc::new(Mutex::new(handle.clone()))
-    );
-    handle.manage(provider);
-
-    let ride_controller = RideController::new(Arc::new(Mutex::new(context.clone())));
-    handle.manage(ride_controller);
-
-    handle.manage(AppState {
-        app_handler: Arc::new(Mutex::new(handle.clone())),
-    });
+    log::debug!("Added DeviceContext to app state.");
 
     Ok(())
 }
+
 
 fn main() {
     tauri::Builder
@@ -113,17 +130,17 @@ fn main() {
         )
         .setup(move |app| {
             let handle = app.handle();
+            log::debug!("Initializing app state.");
             tauri::async_runtime::spawn(async move {
-                match init_app_state(&handle).await {
+                match init_device_context(&handle).await {
                     Ok(_) => {
-                        log::info!("App initialized");
                         tauri::async_runtime::spawn(async move {
-                            let p = handle.state::<RideDataProvider>();
-                            let _ = p.intialize().await;
+                            let _ = init_fitness_machine_service(&handle).await;
                         });
                     }
                     Err(_) => {
                         log::error!("Could not initialize app.");
+                        panic!("Could not initialize app.")
                     }
                 }
             });
@@ -133,7 +150,8 @@ fn main() {
             list_fms_devices,
             start_emit_ibd, 
             stop_emit_ibd,
-            set_target_power
+            set_target_power,
+            connect_to_device
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
