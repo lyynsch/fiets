@@ -5,7 +5,7 @@
 mod bluetooth;
 mod ride;
 
-use bluetooth::commands::{list_fms_devices, connect_to_device};
+use bluetooth::commands::{list_fms_devices, connect_to_device, get_connected_fms_device};
 
 use std::{ borrow::{Borrow, BorrowMut}, error::Error, process::exit, sync::Arc };
 use log::LevelFilter;
@@ -184,7 +184,8 @@ fn main() {
             start_emit_ibd, 
             stop_emit_ibd,
             set_target_power,
-            connect_to_device
+            connect_to_device,
+            get_connected_fms_device
         ])
         .run(tauri::generate_context!())
         .expect("Error while running tauri application");
