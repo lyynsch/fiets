@@ -5,7 +5,7 @@ use num_traits::ToBytes;
 use serde::Serialize;
 use std::error::Error;
 use std::sync::Arc;
-use tokio::sync::{ Mutex, RwLock };
+use tokio::sync::{ Mutex, RwLock, mpsc::Sender };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -13,6 +13,7 @@ use crate::bluetooth::connectivity::{ ConnectionFailure, SubscriptionFailure };
 use crate::bluetooth::device_context::DeviceContext;
 use crate::bluetooth::fms::control_point::ControlPointError;
 use crate::bluetooth::utils::get_peripheral_name;
+use crate::ride::ride_data::RideData;
 
 use super::control_point::{ convert_to_payload, FMControlPointOpCode };
 use super::indoor_bike_data::{ parse_indoor_bike_data, IndoorBikeData };
@@ -263,9 +264,14 @@ impl FitnessMachineService {
         }
     }
 
-    pub async fn get_indoor_bike_data<F: Fn(IndoorBikeData) + Send + Sync + 'static>(
+
+    // TODO use trait instead of generic fn?
+    pub async fn get_indoor_bike_data<
+        T: std::marker::Send + 'static, F: Fn(IndoorBikeData) -> T  + Send + Sync + 'static
+    >(
         &self,
-        handler: F,
+        mapper: F,
+        sender: &Sender<T>,
         token: CancellationToken
     ) -> Result<(), ()> {
         let subscriptions = self.subscriptions.lock().await;
@@ -275,7 +281,7 @@ impl FitnessMachineService {
                     log::info!(target: &FMS_LOGGER_TARGET, "Successfully subscribed to IBD characteristic.");
                 }
                 Err(e) => {
-                    log::error!(target: &FMS_LOGGER_TARGET, "Failed to subscribe to IBD characteristic. Cannot add hanlder. Error: {:?}", e);
+                    log::error!(target: &FMS_LOGGER_TARGET, "Failed to subscribe to IBD characteristic. Cannot add handler. Error: {:?}", e);
                     return Err(());
                 }
             }
@@ -289,19 +295,22 @@ impl FitnessMachineService {
 
         drop(peripheral);
 
+        let tx = sender.clone();
         tokio::spawn(async move {
             while let Some(notification) = data_stream.next().await {
                 if token.is_cancelled() {
-                    drop(handler);
                     drop(data_stream);
                     break;
                 }
 
                 let parsed = parse_indoor_bike_data(notification.value);
-                handler(parsed);
+                if let Err(err) = tx.send(mapper(parsed)).await {
+                    log::error!(target: &FMS_LOGGER_TARGET, "Error trying to send IBD. Error: {:?}", err);
+                }
             }
         });
 
         Ok(())
     }
 }
+
