@@ -18,10 +18,12 @@ impl BluetoothDevice {
         }
     }
 
-    pub fn from(props: PeripheralProperties) -> BluetoothDevice {
+    pub fn from(props: PeripheralProperties, is_connected: bool) -> BluetoothDevice {
         BluetoothDevice {
             name: props.local_name.unwrap_or(String::from("unknown")),
-            is_connected: false,
+            is_connected,
         }
     }
+
+
 }

@@ -117,6 +117,15 @@ impl FitnessMachineService {
         }
     }
 
+    pub async fn get_connected_device(&self) -> Option<Peripheral> {
+        if !self.is_connected().await {
+            return None;
+        }
+
+        let p = self.peripheral.lock().await;
+        Some(p.clone())
+    }
+
     pub async fn is_connected(&self) -> bool {
         let p = self.peripheral.lock().await;
         match p.is_connected().await {
