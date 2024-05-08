@@ -56,14 +56,26 @@ async fn set_target_power(power: i16, controller: State<'_, RideController>) -> 
     }
 }
 
+#[tauri::command(async)]
+async fn init_fms(handle: AppHandle) -> Result<(), ()> {
+    match init_fitness_machine_service(&handle).await {
+        Ok(_) => {
+            log::info!("Successfully initialized fms");
+            Ok(())
+        }
+        Err(_) => {
+            log::info!("Failed to initialize fms");
+            Ok(())
+        }
+    }
+}
+
 struct AppState {
     app_handler: Arc<Mutex<AppHandle>>,
 }
 
-struct RideDataState {
-    sender: Arc<Mutex<Sender<RideData>>>,
-    receiver: Arc<Mutex<Receiver<RideData>>>,
-    token: Arc<Mutex<CancellationToken>>
+struct RideDataChannel {
+    sender: Sender<RideData>
 }
 
 /**
@@ -71,19 +83,20 @@ struct RideDataState {
  * If creating the FitnessMachineService was successful, a RideDataProvider and a
  * RideController are added to the app state.
  */
-async fn init_fitness_machine_service(handle: &AppHandle, sender: &Sender<RideData>) -> Result<(), Box<dyn Error>> {
+async fn init_fitness_machine_service(handle: &AppHandle) -> Result<(), Box<dyn Error>> {
     log::debug!("Initializing fitness machine service.");
 
     let context = handle.state::<DeviceContext>();
     let fms = find_fitness_machine_service(&context).await;
-
+    let rd_channel = handle.state::<RideDataChannel>();
     match fms {
         Some(f) => {
             handle.manage(f.clone());
+            log::info!("Added FMS to state");
 
             let provider = RideDataProvider::new(
                 Arc::new(Mutex::new(f.clone())),
-                Arc::new(Mutex::new(sender.clone()))
+                Arc::new(Mutex::new(rd_channel.sender.clone()))
             );
             handle.manage(provider);
             log::debug!("Added RideDataProvider to app state.");
@@ -141,6 +154,7 @@ async fn start_ride_data_event_emitter(
 
 fn main() {
     let (ride_data_sender, mut ride_data_receiver) = channel::<RideData>(32);
+
     tauri::Builder
         ::default()
         .plugin(
@@ -154,11 +168,16 @@ fn main() {
             let handle = app.handle();
             log::debug!("Initializing app state.");
 
+            handle.manage(RideDataChannel {
+                sender: ride_data_sender.clone()
+            });
+
             tauri::async_runtime::spawn(async move {
                 match init_device_context(&handle).await {
                     Ok(_) => {
                         tauri::async_runtime::spawn(async move {
-                            let _ = init_fitness_machine_service(&handle, &ride_data_sender).await;
+                            let _ = init_fitness_machine_service(&handle).await;
+                            log::info!("Finished FMS setup")
                         });
                     }
                     Err(_) => {
@@ -185,7 +204,8 @@ fn main() {
             stop_emit_ibd,
             set_target_power,
             connect_to_device,
-            get_connected_fms_device
+            get_connected_fms_device,
+            init_fms
         ])
         .run(tauri::generate_context!())
         .expect("Error while running tauri application");
