@@ -60,6 +60,7 @@ async fn has_service(peripheral: &Peripheral, service_uuid: &Uuid) -> bool {
     match peripheral.properties().await {
         Ok(props) => {
             if let Some(p) = props {
+                log::info!(target: &CONTEXT_LOGGER_TARGET, "Device: {:?}", p.local_name.unwrap_or(String::from("unknown")),);
                 return p.services.into_iter().any(|s| s == *service_uuid);
             } else {
                 return false;
@@ -157,16 +158,25 @@ impl DeviceContext {
      */
     pub async fn get_devices(&self) -> Result<Vec<Peripheral>, ConnectionFailure> {
         let central = self.central.lock().await;
-        match central.peripherals().await {
-            Ok(peripherals) => {
-                log::info!(target: &CONTEXT_LOGGER_TARGET, "Found peripherals.");
-                return Ok(peripherals);
-            },
+
+        match self.start_scan().await {
+            Ok(_) => {
+                match central.peripherals().await {
+                    Ok(peripherals) => {
+                        log::info!(target: &CONTEXT_LOGGER_TARGET, "Found peripherals: {:?}", peripherals.len());
+                        return Ok(peripherals);
+                    },
+                    Err(_) => {
+                        log::warn!(target: &CONTEXT_LOGGER_TARGET, "Getting peripherals failed.");
+                        return Err(ConnectionFailure::GettingPeripheralsFailed)
+                    },
+                }
+            }
             Err(_) => {
-                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Getting peripherals failed.");
                 return Err(ConnectionFailure::GettingPeripheralsFailed)
             },
         }
+        
     }
 
     /**
