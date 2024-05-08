@@ -1,47 +1,58 @@
 use super::{
-    device_context::{self, DeviceContext}, dto::BluetoothDevice, fms::{self, fitness_machine_service::FitnessMachineService, uuids::FITNESS_MACHINE_SERVICE_UUID},
+    device_context::{self, DeviceContext}, 
+    dto::BluetoothDevice, 
+    fms::{self, fitness_machine_service::FitnessMachineService, uuids::FITNESS_MACHINE_SERVICE_UUID},
 };
-use btleplug::api::Peripheral;
-use tauri::{Manager, State};
+use btleplug::api::{BDAddr, Peripheral};
+use tauri::{AppHandle, Manager, State};
 
 /**
  * List all fitness machine devices
  */
 #[tauri::command(async)]
 pub async fn list_fms_devices(
-    handle: tauri::AppHandle
+    handle: AppHandle
 ) -> Result<Vec<BluetoothDevice>, String> {
+    log::info!("List FMS devices start");
     let device_context = handle.state::<DeviceContext>();
-    let fms = handle.state::<FitnessMachineService>();
+    let fms_state = handle.try_state::<FitnessMachineService>();
+    
     match device_context
         .find_devices_with_service(&FITNESS_MACHINE_SERVICE_UUID)
         .await
     {
         Ok(devices) => {
             let mut result: Vec<BluetoothDevice> = vec![];
-            let fms_device_opt = fms.get_connected_device().await;
             
             for device in devices {
                 if let Ok(res) = device.properties().await {
                     match res {
                         Some(props) => {
-                            let mut is_connected = false;
-                            if let Some(ref fms_d) = fms_device_opt {
-                                is_connected = fms_d.address() == props.address;
-                            } 
+                            let is_connected = is_connected(&fms_state, &props.address).await;
                             result.push(BluetoothDevice::from(props, is_connected))
                         },
                         None => result.push(BluetoothDevice::unknown()),
                     }
                 }
             }
-
+            log::info!("Found {:?} devices", result.len());
             return Ok(result);
         }
         Err(_) => {
-            return Err(String::from("Failed to find devices."));
+            return Err(String::from("Failed to find devices"));
         }
     }
+}
+
+async fn is_connected(fms_state: &Option<State<'_, FitnessMachineService>>, address: &BDAddr) -> bool {
+    if let Some(fms_context) = fms_state {
+        let connected_device = fms_context.get_connected_device().await;
+        if let Some(ref fms_d) = connected_device {
+            return fms_d.address() == *address;
+        } 
+    }
+
+    false
 }
 
 /**

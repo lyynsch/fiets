@@ -18,6 +18,13 @@ export const DevicePage = () => {
     });
   }, []);
 
+  const initFms = useCallback(() => {
+    invoke('init_fms')
+    .then(() => console.log("Init fms successful"))
+    .catch(() => console.log("Failed init fms"));
+  }, []);
+
+
   const connectToDevice = useCallback((name: string) => {
     invoke('connect_to_device', { name })
       .then(() => setConnectedDevice(name))
@@ -39,9 +46,14 @@ export const DevicePage = () => {
       <Heading size="lg" marginBottom={2}>
         Devices
       </Heading>
-      <Button size="md" onClick={getDevices}>
-        Fetch 'em
-      </Button>
+      <Flex columnGap={4}>
+        <Button size="md" onClick={initFms}>
+          Init FMS
+        </Button>
+        <Button size="md" onClick={getDevices}>
+          Fetch 'em
+        </Button>
+      </Flex>
       <Heading size="md" marginBottom={2} marginTop={4}>
         Compatible devices
       </Heading>
