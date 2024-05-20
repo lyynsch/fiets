@@ -1,17 +1,21 @@
 use btleplug::api::{ Central, CentralEvent, Manager as _, Peripheral as ApiPeripheral, ScanFilter };
-use btleplug::platform::{ Adapter, Manager, Peripheral };
+use btleplug::platform::{ Adapter, Manager, Peripheral, PeripheralId };
 use futures::{stream, StreamExt};
 use tauri::AppHandle;
+use tokio::sync::mpsc::Sender;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
+use std::iter::Map;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::time;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::ride::ride_data::RideData;
 
 use super::connectivity::ConnectionFailure;
-use super::fms::fitness_machine_service::{ FitnessMachineService, find_fitness_machine_service };
-
 
 static CONTEXT_LOGGER_TARGET: &str = "DeviceContext";
 
@@ -37,6 +41,12 @@ pub async fn try_create_context() -> Result<DeviceContext, Box<dyn Error>> {
     Ok(DeviceContext::new(manager, central))
 }
 
+#[derive(Debug, Clone)]
+pub struct DeviceInfo {
+    id: PeripheralId,
+    services: Vec<Uuid>
+}
+
 /**
  * Thread-safe context for a bluetooth connection.
  * Contains the bluetooth device manager and the central adapter
@@ -49,6 +59,8 @@ pub struct DeviceContext {
     pub central: Arc<Mutex<Adapter>>,
 
     is_scanning: Arc<RwLock<bool>>,
+    service_data_subs: Arc<Mutex<Vec<Sender<DeviceInfo>>>>,
+    event_token: Arc<RwLock<CancellationToken>>
 }
 
 async fn get_central(manager: &Manager) -> Adapter {
@@ -79,11 +91,6 @@ async fn has_service(peripheral: &Peripheral, service_uuid: &Uuid) -> bool {
     
 }
 
-/**
- * TODO move fms to RideDataController
- * TODO store devices in list/map
- * TODO subscribe to 
- */
 impl DeviceContext {
     fn new(
         manager: Manager,
@@ -92,7 +99,9 @@ impl DeviceContext {
         DeviceContext {
             manager: Arc::new(Mutex::new(manager)),
             central: Arc::new(Mutex::new(central)),
-            is_scanning: Arc::new(RwLock::new(false))
+            is_scanning: Arc::new(RwLock::new(false)),
+            service_data_subs: Arc::new(Mutex::new(vec![])),
+            event_token: Arc::new(RwLock::new(CancellationToken::new()))
         }
     }
 
@@ -161,6 +170,7 @@ impl DeviceContext {
 
         match self.start_scan().await {
             Ok(_) => {
+                time::sleep(Duration::from_secs(8)).await;
                 match central.peripherals().await {
                     Ok(peripherals) => {
                         log::info!(target: &CONTEXT_LOGGER_TARGET, "Found peripherals: {:?}", peripherals.len());
@@ -237,5 +247,57 @@ impl DeviceContext {
         }
     }
 
-    // pub async fn subscribe_to_event(&self, event: CentralEvent, consumer: ) -> Result<(), ConnectionFailure> {}
+    /**
+     * Add a consumer for the discovered service payload.
+     */
+    pub async fn subscribe_discovered_service(&self, consumer: Sender<DeviceInfo>) {
+        let mut subs = self.service_data_subs.lock().await;
+        subs.push(consumer);
+    }
+
+    /**
+     * Starts a thread listening to the CentralEvents of the 
+     */
+    pub async fn start_list_discovered_services(&self) -> Result<(), Box<dyn Error>> {
+        let central = self.central.lock().await;
+        let mut events = central.events().await?;
+        
+        let new_token = CancellationToken::new();
+        let t = new_token.child_token();
+
+        let mut current_token = self.event_token.write().await;
+        *current_token = new_token;
+        drop(current_token);
+
+        let subs = self.service_data_subs.lock().await;
+        let consumers = subs.clone();
+        drop(subs);
+        self.start_scan().await;
+        tokio::spawn(async move {
+            while let Some(event) = events.next().await {
+                if t.is_cancelled() {
+                    break;
+                }
+
+                match event {
+                    CentralEvent::ServicesAdvertisement { id, services } => {
+                        let info = DeviceInfo { id, services };
+                        consumers.clone().into_iter().for_each(|c| { c.send(info.clone()); } );
+                    },
+                    _ => {}
+                }
+            }
+        });
+        
+        Ok(())
+    }
+
+    pub async fn stop_list_discovered_services(&self) -> Result<(), Box<dyn Error>> {
+        let token = self.event_token.write().await;
+        token.cancel();
+        drop(token);
+
+        self.stop_scan().await;
+        Ok(())
+    }
 }

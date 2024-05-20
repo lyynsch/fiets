@@ -24,6 +24,5 @@ impl BluetoothDevice {
             is_connected,
         }
     }
-
-
 }
+
