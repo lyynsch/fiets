@@ -1,3 +1,5 @@
+use crate::{bluetooth::fms::fms_provider::FmsProvider, DeviceInfoChannel};
+
 use super::{
     device_context::{self, DeviceContext}, 
     dto::BluetoothDevice, 
@@ -10,10 +12,10 @@ use tauri::{AppHandle, Manager, State};
  * List all fitness machine devices
  */
 #[tauri::command(async)]
-pub async fn list_fms_devices(
+pub async fn get_fms_devices(
     handle: AppHandle
 ) -> Result<Vec<BluetoothDevice>, String> {
-    log::info!("List FMS devices start");
+    log::info!("Start getting FMS devices");
     let device_context = handle.state::<DeviceContext>();
     let fms_state = handle.try_state::<FitnessMachineService>();
     
@@ -29,7 +31,7 @@ pub async fn list_fms_devices(
                     match res {
                         Some(props) => {
                             let is_connected = is_connected(&fms_state, &props.address).await;
-                            result.push(BluetoothDevice::from(props, is_connected))
+                            result.push(BluetoothDevice::from(props, is_connected, device.address()))
                         },
                         None => result.push(BluetoothDevice::unknown()),
                     }
@@ -40,6 +42,50 @@ pub async fn list_fms_devices(
         }
         Err(_) => {
             return Err(String::from("Failed to find devices"));
+        }
+    }
+}
+
+/**
+ * Start device event listener
+ */
+
+ #[tauri::command(async)]
+pub async fn start_fms_device_listener(
+    handle: AppHandle
+) -> Result<(), String> {
+    log::info!("Start FMS listener");
+    let sender_state = handle.state::<DeviceInfoChannel>();
+    let fms_provider = handle.state::<FmsProvider>();
+
+    match fms_provider.start_fms_discovery(sender_state.sender.clone()).await {
+        Ok(_) => {
+            log::debug!("FMS discovery started");
+            return Ok(());
+        },
+        Err(_) => {
+            log::debug!("Failed to start FMS discovery");
+            return Err(String::from("Failed to start device event listener"));
+        }
+    }
+}
+
+/**
+ * Stop device event listener
+ */
+ #[tauri::command(async)]
+pub async fn stop_fms_device_listener(
+    handle: AppHandle
+) -> Result<(), String> {
+    log::info!("Stop FMS listener");
+    let fms_provider = handle.state::<FmsProvider>();
+
+    match fms_provider.stop_fms_discovery().await {
+        Ok(_) => {
+            return Ok(());
+        },
+        Err(_) => {
+            return Err(String::from("Failed to stop device event listener"));
         }
     }
 }
@@ -67,7 +113,7 @@ pub async fn get_connected_fms_device(
             if let Ok(res) = device.properties().await {
                 match res {
                     Some(props) => {
-                        return Ok(BluetoothDevice::from(props, true));
+                        return Ok(BluetoothDevice::from(props, true, device.address()));
                     },
                     None => Ok(BluetoothDevice::unknown()),
                 }
@@ -81,6 +127,7 @@ pub async fn get_connected_fms_device(
     }
 }
 
+
 /**
  * Try connecting to a device by its name
  */
@@ -90,7 +137,10 @@ pub async fn connect_to_device(
     device_context: State<'_, DeviceContext>,
 ) -> Result<(), String> {
     match device_context.try_connect_to_device_by_name(&name).await {
-        Ok(_) => todo!(),
+        Ok(_) => {
+            log::info!("Connected to {name}.");
+            return Ok(());
+        },
         Err(_) => {
             return Err(String::from("Failed to find devices."));
         }

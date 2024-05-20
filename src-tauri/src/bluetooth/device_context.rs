@@ -1,17 +1,23 @@
-use btleplug::api::{ Central, CentralEvent, Manager as _, Peripheral as ApiPeripheral, ScanFilter };
-use btleplug::platform::{ Adapter, Manager, Peripheral };
+use btleplug::api::{ BDAddr, Central, CentralEvent, Manager as _, Peripheral as ApiPeripheral, ScanFilter };
+use btleplug::platform::{ Adapter, Manager, Peripheral, PeripheralId };
 use futures::{stream, StreamExt};
+use serde::ser::{Serialize, Serializer, SerializeStruct};
 use tauri::AppHandle;
+use tokio::sync::mpsc::Sender;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
+use std::iter::Map;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::time;
+use tokio::time::timeout;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::ride::ride_data::RideData;
 
 use super::connectivity::ConnectionFailure;
-use super::fms::fitness_machine_service::{ FitnessMachineService, find_fitness_machine_service };
-
 
 static CONTEXT_LOGGER_TARGET: &str = "DeviceContext";
 
@@ -35,20 +41,6 @@ pub async fn try_create_context() -> Result<DeviceContext, Box<dyn Error>> {
     let central = get_central(&manager).await;
 
     Ok(DeviceContext::new(manager, central))
-}
-
-/**
- * Thread-safe context for a bluetooth connection.
- * Contains the bluetooth device manager and the central adapter
- * for peripherals. Optionally contains a fitness machine service,
- * if a peripheral with this service was found. 
- */
-#[derive(Debug, Clone)]
-pub struct DeviceContext {
-    manager: Arc<Mutex<Manager>>,
-    pub central: Arc<Mutex<Adapter>>,
-
-    is_scanning: Arc<RwLock<bool>>,
 }
 
 async fn get_central(manager: &Manager) -> Adapter {
@@ -79,20 +71,39 @@ async fn has_service(peripheral: &Peripheral, service_uuid: &Uuid) -> bool {
     
 }
 
+#[derive(Debug, Clone, Hash, Eq, PartialEq)]
+pub struct DeviceInfo {
+    pub id: PeripheralId,
+    pub services: Vec<Uuid>
+}
+
 /**
- * TODO move fms to RideDataController
- * TODO store devices in list/map
- * TODO subscribe to 
+ * Thread-safe context for a bluetooth connection.
+ * Contains the bluetooth device manager and the central adapter
+ * for peripherals. Optionally contains a fitness machine service,
+ * if a peripheral with this service was found. 
  */
+#[derive(Debug, Clone)]
+pub struct DeviceContext {
+    manager: Manager,
+    pub central: Arc<Mutex<Adapter>>,
+
+    is_scanning: Arc<RwLock<bool>>,
+    service_data_subs: Arc<Mutex<HashMap<String, Sender<DeviceInfo>>>>,
+    event_token: Arc<RwLock<CancellationToken>>
+}
+
 impl DeviceContext {
     fn new(
         manager: Manager,
         central: Adapter
     ) -> DeviceContext {
         DeviceContext {
-            manager: Arc::new(Mutex::new(manager)),
+            manager,
             central: Arc::new(Mutex::new(central)),
-            is_scanning: Arc::new(RwLock::new(false))
+            is_scanning: Arc::new(RwLock::new(false)),
+            service_data_subs: Arc::new(Mutex::new(HashMap::new())),
+            event_token: Arc::new(RwLock::new(CancellationToken::new()))
         }
     }
 
@@ -102,22 +113,29 @@ impl DeviceContext {
     pub async fn start_scan(&self) -> Result<(), ConnectionFailure> {
         let is_scanning = self.is_scanning.read().await;
         if *is_scanning {
+            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Already scanning, exiting early");
             return Ok(());
         }
         drop(is_scanning);
 
-        let manager = self.manager.lock().await;
-        let central = get_central(&manager).await;
+        let central = match self.central.try_lock() {
+            Ok(c) => c,
+            Err(_) => {
+                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Could not get lock");
+                return Err(ConnectionFailure::StartScanFailed);
+            },
+        };
 
         match central.start_scan(ScanFilter::default()).await {
             Ok(_) => {
-                log::debug!(target: &CONTEXT_LOGGER_TARGET, "Central adapter started scanning.");
+                log::debug!(target: &CONTEXT_LOGGER_TARGET, "Central adapter started scanning");
                 let mut is_scanning = self.is_scanning.write().await;
                 *is_scanning = true;
                 drop(is_scanning);
                 return Ok(());
             }
             Err(e) => {
+                drop(central);
                 log::warn!(target: &CONTEXT_LOGGER_TARGET, "Starting the scan failed: {e}");
                 return Err(ConnectionFailure::StartScanFailed);
             }
@@ -134,8 +152,7 @@ impl DeviceContext {
         }
         drop(is_scanning);
 
-        let manager = self.manager.lock().await;
-        let central = get_central(&manager).await;
+        let central = self.central.lock().await;
 
         match central.stop_scan().await {
             Ok(_) => {
@@ -154,13 +171,14 @@ impl DeviceContext {
 
     /**
      * Get a list of available devices. The elements in this list can change. 
-     * Todo: Add functionality to subscribe to added/removed elements
+     * TODO: dont sleep
      */
     pub async fn get_devices(&self) -> Result<Vec<Peripheral>, ConnectionFailure> {
         let central = self.central.lock().await;
 
         match self.start_scan().await {
             Ok(_) => {
+                time::sleep(Duration::from_secs(8)).await;
                 match central.peripherals().await {
                     Ok(peripherals) => {
                         log::info!(target: &CONTEXT_LOGGER_TARGET, "Found peripherals: {:?}", peripherals.len());
@@ -206,36 +224,115 @@ impl DeviceContext {
      * Connect to a device using its local name
      */
     pub async fn try_connect_to_device_by_name(&self, device_name: &String) -> Result<Peripheral, ConnectionFailure> {
-        match self.get_devices().await {
-            Ok(devices) => {
-                for p in devices {
-                    if p.properties()
-                        .await
-                        .unwrap()
-                        .unwrap()
-                        .local_name
-                        .iter()
-                        .any(|name| name.eq_ignore_ascii_case(&device_name)) {
-                            match p.connect().await {
-                                Ok(_) => {
-                                    log::info!(target: &CONTEXT_LOGGER_TARGET, "Connected to device {device_name}");
-                                    return Ok(p);
-                                },
-                                Err(e) => {
-                                    log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to connect to device {device_name}, reason: {:?}", e);
-                                    return Err(ConnectionFailure::DeviceConnectionFailed);
-                                },
-                            }
-                        }
-                }
-                return Err(ConnectionFailure::DeviceNotFound);
-            }, 
-            Err(e) => {
-                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to find devices, reason: {:?}", e);
+        let central = self.central.lock().await;
+        let devices = match central.peripherals().await {
+            Ok(d) => d,
+            Err(_) => {
                 return Err(ConnectionFailure::UnkownFailure(String::from("Failed to find devices")));
-            }
+            },
+        };
+
+        for p in devices {
+            if p.properties()
+                .await
+                .unwrap()
+                .unwrap()
+                .local_name
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(&device_name)) {
+                    match p.connect().await {
+                        Ok(_) => {
+                            log::info!(target: &CONTEXT_LOGGER_TARGET, "Connected to device {device_name}");
+                            return Ok(p);
+                        },
+                        Err(e) => {
+                            log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to connect to device {device_name}, reason: {:?}", e);
+                            return Err(ConnectionFailure::DeviceConnectionFailed);
+                        },
+                    }
+                }
         }
+        
+        return Err(ConnectionFailure::DeviceNotFound);
     }
 
-    // pub async fn subscribe_to_event(&self, event: CentralEvent, consumer: ) -> Result<(), ConnectionFailure> {}
+    /**
+     * Add a listener for the events received by the DeviceContext
+     */
+    pub async fn add_event_listener(&self, source: String, listener: Sender<DeviceInfo>) {
+        let mut subs = self.service_data_subs.lock().await;
+        subs.insert(source, listener);
+    }
+
+    /**
+     * Starts a thread listening to the CentralEvents of the Adapter
+     */
+    pub async fn start_event_listener(&self) -> Result<(), Box<dyn Error>> {
+        log::debug!(target: &CONTEXT_LOGGER_TARGET, "Start listening to events");
+        
+        let new_token = CancellationToken::new();
+        let t = new_token.child_token();
+
+        let mut current_token = self.event_token.write().await;
+        *current_token = new_token;
+        drop(current_token);
+
+        let subs = self.service_data_subs.lock().await;
+        let consumers: Vec<Sender<DeviceInfo>> = subs.clone().into_values().collect();
+        drop(subs);
+
+        let central = match self.central.try_lock() {
+            Ok(c) => c,
+            Err(_) => {
+                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Could not get lock");
+                return  Err(String::from("Getting lock failed").into());
+            },
+        };
+
+        log::debug!(target: &CONTEXT_LOGGER_TARGET, "Got central");
+        let mut events = central.events().await?;
+        drop(central);
+
+        if let Err(e) = self.start_scan().await {
+            log::error!(target: &CONTEXT_LOGGER_TARGET, "Could not start scanning {:?}", e);
+            return Err(String::from("Scanning for devices failed.").into());
+        }
+
+        tokio::spawn(async move {
+            while let Some(event) = events.next().await {
+                if t.is_cancelled() {
+                    log::debug!(target: &CONTEXT_LOGGER_TARGET, "Stop listening for events");
+                    break;
+                }
+
+                match event {
+                    CentralEvent::DeviceDiscovered(id) => {
+                        let info = DeviceInfo { id, services: vec![] };
+                        for c in consumers.clone() {
+                            let _ = c.send(info.clone()).await;
+                        }
+                    },
+                    CentralEvent::ServicesAdvertisement { id, services } => {
+                        let info = DeviceInfo { id, services };
+                        for c in consumers.clone() {
+                            let _ = c.send(info.clone()).await;
+                        }
+                    },
+                    _ => {
+                    }
+                }
+            }
+        });
+        
+        Ok(())
+    }
+
+    pub async fn stop_event_listener(&self) -> Result<(), Box<dyn Error>> {
+        let token = self.event_token.write().await;
+        token.cancel();
+        drop(token);
+
+        let _ = self.stop_scan().await;
+        Ok(())
+    }
 }
