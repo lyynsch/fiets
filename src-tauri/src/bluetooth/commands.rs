@@ -54,15 +54,17 @@ pub async fn get_fms_devices(
 pub async fn start_fms_device_listener(
     handle: AppHandle
 ) -> Result<(), String> {
-    log::info!("Start getting FMS devices");
+    log::info!("Start FMS listener");
     let sender_state = handle.state::<DeviceInfoChannel>();
     let fms_provider = handle.state::<FmsProvider>();
 
     match fms_provider.start_fms_discovery(sender_state.sender.clone()).await {
         Ok(_) => {
+            log::debug!("FMS discovery started");
             return Ok(());
         },
         Err(_) => {
+            log::debug!("Failed to start FMS discovery");
             return Err(String::from("Failed to start device event listener"));
         }
     }
@@ -76,7 +78,7 @@ pub async fn start_fms_device_listener(
 pub async fn stop_fms_device_listener(
     handle: AppHandle
 ) -> Result<(), String> {
-    log::info!("Start getting FMS devices");
+    log::info!("Stop getting FMS devices");
     let fms_provider = handle.state::<FmsProvider>();
 
     match fms_provider.stop_fms_discovery().await {

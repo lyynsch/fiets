@@ -84,7 +84,7 @@ pub struct DeviceInfo {
  */
 #[derive(Debug, Clone)]
 pub struct DeviceContext {
-    manager: Arc<Mutex<Manager>>,
+    manager: Manager,
     pub central: Arc<Mutex<Adapter>>,
 
     is_scanning: Arc<RwLock<bool>>,
@@ -98,7 +98,7 @@ impl DeviceContext {
         central: Adapter
     ) -> DeviceContext {
         DeviceContext {
-            manager: Arc::new(Mutex::new(manager)),
+            manager,
             central: Arc::new(Mutex::new(central)),
             is_scanning: Arc::new(RwLock::new(false)),
             service_data_subs: Arc::new(Mutex::new(vec![])),
@@ -112,16 +112,15 @@ impl DeviceContext {
     pub async fn start_scan(&self) -> Result<(), ConnectionFailure> {
         let is_scanning = self.is_scanning.read().await;
         if *is_scanning {
+            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Already scanning, exiting early");
             return Ok(());
         }
         drop(is_scanning);
 
-        let manager = self.manager.lock().await;
-        let central = get_central(&manager).await;
-
+        let central = get_central(&self.manager).await;
         match central.start_scan(ScanFilter::default()).await {
             Ok(_) => {
-                log::debug!(target: &CONTEXT_LOGGER_TARGET, "Central adapter started scanning.");
+                log::debug!(target: &CONTEXT_LOGGER_TARGET, "Central adapter started scanning");
                 let mut is_scanning = self.is_scanning.write().await;
                 *is_scanning = true;
                 drop(is_scanning);
@@ -144,8 +143,7 @@ impl DeviceContext {
         }
         drop(is_scanning);
 
-        let manager = self.manager.lock().await;
-        let central = get_central(&manager).await;
+        let central = get_central(&self.manager).await;
 
         match central.stop_scan().await {
             Ok(_) => {
@@ -250,16 +248,19 @@ impl DeviceContext {
 
     /**
      * Add a listener for the events received by the DeviceContext
+     * TODO: only add sender once, or clear 
      */
     pub async fn add_event_listener(&self, listener: Sender<DeviceInfo>) {
         let mut subs = self.service_data_subs.lock().await;
         subs.push(listener);
+        log::debug!(target: &CONTEXT_LOGGER_TARGET, "Added listener");
     }
 
     /**
      * Starts a thread listening to the CentralEvents of the Adapter
      */
     pub async fn start_event_listener(&self) -> Result<(), Box<dyn Error>> {
+        log::debug!(target: &CONTEXT_LOGGER_TARGET, "Start listening to events");
         let central = self.central.lock().await;
         let mut events = central.events().await?;
         
@@ -271,30 +272,43 @@ impl DeviceContext {
         drop(current_token);
 
         let subs = self.service_data_subs.lock().await;
+        log::debug!(target: &CONTEXT_LOGGER_TARGET, "Got {} listeners", subs.len());
+
         let consumers = subs.clone();
         drop(subs);
 
-        let _ = self.start_scan().await;
+        if let Err(e) = self.start_scan().await {
+            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Failed to start scan. {:?}", e);
+            return Ok(());
+        }
+
+        log::debug!(target: &CONTEXT_LOGGER_TARGET, "Spawn events thread");
         tokio::spawn(async move {
+            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Hello from the thread");
             while let Some(event) = events.next().await {
+                log::debug!("Got an event");
                 if t.is_cancelled() {
+                    log::debug!(target: &CONTEXT_LOGGER_TARGET, "Stop listening for events");
                     break;
                 }
 
                 match event {
                     CentralEvent::DeviceDiscovered(id) => {
+                        log::debug!(target: &CONTEXT_LOGGER_TARGET, "DeviceDiscovered");
                         let info = DeviceInfo { id, services: vec![] };
                         for c in consumers.clone() {
                             let _ = c.send(info.clone()).await;
                         }
                     },
                     CentralEvent::ServicesAdvertisement { id, services } => {
+                        log::debug!(target: &CONTEXT_LOGGER_TARGET, "ServicesAdvertisement");
                         let info = DeviceInfo { id, services };
                         for c in consumers.clone() {
                             let _ = c.send(info.clone()).await;
                         }
                     },
-                    _ => {}
+                    _ => {
+                    }
                 }
             }
         });

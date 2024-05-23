@@ -35,7 +35,7 @@ use tauri::{ async_runtime::handle, AppHandle, Manager, State };
 use tauri_plugin_log::{ self, LogTarget };
 use tokio_util::sync::CancellationToken;
 
-use crate::{bluetooth::fms::fitness_machine_service::find_fitness_machine_service, events::{DEVICE_INFO, RIDE_DATA}, ride::{ ride_controller::RideController, ride_data_provider::RideDataProvider }};
+use crate::{bluetooth::{dto::BluetoothDevice, fms::fitness_machine_service::find_fitness_machine_service}, events::{DEVICE_INFO, RIDE_DATA}, ride::{ ride_controller::RideController, ride_data_provider::RideDataProvider }};
 
 /**
  * POC commands to check if connecting to devices
@@ -258,10 +258,14 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 loop {
                     if let Some(_) = device_info_receiver.recv().await {
-                        let devices = get_fms_devices(h2.clone()).await;
-                        if let Ok(d) = devices {
-                            let _ = h2.emit_all(DEVICE_INFO, &d);
-                        }
+                        log::debug!("Received device info");
+                        let mut devices: Vec<BluetoothDevice> = vec![];
+                        devices.push(BluetoothDevice::unknown());
+                        let _ = h2.emit_all(DEVICE_INFO, &devices);
+                        // let devices = get_fms_devices(h2.clone()).await;
+                        // if let Ok(d) = devices {
+                        //     let _ = h2.emit_all(DEVICE_INFO, &d);
+                        // }
                     }
                 }
             });

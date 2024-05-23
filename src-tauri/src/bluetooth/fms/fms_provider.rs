@@ -24,25 +24,42 @@ impl FmsProvider {
         }
     }
 
-    pub async fn start_fms_discovery(&self, device_event_handler: Sender<DeviceInfo>) -> Result<(), ()> {
-        let token_opt = self.token.write().await;
-        if token_opt.is_none() {
+    pub async fn start_fms_discovery(&self, device_event_handler: Sender<DeviceInfo>) -> Result<(), String> {
+        let mut token_opt = self.token.write().await;
+        if token_opt.is_some() {
+            log::debug!(target: &FMS_LOGGER_TARGET, "Token already set, already scanning");
             return Ok(());
         }
-
-        let (tx, mut rx) = channel::<DeviceInfo>(32);
-        self.add_sender(tx).await;
-
-        let token = token_opt.clone().unwrap();
+        log::debug!(target: &FMS_LOGGER_TARGET, "Got token");
+        
+        let token = CancellationToken::new();
+        *token_opt = Option::Some(token.clone());
         drop(token_opt);
+        
+        let (tx, mut rx) = channel::<DeviceInfo>(32);
+        log::debug!(target: &FMS_LOGGER_TARGET, "Created channel");
 
+        self.add_sender(tx).await;
+        log::debug!(target: &FMS_LOGGER_TARGET, "Added sender");
+
+        let context = self.device_context.lock().await;
+        if let Err(e) = context.start_event_listener().await {
+            log::debug!("Failed to start FMS discovery. {:?}", e);
+            return Err(String::from("Failed to start device event listener"));
+        }
+        drop(context); 
+
+        let t = token.child_token();
         tauri::async_runtime::spawn(async move {
             loop {
-                if token.clone().is_cancelled() {
+                if t.clone().is_cancelled() {
+                    log::debug!(target: &FMS_LOGGER_TARGET, "Scanning was cancelled");
                     break;
                 }
 
                 while let Some(device_info) = rx.recv().await {
+                    log::debug!(target: &FMS_LOGGER_TARGET, "Got device info {:?}", device_info);
+
                     if device_info.services.contains(&FITNESS_MACHINE_SERVICE_UUID) {
                         log::info!(target: &FMS_LOGGER_TARGET, "Found FMS device {:?}", device_info.id);
                         if let Err(e) = device_event_handler.send(device_info).await {
@@ -70,14 +87,6 @@ impl FmsProvider {
     }
 
     async fn add_sender(&self, tx: Sender<DeviceInfo>) {
-        let mut token_opt = self.token.write().await;
-        if token_opt.is_some() {
-            return;
-        }
-
-        *token_opt = Option::Some(CancellationToken::new());
-        drop(token_opt);
-
         let context = self.device_context.lock().await;
         context.add_event_listener(tx).await;
     }

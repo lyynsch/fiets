@@ -1,5 +1,6 @@
 import { Box, Button, Flex, Heading, Text } from '@chakra-ui/react';
 import { invoke } from '@tauri-apps/api';
+import { listen, Event } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useState } from 'react';
 
 interface BluetoothDevice {
@@ -9,7 +10,21 @@ interface BluetoothDevice {
 
 export const DevicePage = () => {
   const [devices, setDevices] = useState<BluetoothDevice[]>([]);
-  const [connectedDevice, setConnectedDevice] = useState<string | undefined>();
+  // const [connectedDevice, setConnectedDevice] = useState<string | undefined>();
+
+  const startScanning = useCallback(() => {
+    console.log('start scanning');
+    invoke('start_fms_device_listener')
+      .then(() => 'Started device listener')
+      .catch(() => console.log('Failed start listening'));
+  }, []);
+
+  const stopScanning = useCallback(() => {
+    invoke('stop_fms_device_listener')
+      .then(() => 'Stopped device listener')
+      .catch(() => console.log('Failed stop listening'));
+  }, []);
+
 
   const getDevices = useCallback(() => {
     invoke('list_fms_devices').then((d: unknown) => {
@@ -20,20 +35,24 @@ export const DevicePage = () => {
 
   const initFms = useCallback(() => {
     invoke('init_fms')
-    .then(() => console.log("Init fms successful"))
-    .catch(() => console.log("Failed init fms"));
+    .then(() => console.log('Init fms successful'))
+    .catch(() => console.log('Failed init fms'));
   }, []);
 
-
-  const connectToDevice = useCallback((name: string) => {
-    invoke('connect_to_device', { name })
-      .then(() => setConnectedDevice(name))
-      .catch((message) => console.error(message));
-  }, []);
+  // const connectToDevice = useCallback((name: string) => {
+  //   invoke('connect_to_device', { name })
+  //     .then(() => setConnectedDevice(name))
+  //     .catch((message) => console.error(message));
+  // }, []);
 
   useEffect(() => {
-    getDevices();
+    listen('fms_devices_updated', (event: Event<BluetoothDevice[]>) => {
+      console.log(JSON.stringify(event));
+      setDevices(event.payload);
+    });
+    startScanning();
   }, []);
+
 
   const deviceList = devices?.map((d) => (
     <Flex>
@@ -43,21 +62,27 @@ export const DevicePage = () => {
 
   return (
     <Box>
-      <Heading size="lg" marginBottom={2}>
+      <Heading size='lg' marginBottom={2}>
         Devices
       </Heading>
       <Flex columnGap={4}>
-        <Button size="md" onClick={initFms}>
+        <Button size='md' onClick={startScanning}>
+          Start scanning
+        </Button>
+        <Button size='md' onClick={stopScanning}>
+          Stop scanning
+        </Button>
+        <Button size='md' onClick={initFms}>
           Init FMS
         </Button>
-        <Button size="md" onClick={getDevices}>
+        <Button size='md' onClick={getDevices}>
           Fetch 'em
         </Button>
       </Flex>
-      <Heading size="md" marginBottom={2} marginTop={4}>
+      <Heading size='md' marginBottom={2} marginTop={4}>
         Compatible devices
       </Heading>
-      <Flex direction="column">
+      <Flex direction='column'>
         {deviceList ?? 'No devices found'}
       </Flex>
     </Box>
