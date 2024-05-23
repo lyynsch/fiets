@@ -1,6 +1,7 @@
-use btleplug::api::{ Central, CentralEvent, Manager as _, Peripheral as ApiPeripheral, ScanFilter };
+use btleplug::api::{ BDAddr, Central, CentralEvent, Manager as _, Peripheral as ApiPeripheral, ScanFilter };
 use btleplug::platform::{ Adapter, Manager, Peripheral, PeripheralId };
 use futures::{stream, StreamExt};
+use serde::ser::{Serialize, Serializer, SerializeStruct};
 use tauri::AppHandle;
 use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;
@@ -41,28 +42,6 @@ pub async fn try_create_context() -> Result<DeviceContext, Box<dyn Error>> {
     Ok(DeviceContext::new(manager, central))
 }
 
-#[derive(Debug, Clone)]
-pub struct DeviceInfo {
-    id: PeripheralId,
-    services: Vec<Uuid>
-}
-
-/**
- * Thread-safe context for a bluetooth connection.
- * Contains the bluetooth device manager and the central adapter
- * for peripherals. Optionally contains a fitness machine service,
- * if a peripheral with this service was found. 
- */
-#[derive(Debug, Clone)]
-pub struct DeviceContext {
-    manager: Arc<Mutex<Manager>>,
-    pub central: Arc<Mutex<Adapter>>,
-
-    is_scanning: Arc<RwLock<bool>>,
-    service_data_subs: Arc<Mutex<Vec<Sender<DeviceInfo>>>>,
-    event_token: Arc<RwLock<CancellationToken>>
-}
-
 async fn get_central(manager: &Manager) -> Adapter {
     let adapters = manager.adapters().await.unwrap();
     adapters.into_iter().nth(0).unwrap()
@@ -89,6 +68,28 @@ async fn has_service(peripheral: &Peripheral, service_uuid: &Uuid) -> bool {
         },
     }
     
+}
+
+#[derive(Debug, Clone)]
+pub struct DeviceInfo {
+    pub id: PeripheralId,
+    pub services: Vec<Uuid>
+}
+
+/**
+ * Thread-safe context for a bluetooth connection.
+ * Contains the bluetooth device manager and the central adapter
+ * for peripherals. Optionally contains a fitness machine service,
+ * if a peripheral with this service was found. 
+ */
+#[derive(Debug, Clone)]
+pub struct DeviceContext {
+    manager: Arc<Mutex<Manager>>,
+    pub central: Arc<Mutex<Adapter>>,
+
+    is_scanning: Arc<RwLock<bool>>,
+    service_data_subs: Arc<Mutex<Vec<Sender<DeviceInfo>>>>,
+    event_token: Arc<RwLock<CancellationToken>>
 }
 
 impl DeviceContext {
@@ -248,17 +249,17 @@ impl DeviceContext {
     }
 
     /**
-     * Add a consumer for the discovered service payload.
+     * Add a listener for the events received by the DeviceContext
      */
-    pub async fn subscribe_discovered_service(&self, consumer: Sender<DeviceInfo>) {
+    pub async fn add_event_listener(&self, listener: Sender<DeviceInfo>) {
         let mut subs = self.service_data_subs.lock().await;
-        subs.push(consumer);
+        subs.push(listener);
     }
 
     /**
-     * Starts a thread listening to the CentralEvents of the 
+     * Starts a thread listening to the CentralEvents of the Adapter
      */
-    pub async fn start_list_discovered_services(&self) -> Result<(), Box<dyn Error>> {
+    pub async fn start_event_listener(&self) -> Result<(), Box<dyn Error>> {
         let central = self.central.lock().await;
         let mut events = central.events().await?;
         
@@ -272,7 +273,8 @@ impl DeviceContext {
         let subs = self.service_data_subs.lock().await;
         let consumers = subs.clone();
         drop(subs);
-        self.start_scan().await;
+
+        let _ = self.start_scan().await;
         tokio::spawn(async move {
             while let Some(event) = events.next().await {
                 if t.is_cancelled() {
@@ -280,9 +282,17 @@ impl DeviceContext {
                 }
 
                 match event {
+                    CentralEvent::DeviceDiscovered(id) => {
+                        let info = DeviceInfo { id, services: vec![] };
+                        for c in consumers.clone() {
+                            let _ = c.send(info.clone()).await;
+                        }
+                    },
                     CentralEvent::ServicesAdvertisement { id, services } => {
                         let info = DeviceInfo { id, services };
-                        consumers.clone().into_iter().for_each(|c| { c.send(info.clone()); } );
+                        for c in consumers.clone() {
+                            let _ = c.send(info.clone()).await;
+                        }
                     },
                     _ => {}
                 }
@@ -292,12 +302,12 @@ impl DeviceContext {
         Ok(())
     }
 
-    pub async fn stop_list_discovered_services(&self) -> Result<(), Box<dyn Error>> {
+    pub async fn stop_event_listener(&self) -> Result<(), Box<dyn Error>> {
         let token = self.event_token.write().await;
         token.cancel();
         drop(token);
 
-        self.stop_scan().await;
+        let _ = self.stop_scan().await;
         Ok(())
     }
 }

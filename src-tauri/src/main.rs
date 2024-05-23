@@ -4,8 +4,19 @@
 
 mod bluetooth;
 mod ride;
+mod events;
 
-use bluetooth::commands::{list_fms_devices, connect_to_device, get_connected_fms_device};
+use bluetooth::{
+    commands::{
+        connect_to_device, 
+        get_connected_fms_device, 
+        get_fms_devices,
+        stop_fms_device_listener,
+        start_fms_device_listener
+    }, 
+    device_context::DeviceInfo, 
+    fms::fms_provider::FmsProvider
+};
 
 use std::{ borrow::{Borrow, BorrowMut}, error::Error, process::exit, sync::Arc };
 use log::LevelFilter;
@@ -24,7 +35,7 @@ use tauri::{ async_runtime::handle, AppHandle, Manager, State };
 use tauri_plugin_log::{ self, LogTarget };
 use tokio_util::sync::CancellationToken;
 
-use crate::{bluetooth::fms::fitness_machine_service::find_fitness_machine_service, ride::{ ride_controller::RideController, ride_data_provider::RideDataProvider }};
+use crate::{bluetooth::fms::fitness_machine_service::find_fitness_machine_service, events::{DEVICE_INFO, RIDE_DATA}, ride::{ ride_controller::RideController, ride_data_provider::RideDataProvider }};
 
 /**
  * POC commands to check if connecting to devices
@@ -70,6 +81,10 @@ async fn init_fms(handle: AppHandle) -> Result<(), ()> {
     }
 }
 
+//*************************************
+// App state structs
+// ************************************
+
 struct AppState {
     app_handler: Arc<Mutex<AppHandle>>,
 }
@@ -77,6 +92,14 @@ struct AppState {
 struct RideDataChannel {
     sender: Sender<RideData>
 }
+
+struct DeviceInfoChannel {
+    sender: Sender<DeviceInfo>
+}
+
+//*************************************
+// Init functions
+// ************************************
 
 /**
  * Creates a FitnessMachineService and adds it to the app state.
@@ -114,13 +137,18 @@ async fn init_fitness_machine_service(handle: &AppHandle) -> Result<(), Box<dyn 
 }
 
 /**
+ * Creates all necessary services and adds them to the app state
+ */
+async fn init_app_state_services(handle: &AppHandle) -> Result<(), Box<dyn Error>> {
+    let context = init_device_context(handle).await?;
+    init_fms_provider(handle, context);
+    Ok(())
+} 
+
+/**
  * Creates a DeviceContext and adds it to the app state
  */
-async fn init_device_context(handle: &AppHandle) -> Result<(), Box<dyn Error>> {
-    handle.manage(AppState {
-        app_handler: Arc::new(Mutex::new(handle.clone()))
-    });
-
+async fn init_device_context(handle: &AppHandle) -> Result<DeviceContext, Box<dyn Error>> {
     let device_context = try_create_context().await;
     let context = match device_context {
         Ok(context) => context,
@@ -132,7 +160,16 @@ async fn init_device_context(handle: &AppHandle) -> Result<(), Box<dyn Error>> {
 
     handle.manage(context.clone());
     log::debug!("Added DeviceContext to app state.");
-    Ok(())
+    Ok(context)
+}
+
+/**
+ * Creates a FmsProvider and adds it to the app state
+ */
+fn init_fms_provider(handle: &AppHandle, device_context: DeviceContext) {
+    let fms_provider = FmsProvider::new(device_context);
+    handle.manage(fms_provider);
+    log::debug!("Added FmsProvider to app state.");
 }
 
 async fn start_ride_data_event_emitter(
@@ -152,8 +189,19 @@ async fn start_ride_data_event_emitter(
     Ok(())
 }
 
+/*
+* TODO:
+*   - Create device context
+*   - Create FMS provider
+*   - Start start_list_discovered_services (FMS provider)
+*   - Get all devices
+*   - Start listening to service broadcasts (on event)
+*   - Stop listening to service broadcasts (on event)
+*/
+
 fn main() {
     let (ride_data_sender, mut ride_data_receiver) = channel::<RideData>(32);
+    let (device_info_sender, mut device_info_receiver) = channel::<DeviceInfo>(32);
 
     tauri::Builder
         ::default()
@@ -166,19 +214,27 @@ fn main() {
         )
         .setup(move |app| {
             let handle = app.handle();
+
+            // add data to app state
             log::debug!("Initializing app state.");
+            handle.manage(AppState {
+                app_handler: Arc::new(Mutex::new(handle.clone()))
+            });
 
             handle.manage(RideDataChannel {
                 sender: ride_data_sender.clone()
             });
 
+            handle.manage(DeviceInfoChannel {
+                sender: device_info_sender.clone()
+            });
+
+            // setup services
             tauri::async_runtime::spawn(async move {
-                match init_device_context(&handle).await {
+                match init_app_state_services(&handle).await {
                     Ok(_) => {
-                        tauri::async_runtime::spawn(async move {
-                            let _ = init_fitness_machine_service(&handle).await;
-                            log::info!("Finished FMS setup")
-                        });
+                        log::info!("Initialized app state"); 
+
                     }
                     Err(_) => {
                         log::error!("Could not initialize app.");
@@ -187,25 +243,40 @@ fn main() {
                 }
             });
 
-            // TODO: make cancelable
-            let rx = app.handle();
+            // spawn thread for sending ride_data
+            let h1 = app.handle();
             tauri::async_runtime::spawn(async move {
                 loop {
                     if let Some(ride_data) = ride_data_receiver.recv().await {
-                        rx.emit_all("indoor_bike_data", ride_data).unwrap();
+                        h1.emit_all(RIDE_DATA, ride_data).unwrap();
+                    }
+                }
+            });
+
+            // spawn thread for sending device infos
+            let h2 = app.handle();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    if let Some(_) = device_info_receiver.recv().await {
+                        let devices = get_fms_devices(h2.clone()).await;
+                        if let Ok(d) = devices {
+                            let _ = h2.emit_all(DEVICE_INFO, &d);
+                        }
                     }
                 }
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            list_fms_devices,
+            get_fms_devices,
             start_emit_ibd, 
             stop_emit_ibd,
             set_target_power,
             connect_to_device,
             get_connected_fms_device,
-            init_fms
+            init_fms,
+            start_fms_device_listener,
+            stop_fms_device_listener,
         ])
         .run(tauri::generate_context!())
         .expect("Error while running tauri application");
