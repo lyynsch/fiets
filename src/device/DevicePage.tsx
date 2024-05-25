@@ -1,7 +1,7 @@
 import { Box, Button, Flex, Heading, Text } from '@chakra-ui/react';
 import { invoke } from '@tauri-apps/api';
 import { listen, Event } from '@tauri-apps/api/event';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 interface BluetoothDevice {
   name: string;
@@ -10,13 +10,21 @@ interface BluetoothDevice {
 
 export const DevicePage = () => {
   const [devices, setDevices] = useState<BluetoothDevice[]>([]);
-  // const [connectedDevice, setConnectedDevice] = useState<string | undefined>();
+  const isScanning = useRef(false);
+  const [connectedDevice, setConnectedDevice] = useState<string | undefined>();
+  const isConnecting = useRef(false);
 
   const startScanning = useCallback(() => {
     console.log('start scanning');
+    if (isScanning.current) {
+      return;
+    }
+    
+    isScanning.current = true;
     invoke('start_fms_device_listener')
-      .then(() => 'Started device listener')
-      .catch(() => console.log('Failed start listening'));
+      .then(() => console.log('Started device listener'))
+      .catch(() => console.log('Failed start listening'))
+      .finally(() => isScanning.current = false);
   }, []);
 
   const stopScanning = useCallback(() => {
@@ -27,23 +35,23 @@ export const DevicePage = () => {
 
 
   const getDevices = useCallback(() => {
-    invoke('list_fms_devices').then((d: unknown) => {
+    invoke('get_fms_devices').then((d: unknown) => {
       setDevices(d as BluetoothDevice[]);
       console.log('devices', d);
     });
   }, []);
 
-  const initFms = useCallback(() => {
-    invoke('init_fms')
-    .then(() => console.log('Init fms successful'))
-    .catch(() => console.log('Failed init fms'));
-  }, []);
+  const connectToDevice = useCallback((name: string) => {
+    if (isConnecting.current) {
+      return;
+    }
 
-  // const connectToDevice = useCallback((name: string) => {
-  //   invoke('connect_to_device', { name })
-  //     .then(() => setConnectedDevice(name))
-  //     .catch((message) => console.error(message));
-  // }, []);
+    isConnecting.current = true;
+    invoke('connect_to_device', { name })
+      .then(() => setConnectedDevice(name))
+      .catch((message) => console.error(message))
+      .finally(() => isConnecting.current = false);
+  }, []);
 
   useEffect(() => {
     listen('fms_devices_updated', (event: Event<BluetoothDevice[]>) => {
@@ -56,7 +64,9 @@ export const DevicePage = () => {
 
   const deviceList = devices?.map((d) => (
     <Flex>
-      <Text>{d.name}</Text>
+      <Text cursor={'pointer'} onClick={() => connectToDevice(d.name)}>
+        {d.name}
+      </Text>
     </Flex>
   ));
 
@@ -66,14 +76,11 @@ export const DevicePage = () => {
         Devices
       </Heading>
       <Flex columnGap={4}>
-        <Button size='md' onClick={startScanning}>
+        <Button size='md' onClick={() => startScanning()}>
           Start scanning
         </Button>
         <Button size='md' onClick={stopScanning}>
           Stop scanning
-        </Button>
-        <Button size='md' onClick={initFms}>
-          Init FMS
         </Button>
         <Button size='md' onClick={getDevices}>
           Fetch 'em

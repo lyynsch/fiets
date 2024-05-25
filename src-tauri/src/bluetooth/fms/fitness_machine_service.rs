@@ -33,32 +33,32 @@ pub enum TrainingSessionStatus {
     STOPPED,
 }
 
-pub async fn find_fitness_machine_service(device_context: &DeviceContext) -> Option<FitnessMachineService> {
-    log::debug!(target: &FMS_LOGGER_TARGET, "Looking for fms...");
-    let central = device_context.central.lock().await;
-    for p in central.peripherals().await.unwrap() {
-        log::debug!(target: &FMS_LOGGER_TARGET, "Connecting to peripheral...");
-
-        let Ok(_) = p.connect().await else {
-            log::error!(target: &FMS_LOGGER_TARGET, "Could not connect to peripheral {}. Skipping...", p.id());
-            continue;
-        };
-
-        let Ok(_) = p.discover_services().await else {
-            let device_name = match get_peripheral_name(p).await {
-                Some(name) => name,
-                None => String::from("unknown"),
+ pub async fn find_fitness_machine_service(device_context: &DeviceContext) -> Option<FitnessMachineService> {
+     log::debug!(target: &FMS_LOGGER_TARGET, "Looking for fms...");
+     let central = device_context.central.lock().await;
+     for p in central.peripherals().await.unwrap() {
+         log::debug!(target: &FMS_LOGGER_TARGET, "Connecting to peripheral...");
+         
+         let Ok(_) = p.connect().await else {
+             log::error!(target: &FMS_LOGGER_TARGET, "Could not connect to peripheral {}. Skipping...", p.id());
+             continue;
             };
-
-            log::debug!(target: &FMS_LOGGER_TARGET, "Could not discover services for peripheral '{device_name}'.");
-            continue;
-        };
-
-        let s = p
+            
+            let Ok(_) = p.discover_services().await else {
+                let device_name = match get_peripheral_name(p).await {
+                    Some(name) => name,
+                    None => String::from("unknown"),
+                };
+                
+                log::debug!(target: &FMS_LOGGER_TARGET, "Could not discover services for peripheral '{device_name}'.");
+                continue;
+            };
+            
+            let s = p
             .services()
             .into_iter()
             .find(|s| s.uuid == FITNESS_MACHINE_SERVICE_UUID);
-
+        
         if s.is_some() {
             log::debug!(target: &FMS_LOGGER_TARGET, "Found FMS service");
             let fms = s.unwrap();
@@ -67,7 +67,7 @@ pub async fn find_fitness_machine_service(device_context: &DeviceContext) -> Opt
             p.disconnect().await.unwrap();
         }
     }
-
+    
     None
 }
 

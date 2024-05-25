@@ -18,10 +18,17 @@ use bluetooth::{
     fms::fms_provider::FmsProvider
 };
 
-use std::{ borrow::{Borrow, BorrowMut}, error::Error, process::exit, sync::Arc };
+use std::{ borrow::{ Borrow, BorrowMut }, error::Error, process::exit, sync::Arc };
 use log::LevelFilter;
 use ride::ride_data::RideData;
-use tokio::{ sync::{ mpsc:: {Sender, Receiver, channel}, Mutex, RwLock }, time::error::Elapsed };
+use tokio::{ 
+    sync::{ 
+        mpsc:: { Sender, Receiver, channel }, 
+        Mutex, 
+        RwLock 
+    }, 
+    time::error::Elapsed 
+};
 
 use bluetooth::{
     device_context::{ DeviceContext, try_create_context },
@@ -35,7 +42,20 @@ use tauri::{ async_runtime::handle, AppHandle, Manager, State };
 use tauri_plugin_log::{ self, LogTarget };
 use tokio_util::sync::CancellationToken;
 
-use crate::{bluetooth::{dto::BluetoothDevice, fms::fitness_machine_service::find_fitness_machine_service}, events::{DEVICE_INFO, RIDE_DATA}, ride::{ ride_controller::RideController, ride_data_provider::RideDataProvider }};
+use crate::{
+    bluetooth::{
+        dto::BluetoothDevice, 
+        fms::fitness_machine_service::find_fitness_machine_service
+    }, 
+    events::{
+        DEVICE_INFO, 
+        RIDE_DATA
+    }, 
+    ride::{ 
+        ride_controller::RideController, 
+        ride_data_provider::RideDataProvider 
+    }
+};
 
 /**
  * POC commands to check if connecting to devices
@@ -259,13 +279,10 @@ fn main() {
                 loop {
                     if let Some(_) = device_info_receiver.recv().await {
                         log::debug!("Received device info");
-                        let mut devices: Vec<BluetoothDevice> = vec![];
-                        devices.push(BluetoothDevice::unknown());
-                        let _ = h2.emit_all(DEVICE_INFO, &devices);
-                        // let devices = get_fms_devices(h2.clone()).await;
-                        // if let Ok(d) = devices {
-                        //     let _ = h2.emit_all(DEVICE_INFO, &d);
-                        // }
+                        let devices = get_fms_devices(h2.clone()).await;
+                        if let Ok(d) = devices {
+                            let _ = h2.emit_all(DEVICE_INFO, &d);
+                        }
                     }
                 }
             });

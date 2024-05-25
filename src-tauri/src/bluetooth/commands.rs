@@ -71,14 +71,13 @@ pub async fn start_fms_device_listener(
 }
 
 /**
- * Start device event listener
+ * Stop device event listener
  */
-
  #[tauri::command(async)]
 pub async fn stop_fms_device_listener(
     handle: AppHandle
 ) -> Result<(), String> {
-    log::info!("Stop getting FMS devices");
+    log::info!("Stop FMS listener");
     let fms_provider = handle.state::<FmsProvider>();
 
     match fms_provider.stop_fms_discovery().await {
@@ -138,7 +137,10 @@ pub async fn connect_to_device(
     device_context: State<'_, DeviceContext>,
 ) -> Result<(), String> {
     match device_context.try_connect_to_device_by_name(&name).await {
-        Ok(_) => todo!(),
+        Ok(_) => {
+            log::info!("Connected to {name}.");
+            return Ok(());
+        },
         Err(_) => {
             return Err(String::from("Failed to find devices."));
         }

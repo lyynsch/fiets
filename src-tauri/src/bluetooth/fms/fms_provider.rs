@@ -17,6 +17,7 @@ pub struct FmsProvider {
 }
 
 impl FmsProvider {
+
     pub fn new(device_context: DeviceContext) -> FmsProvider {
         FmsProvider {
             device_context: Arc::new(Mutex::new(device_context)),
@@ -47,7 +48,6 @@ impl FmsProvider {
             log::debug!("Failed to start FMS discovery. {:?}", e);
             return Err(String::from("Failed to start device event listener"));
         }
-        drop(context); 
 
         let t = token.child_token();
         tauri::async_runtime::spawn(async move {
@@ -74,20 +74,29 @@ impl FmsProvider {
     }
 
     pub async fn stop_fms_discovery(&self) -> Result<(), ()> {
+        log::debug!(target: &FMS_LOGGER_TARGET, "Cancelling fms discovery");
+
         let mut token_opt = self.token.write().await;
         if token_opt.is_none() {
+            log::debug!(target: &FMS_LOGGER_TARGET, "Cannot cancel, no token is set");
             return Ok(());
         }
 
         let token = token_opt.clone().unwrap();
         token.cancel();
         *token_opt = Option::None;
+        drop(token_opt);
+        drop(token);
+
+        
+        let context = self.device_context.lock().await;
+        let _ = context.stop_event_listener().await;
 
         Ok(())
     }
 
     async fn add_sender(&self, tx: Sender<DeviceInfo>) {
         let context = self.device_context.lock().await;
-        context.add_event_listener(tx).await;
+        context.add_event_listener(String::from("fms_provider"), tx).await;
     }
 }
