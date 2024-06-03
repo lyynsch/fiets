@@ -211,12 +211,8 @@ async fn start_ride_data_event_emitter(
 
 /*
 * TODO:
-*   - Create device context
-*   - Create FMS provider
-*   - Start start_list_discovered_services (FMS provider)
-*   - Get all devices
-*   - Start listening to service broadcasts (on event)
-*   - Stop listening to service broadcasts (on event)
+- add command to disconnect from device
+- clean up error handling
 */
 
 fn main() {
