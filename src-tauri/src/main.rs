@@ -5,6 +5,7 @@
 mod bluetooth;
 mod ride;
 mod events;
+mod workout;
 
 use bluetooth::{
     commands::{
@@ -216,6 +217,7 @@ async fn start_ride_data_event_emitter(
 */
 
 fn main() {
+    let _ = fix_path_env::fix();
     let (ride_data_sender, mut ride_data_receiver) = channel::<RideData>(32);
     let (device_info_sender, mut device_info_receiver) = channel::<DeviceInfo>(32);
 
