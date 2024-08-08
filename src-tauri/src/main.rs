@@ -75,7 +75,7 @@ async fn stop_emit_ibd(data_provider: State<'_, RideDataProvider>) -> Result<(),
 }
 
 #[tauri::command(async)]
-async fn set_target_power(power: i16, controller: State<'_, RideController>) -> Result<(), ()> {
+async fn set_target_power(power: u16, controller: State<'_, RideController>) -> Result<(), ()> {
     match controller.set_target_power(power).await {
         Ok(_) => {
             log::info!("Successfully set target power");

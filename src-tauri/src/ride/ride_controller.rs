@@ -20,6 +20,7 @@ use crate::bluetooth::{
 
 const LOGGER_TARGET: &str = "RideController";
 
+#[derive(Debug)]
 pub enum RideControllerError {
     Unknown(String),
     InitializationFailure,
@@ -90,7 +91,7 @@ impl RideController {
         self.send_command(FMControlPointOpCode::TargetSpeed, target_value).await
     }
 
-    pub async fn set_target_power(&self, target_value: i16) -> Result<(), RideControllerError> {
+    pub async fn set_target_power(&self, target_value: u16) -> Result<(), RideControllerError> {
         self.send_command(FMControlPointOpCode::TargetPower, target_value).await
     }
 
