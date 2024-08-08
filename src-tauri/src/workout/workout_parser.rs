@@ -2,23 +2,39 @@ use std::{borrow::Borrow, default, error::Error, fs, path::Path, str::FromStr};
 
 use roxmltree::{Document, Node};
 use tauri::utils::config::parse;
-use crate::workout::dto::Block;
 
 static LOGGER_TARGET: &str = "WorkoutParser";
 
 #[derive(Debug, Clone)]
+pub enum Block {
+    SteadyState { duration: u64, power: u16 },
+    Ramp { duration: u64, power_low: u16, power_high: u16 },
+    Interval { repeat: u8, on_power: u16, on_duration: u64, off_power: u16, off_duration: u64 },
+    FreeRide { duration: u64 },
+}
+
+
+pub struct TextEvent {
+    time_offset: u32,
+    message: String
+}
+
+
+#[derive(Debug)]
 pub struct WorkoutParser {
 
 }
 
-
+/**
+ * Takes a workout file path and parses the file into separate blocks
+ */
 impl WorkoutParser {
     pub fn new() -> WorkoutParser {
         WorkoutParser {}
     } 
 
     pub fn parse(&self, file_path: &Path) -> Result<Vec<Block>, Box<dyn Error>>  {
-        let file = self.read_file(file_path);
+        let file = self.read_file(&file_path);
 
         if file.is_err() {
             return Err(file.unwrap_err());
@@ -49,20 +65,20 @@ impl WorkoutParser {
                 continue;
             }
 
-            let name = block.tag_name().name().to_lowercase();
-            match name.as_str() {
+            let name = block.tag_name().name();
+            match name {
                 "SteadyState"=> {
-                    let duration = self.get_attr::<u32>(&block, "Duration");
-                    let power = self.get_attr::<f32>(&block, "Power");
+                    let duration = self.get_attr::<u64>(&block, "Duration");
+                    let power = self.get_attr::<u16>(&block, "Power");
 
                     if power.is_some() && duration.is_some() {
                         res.push(Block::SteadyState { duration: duration.unwrap(), power: power.unwrap() })
                     }
                 }
                 "Ramp" => {
-                    let duration = self.get_attr::<u32>(&block, "Duration");
-                    let power_low = self.get_attr::<f32>(&block, "PowerLow");
-                    let power_high = self.get_attr::<f32>(&block, "PowerHigh");
+                    let duration = self.get_attr::<u64>(&block, "Duration");
+                    let power_low = self.get_attr::<u16>(&block, "PowerLow");
+                    let power_high = self.get_attr::<u16>(&block, "PowerHigh");
 
                     if power_low.is_some() && power_high.is_some() && duration.is_some() {
                         res.push(Block::Ramp { duration: duration.unwrap(), power_low: power_low.unwrap(), power_high: power_high.unwrap() })
@@ -70,24 +86,24 @@ impl WorkoutParser {
                 }
                 "IntervalsT" => {
                     let repeat = self.get_attr::<u8>(&block, "Repeat");
-                    let on_duration = self.get_attr::<u32>(&block, "OnDuration");
-                    let on_power = self.get_attr::<f32>(&block, "OnPower");
-                    let off_duration = self.get_attr::<u32>(&block, "OffDuration");
-                    let off_power = self.get_attr::<f32>(&block, "OffPower");
+                    let on_duration = self.get_attr::<u64>(&block, "OnDuration");
+                    let on_power = self.get_attr::<u16>(&block, "OnPower");
+                    let off_duration = self.get_attr::<u64>(&block, "OffDuration");
+                    let off_power = self.get_attr::<u16>(&block, "OffPower");
 
                     if repeat.is_some() && on_duration.is_some() && on_power.is_some() && off_duration.is_some() && off_power.is_some() {
                         res.push(Block::Interval { repeat: repeat.unwrap(), on_power: on_power.unwrap(), on_duration: on_duration.unwrap(), off_power: off_power.unwrap(), off_duration: off_duration.unwrap() });
                     }
                 }
                 "FreeRide" => {
-                    let duration = self.get_attr::<u32>(&block, "Duration");
+                    let duration = self.get_attr::<u64>(&block, "Duration");
 
                     if duration.is_some() {
                         res.push(Block::FreeRide { duration: duration.unwrap() })
                     }
                 }
                 "textevent" => {
-
+                    // todo
                 }
                 _ => {
                     log::debug!(target: &LOGGER_TARGET, "Unknown node: {}. Skipping", name);

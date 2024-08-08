@@ -1,2 +1,3 @@
 pub mod workout_parser;
-pub mod dto;
+mod block_instructions;
+pub mod workout_controller;
