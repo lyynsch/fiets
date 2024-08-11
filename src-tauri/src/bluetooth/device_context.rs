@@ -298,6 +298,7 @@ impl DeviceContext {
             return Err(String::from("Scanning for devices failed.").into());
         }
 
+        let central = Arc::clone(&self.central);
         tokio::spawn(async move {
             while let Some(event) = events.next().await {
                 if t.is_cancelled() {
@@ -307,7 +308,30 @@ impl DeviceContext {
 
                 match event {
                     CentralEvent::DeviceDiscovered(id) => {
-                        let info = DeviceInfo { id, services: vec![] };
+                        let central = central.lock().await;
+                        
+                        let peripheral = match central.peripheral(&id).await {
+                            Ok(peripheral) => peripheral,
+                            Err(e) => {
+                                log::warn!("Unable to retrieve peripheral data for discovered device: {}", e);
+                                continue;
+                            }
+                        };
+
+                        let properties = match peripheral.properties().await {
+                            Ok(properties) => {
+                                match properties {
+                                    Some(properties) => properties,
+                                    None => continue
+                                }
+                            }
+                            Err(e) => {
+                                log::warn!("Unable to get properties of peripheral {}", e);
+                                continue;
+                            }
+                        };
+
+                        let info = DeviceInfo { id, services: properties.services };
                         for c in consumers.clone() {
                             let _ = c.send(info.clone()).await;
                         }
