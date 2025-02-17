@@ -1,15 +1,11 @@
-use enum_iterator::{ all, Sequence };
-use enum_map::{ Enum, enum_map, EnumMap };
-use serde::Serialize;
 use crate::bluetooth::byte_utility::{
-    is_flag_set_u8,
-    get_as_u8,
-    get_as_u16,
-    get_as_u32,
-    get_as_i16,
+    get_as_i16, get_as_u16, get_as_u32, get_as_u8, is_flag_set_u8,
 };
+use enum_iterator::{all, Sequence};
+use enum_map::{enum_map, Enum, EnumMap};
+use serde::Serialize;
 
-use super::units::{ Speed, Power, Cadence, Resistance };
+use super::units::{Cadence, Power, Resistance, Speed};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct IndoorBikeData {
@@ -44,7 +40,7 @@ const FLAGS_SIZE: usize = 2;
  */
 fn get_data_field_size_bytes(data_flag: &IndoorBikeDataFlags) -> usize {
     match data_flag {
-        | IndoorBikeDataFlags::InstantaneousSpeed
+        IndoorBikeDataFlags::InstantaneousSpeed
         | IndoorBikeDataFlags::InstantaneousPower
         | IndoorBikeDataFlags::AveragePower
         | IndoorBikeDataFlags::AverageSpeed
@@ -65,7 +61,7 @@ fn get_data_field_size_bytes(data_flag: &IndoorBikeDataFlags) -> usize {
  */
 fn get_data_start_idx(
     available_fields: &EnumMap<IndoorBikeDataFlags, bool>,
-    flag: IndoorBikeDataFlags
+    flag: IndoorBikeDataFlags,
 ) -> usize {
     all::<IndoorBikeDataFlags>()
         .filter(|f| {
@@ -73,7 +69,8 @@ fn get_data_start_idx(
             f2 < flag && available_fields[f2]
         })
         .map(|f| get_data_field_size_bytes(&f))
-        .sum::<usize>() + FLAGS_SIZE
+        .sum::<usize>()
+        + FLAGS_SIZE
 }
 
 /**
@@ -84,7 +81,7 @@ fn get_data_start_idx(
 fn try_get_data_u8(
     available_fields: &EnumMap<IndoorBikeDataFlags, bool>,
     flag: IndoorBikeDataFlags,
-    data: &Vec<u8>
+    data: &Vec<u8>,
 ) -> Option<u8> {
     if available_fields[flag] {
         let idx_start = get_data_start_idx(&available_fields, flag);
@@ -103,7 +100,7 @@ fn try_get_data_u8(
 fn try_get_data_u16(
     available_fields: &EnumMap<IndoorBikeDataFlags, bool>,
     flag: IndoorBikeDataFlags,
-    data: &Vec<u8>
+    data: &Vec<u8>,
 ) -> Option<u16> {
     if available_fields[flag] {
         let idx_start = get_data_start_idx(&available_fields, flag);
@@ -117,7 +114,7 @@ fn try_get_data_u16(
 fn try_get_data_i16(
     available_fields: &EnumMap<IndoorBikeDataFlags, bool>,
     flag: IndoorBikeDataFlags,
-    data: &Vec<u8>
+    data: &Vec<u8>,
 ) -> Option<i16> {
     if available_fields[flag] {
         let idx_start = get_data_start_idx(&available_fields, flag);
@@ -136,7 +133,7 @@ fn try_get_data_i16(
 fn try_get_data_u32(
     available_fields: &EnumMap<IndoorBikeDataFlags, bool>,
     flag: IndoorBikeDataFlags,
-    data: &Vec<u8>
+    data: &Vec<u8>,
 ) -> Option<u32> {
     if available_fields[flag] {
         let idx_start = get_data_start_idx(&available_fields, flag);
@@ -170,27 +167,30 @@ pub fn parse_indoor_bike_data(data: Vec<u8>) -> IndoorBikeData {
         speed: try_get_data_u16(
             &available_fields,
             IndoorBikeDataFlags::InstantaneousSpeed,
-            &data
-        ).unwrap_or(0) / 100,
+            &data,
+        )
+        .unwrap_or(0)
+            / 100,
         cadence: try_get_data_u16(
             &available_fields,
             IndoorBikeDataFlags::InstantaneousCadence,
-            &data
-        ).unwrap_or(0) / 2,
-        distance: try_get_data_u32(
-            &available_fields,
-            IndoorBikeDataFlags::TotalDistance,
-            &data
-        ).unwrap_or(0),
+            &data,
+        )
+        .unwrap_or(0)
+            / 2,
+        distance: try_get_data_u32(&available_fields, IndoorBikeDataFlags::TotalDistance, &data)
+            .unwrap_or(0),
         resistance: try_get_data_u8(
             &available_fields,
             IndoorBikeDataFlags::ResistanceLevel,
-            &data
-        ).unwrap_or(0),
+            &data,
+        )
+        .unwrap_or(0),
         power: try_get_data_i16(
             &available_fields,
             IndoorBikeDataFlags::InstantaneousPower,
-            &data
-        ).unwrap_or(0),
+            &data,
+        )
+        .unwrap_or(0),
     }
 }

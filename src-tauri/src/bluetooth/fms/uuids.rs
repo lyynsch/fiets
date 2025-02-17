@@ -1,5 +1,5 @@
-use uuid::Uuid;
 use btleplug::api::bleuuid::uuid_from_u32;
+use uuid::Uuid;
 
 /**
  * Fitness Machine Service (FMS) UUID

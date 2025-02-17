@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use chrono;
 
-use tokio::sync::{ Mutex, RwLock };
+use tokio::sync::{Mutex, RwLock};
 
-use crate::bluetooth::fms::units::{ Speed, Incline, Cadence, Power, Resistance };
+use crate::bluetooth::fms::units::{Cadence, Incline, Power, Resistance, Speed};
 
 use super::ride_controller::RideController;
 
