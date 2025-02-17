@@ -1,42 +1,43 @@
-use std::sync::Arc;
 use crate::bluetooth::device_context::{self, DeviceContext, DeviceInfo};
 use btleplug::api::CentralEvent;
+use std::sync::Arc;
+use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::sync::{Mutex, RwLock};
-use tokio::sync::mpsc:: {Sender, Receiver, channel};
 use tokio_util::sync::CancellationToken;
 
 use super::uuids::FITNESS_MACHINE_SERVICE_UUID;
 
 static FMS_LOGGER_TARGET: &str = "FMS PROVIDER";
 
-
 #[derive(Debug, Clone)]
 pub struct FmsProvider {
     device_context: Arc<Mutex<DeviceContext>>,
-    token: Arc<RwLock<Option<CancellationToken>>>
+    token: Arc<RwLock<Option<CancellationToken>>>,
 }
 
 impl FmsProvider {
-
     pub fn new(device_context: DeviceContext) -> FmsProvider {
         FmsProvider {
             device_context: Arc::new(Mutex::new(device_context)),
-            token: Arc::new(RwLock::new(Option::None))
+            token: Arc::new(RwLock::new(Option::None)),
         }
     }
 
-    pub async fn start_fms_discovery(&self, device_event_handler: Sender<DeviceInfo>) -> Result<(), String> {
+    pub async fn start_fms_discovery(
+        &self,
+        device_event_handler: Sender<DeviceInfo>,
+    ) -> Result<(), String> {
         let mut token_opt = self.token.write().await;
         if token_opt.is_some() {
             log::debug!(target: &FMS_LOGGER_TARGET, "Token already set, already scanning");
             return Ok(());
         }
         log::debug!(target: &FMS_LOGGER_TARGET, "Got token");
-        
+
         let token = CancellationToken::new();
         *token_opt = Option::Some(token.clone());
         drop(token_opt);
-        
+
         let (tx, mut rx) = channel::<DeviceInfo>(32);
         log::debug!(target: &FMS_LOGGER_TARGET, "Created channel");
 
@@ -67,8 +68,8 @@ impl FmsProvider {
                         }
                     }
                 }
-            }}
-        );
+            }
+        });
 
         Ok(())
     }
@@ -88,7 +89,6 @@ impl FmsProvider {
         drop(token_opt);
         drop(token);
 
-        
         let context = self.device_context.lock().await;
         let _ = context.stop_event_listener().await;
 
@@ -97,6 +97,8 @@ impl FmsProvider {
 
     async fn add_sender(&self, tx: Sender<DeviceInfo>) {
         let context = self.device_context.lock().await;
-        context.add_event_listener(String::from("fms_provider"), tx).await;
+        context
+            .add_event_listener(String::from("fms_provider"), tx)
+            .await;
     }
 }

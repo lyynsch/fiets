@@ -1,18 +1,21 @@
-use std::{ sync::Arc, collections::HashMap, process::Output, error::Error };
+use std::{collections::HashMap, error::Error, process::Output, sync::Arc};
 
 use async_trait::async_trait;
 use enum_iterator::Sequence;
-use enum_map::{ EnumMap, Enum };
-use futures::{ future, Future, FutureExt, SinkExt };
-use serde::{ Serialize, de };
-use tauri::{ AppHandle, Manager };
-use tokio::sync::{ Mutex, RwLock, mpsc::Sender };
+use enum_map::{Enum, EnumMap};
+use futures::{future, Future, FutureExt, SinkExt};
+use serde::{de, Serialize};
+use tauri::{AppHandle, Manager};
+use tokio::sync::{mpsc::Sender, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
 use crate::bluetooth::{
     device_context::DeviceContext,
     fms::{
-        fitness_machine_service::FitnessMachineService, indoor_bike_data::IndoorBikeData, units::{ Cadence, Incline, Power, Resistance, Speed }, uuids::FMC_INDOOR_BIKE_DATA_UUID
+        fitness_machine_service::FitnessMachineService,
+        indoor_bike_data::IndoorBikeData,
+        units::{Cadence, Incline, Power, Resistance, Speed},
+        uuids::FMC_INDOOR_BIKE_DATA_UUID,
     },
 };
 
@@ -37,7 +40,7 @@ pub struct RideDataProvider {
 impl RideDataProvider {
     pub fn new(
         fms: Arc<Mutex<FitnessMachineService>>,
-        sender: Arc<Mutex<Sender<RideData>>>
+        sender: Arc<Mutex<Sender<RideData>>>,
     ) -> RideDataProvider {
         RideDataProvider {
             fitness_machine_service: fms,
@@ -49,7 +52,7 @@ impl RideDataProvider {
 
     pub async fn intialize(&self) -> Result<(), Box<dyn Error>> {
         let fms = self.fitness_machine_service.lock().await;
-        
+
         fms.connect().await.unwrap();
         let Ok(_) = fms.subscribe(FMC_INDOOR_BIKE_DATA_UUID).await else {
             log::error!(target: &LOGGER_TARGET, "Could not subscribe to indoor bike data");
@@ -85,8 +88,11 @@ impl RideDataProvider {
         let mapper = move |data: IndoorBikeData| {
             return RideData::from(data);
         };
-        
-        match fms.get_indoor_bike_data(mapper, &sender, token.child_token()).await {
+
+        match fms
+            .get_indoor_bike_data(mapper, &sender, token.child_token())
+            .await
+        {
             Ok(_) => {
                 log::info!(target: &LOGGER_TARGET, "Started data streaming.");
             }

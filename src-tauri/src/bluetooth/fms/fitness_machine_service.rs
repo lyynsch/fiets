@@ -1,26 +1,24 @@
-use btleplug::api::{ Central, CharPropFlags, Characteristic, Peripheral as _, Service, WriteType };
-use btleplug::platform::{ Adapter, Peripheral };
-use futures::{ Future, StreamExt };
+use btleplug::api::{Central, CharPropFlags, Characteristic, Peripheral as _, Service, WriteType};
+use btleplug::platform::{Adapter, Peripheral};
+use futures::{Future, StreamExt};
 use num_traits::ToBytes;
 use serde::Serialize;
 use std::error::Error;
 use std::sync::Arc;
-use tokio::sync::{ Mutex, RwLock, mpsc::Sender };
+use tokio::sync::{mpsc::Sender, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::bluetooth::connectivity::{ ConnectionFailure, SubscriptionFailure };
+use crate::bluetooth::connectivity::{ConnectionFailure, SubscriptionFailure};
 use crate::bluetooth::device_context::DeviceContext;
 use crate::bluetooth::fms::control_point::ControlPointError;
 use crate::bluetooth::utils::get_peripheral_name;
 use crate::ride::ride_data::RideData;
 
-use super::control_point::{ convert_to_payload, FMControlPointOpCode };
-use super::indoor_bike_data::{ parse_indoor_bike_data, IndoorBikeData };
+use super::control_point::{convert_to_payload, FMControlPointOpCode};
+use super::indoor_bike_data::{parse_indoor_bike_data, IndoorBikeData};
 use super::uuids::{
-    FITNESS_MACHINE_SERVICE_UUID,
-    FMC_CONTROL_POINT_UUID,
-    FMC_INDOOR_BIKE_DATA_UUID,
+    FITNESS_MACHINE_SERVICE_UUID, FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID,
     FMC_STATUS_UUID,
 };
 
@@ -33,32 +31,34 @@ pub enum TrainingSessionStatus {
     STOPPED,
 }
 
- pub async fn find_fitness_machine_service(device_context: &DeviceContext) -> Option<FitnessMachineService> {
-     log::debug!(target: &FMS_LOGGER_TARGET, "Looking for fms...");
-     let central = device_context.central.lock().await;
-     for p in central.peripherals().await.unwrap() {
-         log::debug!(target: &FMS_LOGGER_TARGET, "Connecting to peripheral...");
-         
-         let Ok(_) = p.connect().await else {
-             log::error!(target: &FMS_LOGGER_TARGET, "Could not connect to peripheral {}. Skipping...", p.id());
-             continue;
+pub async fn find_fitness_machine_service(
+    device_context: &DeviceContext,
+) -> Option<FitnessMachineService> {
+    log::debug!(target: &FMS_LOGGER_TARGET, "Looking for fms...");
+    let central = device_context.central.lock().await;
+    for p in central.peripherals().await.unwrap() {
+        log::debug!(target: &FMS_LOGGER_TARGET, "Connecting to peripheral...");
+
+        let Ok(_) = p.connect().await else {
+            log::error!(target: &FMS_LOGGER_TARGET, "Could not connect to peripheral {}. Skipping...", p.id());
+            continue;
+        };
+
+        let Ok(_) = p.discover_services().await else {
+            let device_name = match get_peripheral_name(p).await {
+                Some(name) => name,
+                None => String::from("unknown"),
             };
-            
-            let Ok(_) = p.discover_services().await else {
-                let device_name = match get_peripheral_name(p).await {
-                    Some(name) => name,
-                    None => String::from("unknown"),
-                };
-                
-                log::debug!(target: &FMS_LOGGER_TARGET, "Could not discover services for peripheral '{device_name}'.");
-                continue;
-            };
-            
-            let s = p
+
+            log::debug!(target: &FMS_LOGGER_TARGET, "Could not discover services for peripheral '{device_name}'.");
+            continue;
+        };
+
+        let s = p
             .services()
             .into_iter()
             .find(|s| s.uuid == FITNESS_MACHINE_SERVICE_UUID);
-        
+
         if s.is_some() {
             log::debug!(target: &FMS_LOGGER_TARGET, "Found FMS service");
             let fms = s.unwrap();
@@ -67,7 +67,7 @@ pub enum TrainingSessionStatus {
             p.disconnect().await.unwrap();
         }
     }
-    
+
     None
 }
 
@@ -84,7 +84,8 @@ pub struct FitnessMachineService {
 
 impl FitnessMachineService {
     pub fn new(peripheral: Peripheral, service: Service) -> FitnessMachineService {
-        let control_point = service.characteristics
+        let control_point = service
+            .characteristics
             .iter()
             .find(|c| c.uuid == FMC_CONTROL_POINT_UUID)
             .unwrap()
@@ -162,7 +163,8 @@ impl FitnessMachineService {
         }
 
         let service = self.service.lock().await;
-        let characteristic = service.characteristics
+        let characteristic = service
+            .characteristics
             .iter()
             .find(|c| c.uuid == uuid)
             .unwrap();
@@ -193,11 +195,12 @@ impl FitnessMachineService {
 
         if subscriptions.contains(&uuid) {
             let s = self.service.lock().await;
-            let characteristic = s.characteristics
-                .iter()
-                .find(|c| c.uuid == uuid)
-                .unwrap();
-            self.peripheral.lock().await.unsubscribe(characteristic).await?;
+            let characteristic = s.characteristics.iter().find(|c| c.uuid == uuid).unwrap();
+            self.peripheral
+                .lock()
+                .await
+                .unsubscribe(characteristic)
+                .await?;
 
             let index = subscriptions
                 .iter()
@@ -228,7 +231,10 @@ impl FitnessMachineService {
 
         let control_point = self.control_point.lock().await;
         let peripheral = self.peripheral.lock().await;
-        match peripheral.write(&control_point, &payload, WriteType::WithResponse).await {
+        match peripheral
+            .write(&control_point, &payload, WriteType::WithResponse)
+            .await
+        {
             Ok(_) => {
                 let mut control_writer = self.has_control.write().await;
                 *control_writer = true;
@@ -244,7 +250,7 @@ impl FitnessMachineService {
     pub async fn send_command<T: ToBytes>(
         &self,
         op_code: FMControlPointOpCode,
-        value: T
+        value: T,
     ) -> Result<(), ControlPointError> {
         let has_control = self.has_control.read().await;
         if !*has_control {
@@ -273,15 +279,15 @@ impl FitnessMachineService {
         }
     }
 
-
     // TODO use trait instead of generic fn?
     pub async fn get_indoor_bike_data<
-        T: std::marker::Send + 'static, F: Fn(IndoorBikeData) -> T  + Send + Sync + 'static
+        T: std::marker::Send + 'static,
+        F: Fn(IndoorBikeData) -> T + Send + Sync + 'static,
     >(
         &self,
         mapper: F,
         sender: &Sender<T>,
-        token: CancellationToken
+        token: CancellationToken,
     ) -> Result<(), ()> {
         let subscriptions = self.subscriptions.lock().await;
         if !subscriptions.contains(&FMC_INDOOR_BIKE_DATA_UUID) {
@@ -322,4 +328,3 @@ impl FitnessMachineService {
         Ok(())
     }
 }
-

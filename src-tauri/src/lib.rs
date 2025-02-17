@@ -3,59 +3,50 @@
 #![cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
 
 mod bluetooth;
-mod ride;
 mod events;
+mod ride;
 mod workout;
 
 use bluetooth::{
     commands::{
-        connect_to_device, 
-        get_connected_fms_device, 
-        get_fms_devices,
+        connect_to_device, get_connected_fms_device, get_fms_devices, start_fms_device_listener,
         stop_fms_device_listener,
-        start_fms_device_listener
-    }, 
-    device_context::DeviceInfo, 
-    fms::fms_provider::FmsProvider
+    },
+    device_context::DeviceInfo,
+    fms::fms_provider::FmsProvider,
 };
 
-use std::{ borrow::{ Borrow, BorrowMut }, error::Error, process::exit, sync::Arc };
 use log::LevelFilter;
 use ride::ride_data::RideData;
-use tokio::{ 
-    sync::{ 
-        mpsc:: { Sender, Receiver, channel }, 
-        Mutex, 
-        RwLock 
-    }, 
-    time::error::Elapsed 
+use std::{
+    borrow::{Borrow, BorrowMut},
+    error::Error,
+    process::exit,
+    sync::Arc,
+};
+use tokio::{
+    sync::{
+        mpsc::{channel, Receiver, Sender},
+        Mutex, RwLock,
+    },
+    time::error::Elapsed,
 };
 
 use bluetooth::{
-    device_context::{ DeviceContext, try_create_context },
+    device_context::{try_create_context, DeviceContext},
     fms::{
+        control_point::FMControlPointOpCode, indoor_bike_data::IndoorBikeData,
         uuids::FMC_INDOOR_BIKE_DATA_UUID,
-        indoor_bike_data::IndoorBikeData,
-        control_point::FMControlPointOpCode,
     },
 };
-use tauri::{ async_runtime::handle, AppHandle, Manager, State };
-use tauri_plugin_log::{ self, LogTarget };
+use tauri::{async_runtime::handle, AppHandle, Emitter as _, Manager, State};
+use tauri_plugin_log::{self, Target, TargetKind};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    bluetooth::{
-        dto::BluetoothDevice, 
-        fms::fitness_machine_service::find_fitness_machine_service
-    }, 
-    events::{
-        DEVICE_INFO, 
-        RIDE_DATA
-    }, 
-    ride::{ 
-        ride_controller::RideController, 
-        ride_data_provider::RideDataProvider 
-    }
+    bluetooth::{dto::BluetoothDevice, fms::fitness_machine_service::find_fitness_machine_service},
+    events::{DEVICE_INFO, RIDE_DATA},
+    ride::{ride_controller::RideController, ride_data_provider::RideDataProvider},
 };
 
 /**
@@ -105,17 +96,12 @@ async fn init_fms(handle: AppHandle) -> Result<(), ()> {
 //*************************************
 // App state structs
 // ************************************
-
-struct AppState {
-    app_handler: Arc<Mutex<AppHandle>>,
-}
-
 struct RideDataChannel {
-    sender: Sender<RideData>
+    sender: Sender<RideData>,
 }
 
 struct DeviceInfoChannel {
-    sender: Sender<DeviceInfo>
+    sender: Sender<DeviceInfo>,
 }
 
 //*************************************
@@ -140,7 +126,7 @@ async fn init_fitness_machine_service(handle: &AppHandle) -> Result<(), Box<dyn 
 
             let provider = RideDataProvider::new(
                 Arc::new(Mutex::new(f.clone())),
-                Arc::new(Mutex::new(rd_channel.sender.clone()))
+                Arc::new(Mutex::new(rd_channel.sender.clone())),
             );
             handle.manage(provider);
             log::debug!("Added RideDataProvider to app state.");
@@ -148,10 +134,10 @@ async fn init_fitness_machine_service(handle: &AppHandle) -> Result<(), Box<dyn 
             let ride_controller = RideController::new(Arc::new(Mutex::new(f.clone())));
             handle.manage(ride_controller);
             log::debug!("Added RideController to app state.");
-        },
+        }
         None => {
             log::debug!("Did not find a fitness machine service on app start up");
-        },
+        }
     }
 
     Ok(())
@@ -164,7 +150,7 @@ async fn init_app_state_services(handle: &AppHandle) -> Result<(), Box<dyn Error
     let context = init_device_context(handle).await?;
     init_fms_provider(handle, context);
     Ok(())
-} 
+}
 
 /**
  * Creates a DeviceContext and adds it to the app state
@@ -194,7 +180,9 @@ fn init_fms_provider(handle: &AppHandle, device_context: DeviceContext) {
 }
 
 async fn start_ride_data_event_emitter(
-    handle: AppHandle, mut ride_data_receiver: Receiver<RideData>, token: CancellationToken
+    handle: AppHandle,
+    mut ride_data_receiver: Receiver<RideData>,
+    token: CancellationToken,
 ) -> Result<(), Box<dyn Error>> {
     tauri::async_runtime::spawn(async move {
         loop {
@@ -203,7 +191,7 @@ async fn start_ride_data_event_emitter(
             }
 
             if let Some(ride_data) = ride_data_receiver.recv().await {
-                handle.emit_all("indoor_bike_data", ride_data).unwrap();
+                handle.emit("indoor_bike_data", ride_data).unwrap();
             }
         }
     });
@@ -221,38 +209,40 @@ pub fn run() {
     let (ride_data_sender, mut ride_data_receiver) = channel::<RideData>(32);
     let (device_info_sender, mut device_info_receiver) = channel::<DeviceInfo>(32);
 
-    tauri::Builder
-        ::default()
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(
-            tauri_plugin_log::Builder
-                ::default()
+            tauri_plugin_log::Builder::default()
                 .level(LevelFilter::Debug)
-                .targets([LogTarget::Stdout, LogTarget::Webview])
-                .build()
+                .clear_targets()
+                .targets([
+                    Target::new(TargetKind::Webview),
+                    Target::new(TargetKind::Stdout)
+                ])
+                .build(),
         )
         .setup(move |app| {
-            let handle = app.handle();
 
             // add data to app state
             log::debug!("Initializing app state.");
-            handle.manage(AppState {
-                app_handler: Arc::new(Mutex::new(handle.clone()))
+            app.manage(RideDataChannel {
+                sender: ride_data_sender.clone(),
             });
 
-            handle.manage(RideDataChannel {
-                sender: ride_data_sender.clone()
-            });
-
-            handle.manage(DeviceInfoChannel {
-                sender: device_info_sender.clone()
+            app.manage(DeviceInfoChannel {
+                sender: device_info_sender.clone(),
             });
 
             // setup services
-            tauri::async_runtime::spawn(async move {
-                match init_app_state_services(&handle).await {
-                    Ok(_) => {
-                        log::info!("Initialized app state"); 
+            let app_services_handle = app.handle().clone();
 
+            tauri::async_runtime::spawn(async move {
+                match init_app_state_services(&app_services_handle).await {
+                    Ok(_) => {
+                        log::info!("Initialized app state");
                     }
                     Err(_) => {
                         log::error!("Could not initialize app.");
@@ -262,24 +252,24 @@ pub fn run() {
             });
 
             // spawn thread for sending ride_data
-            let h1 = app.handle();
+            let ride_data_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
                     if let Some(ride_data) = ride_data_receiver.recv().await {
-                        h1.emit_all(RIDE_DATA, ride_data).unwrap();
+                        ride_data_handle.emit(RIDE_DATA, ride_data).unwrap();
                     }
                 }
             });
 
             // spawn thread for sending device infos
-            let h2 = app.handle();
+            let device_info_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
                     if let Some(_) = device_info_receiver.recv().await {
                         log::debug!("Received device info");
-                        let devices = get_fms_devices(h2.clone()).await;
+                        let devices = get_fms_devices(device_info_handle.clone()).await;
                         if let Ok(d) = devices {
-                            let _ = h2.emit_all(DEVICE_INFO, &d);
+                            let _ = device_info_handle.emit(DEVICE_INFO, &d);
                         }
                     }
                 }
@@ -288,7 +278,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_fms_devices,
-            start_emit_ibd, 
+            start_emit_ibd,
             stop_emit_ibd,
             set_target_power,
             connect_to_device,
