@@ -8,9 +8,8 @@ repository = ""
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [build-dependencies]
-tauri-build = { version = "1.5", features = [] }
+tauri-build = { version = "2", features = [] }
 
 [dependencies]
 async-trait = "0.1.77"
@@ -26,9 +25,13 @@ num-traits = "0.2.17"
 roxmltree = "0.20.0"
 serde = { version = "1.0.11", features = ["derive", "alloc"] }
 serde_json = "1.0.2"
-tauri = { version = "1.5", features = [ "dialog-all", "fs-read-file", "fs-exists", "fs-read-dir", "shell-open"] }
-tauri-plugin-log = { git = "https://github.com/tauri-apps/plugins-workspace", branch = "v1" }
-tokio = { version = "1.35.0", features= ["full"] }
+tauri = { version = "2", features = [
+] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-log = "2"
+tauri-plugin-shell = "2"
+tokio = { version = "1.35.0", features = ["full"] }
 tokio-stream = "0.1.14"
 tokio-util = "0.7.10"
 uuid = "1.6.1"
@@ -37,3 +40,7 @@ uuid = "1.6.1"
 # this feature is used for production builds or when `devPath` points to the filesystem
 # DO NOT REMOVE!!
 custom-protocol = ["tauri/custom-protocol"]
+
+[lib]
+name = "app_lib"
+crate-type = ["staticlib", "cdylib", "rlib", "lib"]

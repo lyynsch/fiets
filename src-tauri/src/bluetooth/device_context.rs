@@ -1,19 +1,21 @@
-use btleplug::api::{ BDAddr, Central, CentralEvent, Manager as _, Peripheral as ApiPeripheral, ScanFilter };
-use btleplug::platform::{ Adapter, Manager, Peripheral, PeripheralId };
+use btleplug::api::{
+    BDAddr, Central, CentralEvent, Manager as _, Peripheral as ApiPeripheral, ScanFilter,
+};
+use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
 use futures::{stream, StreamExt};
-use serde::ser::{Serialize, Serializer, SerializeStruct};
-use tauri::AppHandle;
-use tokio::sync::mpsc::Sender;
-use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
+use serde::ser::{Serialize, SerializeStruct, Serializer};
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::iter::Map;
 use std::sync::Arc;
 use std::time::Duration;
+use tauri::AppHandle;
+use tokio::sync::mpsc::Sender;
+use tokio::sync::{Mutex, RwLock};
 use tokio::time;
 use tokio::time::timeout;
-use tokio::sync::{Mutex, RwLock};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::ride::ride_data::RideData;
 
@@ -22,10 +24,10 @@ use super::connectivity::ConnectionFailure;
 static CONTEXT_LOGGER_TARGET: &str = "DeviceContext";
 
 /**
- * Try creating a device context with a bluetooth manager, central and an optional 
+ * Try creating a device context with a bluetooth manager, central and an optional
  * fitness machine service. When no bluetooth manager could be created, an error is thrown.
  * If no fitness machinn service can be found, the fitness machine property is None.
- * 
+ *
  */
 pub async fn try_create_context() -> Result<DeviceContext, Box<dyn Error>> {
     log::debug!(target: &CONTEXT_LOGGER_TARGET, "Creating bluetooth context.");
@@ -57,31 +59,30 @@ async fn has_service(peripheral: &Peripheral, service_uuid: &Uuid) -> bool {
             } else {
                 return false;
             }
-        },
+        }
         Err(e) => {
             log::warn!(
-                target: &CONTEXT_LOGGER_TARGET, 
+                target: &CONTEXT_LOGGER_TARGET,
                 "Failed to get properties for peripheral {}, reason: {}",
                 peripheral.address(),
                 e.to_string()
             );
             return false;
-        },
+        }
     }
-    
 }
 
 #[derive(Debug, Clone, Hash, Eq, PartialEq)]
 pub struct DeviceInfo {
     pub id: PeripheralId,
-    pub services: Vec<Uuid>
+    pub services: Vec<Uuid>,
 }
 
 /**
  * Thread-safe context for a bluetooth connection.
  * Contains the bluetooth device manager and the central adapter
  * for peripherals. Optionally contains a fitness machine service,
- * if a peripheral with this service was found. 
+ * if a peripheral with this service was found.
  */
 #[derive(Debug, Clone)]
 pub struct DeviceContext {
@@ -90,20 +91,17 @@ pub struct DeviceContext {
 
     is_scanning: Arc<RwLock<bool>>,
     service_data_subs: Arc<Mutex<HashMap<String, Sender<DeviceInfo>>>>,
-    event_token: Arc<RwLock<CancellationToken>>
+    event_token: Arc<RwLock<CancellationToken>>,
 }
 
 impl DeviceContext {
-    fn new(
-        manager: Manager,
-        central: Adapter
-    ) -> DeviceContext {
+    fn new(manager: Manager, central: Adapter) -> DeviceContext {
         DeviceContext {
             manager,
             central: Arc::new(Mutex::new(central)),
             is_scanning: Arc::new(RwLock::new(false)),
             service_data_subs: Arc::new(Mutex::new(HashMap::new())),
-            event_token: Arc::new(RwLock::new(CancellationToken::new()))
+            event_token: Arc::new(RwLock::new(CancellationToken::new())),
         }
     }
 
@@ -123,7 +121,7 @@ impl DeviceContext {
             Err(_) => {
                 log::warn!(target: &CONTEXT_LOGGER_TARGET, "Could not get lock");
                 return Err(ConnectionFailure::StartScanFailed);
-            },
+            }
         };
 
         match central.start_scan(ScanFilter::default()).await {
@@ -170,7 +168,7 @@ impl DeviceContext {
     }
 
     /**
-     * Get a list of available devices. The elements in this list can change. 
+     * Get a list of available devices. The elements in this list can change.
      * TODO: dont sleep
      */
     pub async fn get_devices(&self) -> Result<Vec<Peripheral>, ConnectionFailure> {
@@ -183,24 +181,24 @@ impl DeviceContext {
                     Ok(peripherals) => {
                         log::info!(target: &CONTEXT_LOGGER_TARGET, "Found peripherals: {:?}", peripherals.len());
                         return Ok(peripherals);
-                    },
+                    }
                     Err(_) => {
                         log::warn!(target: &CONTEXT_LOGGER_TARGET, "Getting peripherals failed.");
-                        return Err(ConnectionFailure::GettingPeripheralsFailed)
-                    },
+                        return Err(ConnectionFailure::GettingPeripheralsFailed);
+                    }
                 }
             }
-            Err(_) => {
-                return Err(ConnectionFailure::GettingPeripheralsFailed)
-            },
+            Err(_) => return Err(ConnectionFailure::GettingPeripheralsFailed),
         }
-        
     }
 
     /**
      * Get a list of available devices that have a given service.
      */
-    pub async fn find_devices_with_service(&self, service_uuid: &Uuid) -> Result<Vec<Peripheral>, ConnectionFailure> {
+    pub async fn find_devices_with_service(
+        &self,
+        service_uuid: &Uuid,
+    ) -> Result<Vec<Peripheral>, ConnectionFailure> {
         match self.get_devices().await {
             Ok(devices) => {
                 let mut d = vec![];
@@ -212,10 +210,12 @@ impl DeviceContext {
                 }
 
                 return Ok(d);
-            }, 
+            }
             Err(e) => {
                 log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to find devices, reason: {:?}", e);
-                return Err(ConnectionFailure::UnkownFailure(String::from("Failed to find devices")));
+                return Err(ConnectionFailure::UnkownFailure(String::from(
+                    "Failed to find devices",
+                )));
             }
         }
     }
@@ -223,13 +223,18 @@ impl DeviceContext {
     /**
      * Connect to a device using its local name
      */
-    pub async fn try_connect_to_device_by_name(&self, device_name: &String) -> Result<Peripheral, ConnectionFailure> {
+    pub async fn try_connect_to_device_by_name(
+        &self,
+        device_name: &String,
+    ) -> Result<Peripheral, ConnectionFailure> {
         let central = self.central.lock().await;
         let devices = match central.peripherals().await {
             Ok(d) => d,
             Err(_) => {
-                return Err(ConnectionFailure::UnkownFailure(String::from("Failed to find devices")));
-            },
+                return Err(ConnectionFailure::UnkownFailure(String::from(
+                    "Failed to find devices",
+                )));
+            }
         };
 
         for p in devices {
@@ -239,20 +244,21 @@ impl DeviceContext {
                 .unwrap()
                 .local_name
                 .iter()
-                .any(|name| name.eq_ignore_ascii_case(&device_name)) {
-                    match p.connect().await {
-                        Ok(_) => {
-                            log::info!(target: &CONTEXT_LOGGER_TARGET, "Connected to device {device_name}");
-                            return Ok(p);
-                        },
-                        Err(e) => {
-                            log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to connect to device {device_name}, reason: {:?}", e);
-                            return Err(ConnectionFailure::DeviceConnectionFailed);
-                        },
+                .any(|name| name.eq_ignore_ascii_case(&device_name))
+            {
+                match p.connect().await {
+                    Ok(_) => {
+                        log::info!(target: &CONTEXT_LOGGER_TARGET, "Connected to device {device_name}");
+                        return Ok(p);
+                    }
+                    Err(e) => {
+                        log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to connect to device {device_name}, reason: {:?}", e);
+                        return Err(ConnectionFailure::DeviceConnectionFailed);
                     }
                 }
+            }
         }
-        
+
         return Err(ConnectionFailure::DeviceNotFound);
     }
 
@@ -269,7 +275,7 @@ impl DeviceContext {
      */
     pub async fn start_event_listener(&self) -> Result<(), Box<dyn Error>> {
         log::debug!(target: &CONTEXT_LOGGER_TARGET, "Start listening to events");
-        
+
         let new_token = CancellationToken::new();
         let t = new_token.child_token();
 
@@ -285,8 +291,8 @@ impl DeviceContext {
             Ok(c) => c,
             Err(_) => {
                 log::warn!(target: &CONTEXT_LOGGER_TARGET, "Could not get lock");
-                return  Err(String::from("Getting lock failed").into());
-            },
+                return Err(String::from("Getting lock failed").into());
+            }
         };
 
         log::debug!(target: &CONTEXT_LOGGER_TARGET, "Got central");
@@ -309,45 +315,48 @@ impl DeviceContext {
                 match event {
                     CentralEvent::DeviceDiscovered(id) => {
                         let central = central.lock().await;
-                        
+
                         let peripheral = match central.peripheral(&id).await {
                             Ok(peripheral) => peripheral,
                             Err(e) => {
-                                log::warn!("Unable to retrieve peripheral data for discovered device: {}", e);
+                                log::warn!(
+                                    "Unable to retrieve peripheral data for discovered device: {}",
+                                    e
+                                );
                                 continue;
                             }
                         };
 
                         let properties = match peripheral.properties().await {
-                            Ok(properties) => {
-                                match properties {
-                                    Some(properties) => properties,
-                                    None => continue
-                                }
-                            }
+                            Ok(properties) => match properties {
+                                Some(properties) => properties,
+                                None => continue,
+                            },
                             Err(e) => {
                                 log::warn!("Unable to get properties of peripheral {}", e);
                                 continue;
                             }
                         };
 
-                        let info = DeviceInfo { id, services: properties.services };
+                        let info = DeviceInfo {
+                            id,
+                            services: properties.services,
+                        };
                         for c in consumers.clone() {
                             let _ = c.send(info.clone()).await;
                         }
-                    },
+                    }
                     CentralEvent::ServicesAdvertisement { id, services } => {
                         let info = DeviceInfo { id, services };
                         for c in consumers.clone() {
                             let _ = c.send(info.clone()).await;
                         }
-                    },
-                    _ => {
                     }
+                    _ => {}
                 }
             }
         });
-        
+
         Ok(())
     }
 

@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::fmt::Display;
 
-use btleplug::api::{ Peripheral as _, Service, CharPropFlags };
+use btleplug::api::{CharPropFlags, Peripheral as _, Service};
 use btleplug::platform::Peripheral;
 use serde::Serialize;
 use uuid::Uuid;
@@ -13,7 +13,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize)]
 pub enum SubscriptionFailure {
     UnkownFailure(String),
-    NotifyPropMissing, // chracteristic does not have notify property
+    NotifyPropMissing,         // chracteristic does not have notify property
     UnsupportedCharacteristic, // subscription not supported
 }
 
@@ -28,7 +28,7 @@ pub enum ConnectionFailure {
     StopScanFailed,
     GettingPeripheralsFailed,
     DeviceNotFound,
-    DeviceConnectionFailed
+    DeviceConnectionFailed,
 }
 
 pub async fn connect(peripheral: Peripheral) -> Result<(), ConnectionFailure> {
@@ -42,7 +42,10 @@ pub async fn connect(peripheral: Peripheral) -> Result<(), ConnectionFailure> {
     match peripheral.connect().await {
         Ok(_) => Ok(()),
         Err(e) => {
-            log::error!("Could not connect to peripheral {}. Error: {e}", peripheral.id());
+            log::error!(
+                "Could not connect to peripheral {}. Error: {e}",
+                peripheral.id()
+            );
             Err(ConnectionFailure::UnkownFailure(e.to_string()))
         }
     }
@@ -58,7 +61,10 @@ pub async fn disconnect(peripheral: Peripheral) -> Result<(), ConnectionFailure>
     match peripheral.disconnect().await {
         Ok(_) => Ok(()),
         Err(e) => {
-            log::error!("Could not disconnect from peripheral {}. Error: {e}", peripheral.id());
+            log::error!(
+                "Could not disconnect from peripheral {}. Error: {e}",
+                peripheral.id()
+            );
             Err(ConnectionFailure::UnkownFailure(e.to_string()))
         }
     }
@@ -67,22 +73,29 @@ pub async fn disconnect(peripheral: Peripheral) -> Result<(), ConnectionFailure>
 pub async fn subscribe_to_characteristic(
     s: Service,
     p: Peripheral,
-    characteristic_uuid: Uuid
+    characteristic_uuid: Uuid,
 ) -> Result<(), SubscriptionFailure> {
-    let characteristic = s.characteristics
+    let characteristic = s
+        .characteristics
         .iter()
         .find(|c| c.uuid == characteristic_uuid)
         .unwrap();
 
     if !characteristic.properties.contains(CharPropFlags::NOTIFY) {
-        log::info!("Characteristic {} does not support notify", characteristic_uuid);
+        log::info!(
+            "Characteristic {} does not support notify",
+            characteristic_uuid
+        );
         return Err(SubscriptionFailure::NotifyPropMissing);
     }
 
     let sub_result = match p.subscribe(characteristic).await {
-        Ok(s) => { Ok(s) }
+        Ok(s) => Ok(s),
         Err(e) => {
-            log::error!("Could not subscribe to {}, reason: {e}", characteristic.uuid);
+            log::error!(
+                "Could not subscribe to {}, reason: {e}",
+                characteristic.uuid
+            );
             Err(SubscriptionFailure::UnkownFailure(e.to_string()))
         }
     };
@@ -93,9 +106,10 @@ pub async fn subscribe_to_characteristic(
 pub async fn unsubscribe(
     s: Service,
     p: Peripheral,
-    characteristic_uuid: Uuid
+    characteristic_uuid: Uuid,
 ) -> Result<(), Box<dyn Error>> {
-    let characteristic = s.characteristics
+    let characteristic = s
+        .characteristics
         .iter()
         .find(|c| c.uuid == characteristic_uuid)
         .unwrap();
@@ -103,7 +117,10 @@ pub async fn unsubscribe(
     match p.unsubscribe(characteristic).await {
         Ok(_) => Ok(()),
         Err(e) => {
-            log::error!("Could not subscribe to {}, reason: {e}", characteristic.uuid);
+            log::error!(
+                "Could not subscribe to {}, reason: {e}",
+                characteristic.uuid
+            );
             Err(Box::new(e))
         }
     }
