@@ -1,5 +1,5 @@
 import { Box, Button, Flex, Heading, Text } from '@chakra-ui/react';
-import { invoke } from '@tauri-apps/api';
+import { invoke } from '@tauri-apps/api/core';
 import { listen, Event } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -19,12 +19,12 @@ export const DevicePage = () => {
     if (isScanning.current) {
       return;
     }
-    
+
     isScanning.current = true;
     invoke('start_fms_device_listener')
       .then(() => console.log('Started device listener'))
       .catch(() => console.log('Failed start listening'))
-      .finally(() => isScanning.current = false);
+      .finally(() => (isScanning.current = false));
   }, []);
 
   const stopScanning = useCallback(() => {
@@ -32,7 +32,6 @@ export const DevicePage = () => {
       .then(() => 'Stopped device listener')
       .catch(() => console.log('Failed stop listening'));
   }, []);
-
 
   const getDevices = useCallback(() => {
     invoke('get_fms_devices').then((d: unknown) => {
@@ -50,7 +49,7 @@ export const DevicePage = () => {
     invoke('connect_to_device', { name })
       .then(() => setConnectedDevice(name))
       .catch((message) => console.error(message))
-      .finally(() => isConnecting.current = false);
+      .finally(() => (isConnecting.current = false));
   }, []);
 
   useEffect(() => {
@@ -60,7 +59,6 @@ export const DevicePage = () => {
     });
     startScanning();
   }, []);
-
 
   const deviceList = devices?.map((d) => (
     <Flex>
@@ -72,26 +70,24 @@ export const DevicePage = () => {
 
   return (
     <Box>
-      <Heading size='lg' marginBottom={2}>
+      <Heading size="lg" marginBottom={2}>
         Devices
       </Heading>
       <Flex columnGap={4}>
-        <Button size='md' onClick={() => startScanning()}>
+        <Button size="md" onClick={() => startScanning()}>
           Start scanning
         </Button>
-        <Button size='md' onClick={stopScanning}>
+        <Button size="md" onClick={stopScanning}>
           Stop scanning
         </Button>
-        <Button size='md' onClick={getDevices}>
+        <Button size="md" onClick={getDevices}>
           Fetch 'em
         </Button>
       </Flex>
-      <Heading size='md' marginBottom={2} marginTop={4}>
+      <Heading size="md" marginBottom={2} marginTop={4}>
         Compatible devices
       </Heading>
-      <Flex direction='column'>
-        {deviceList ?? 'No devices found'}
-      </Flex>
+      <Flex direction="column">{deviceList ?? 'No devices found'}</Flex>
     </Box>
   );
 };

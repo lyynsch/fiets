@@ -1,18 +1,14 @@
 use std::sync::Arc;
 
 use num_traits::ToBytes;
-use tokio::sync::{ Mutex, RwLock };
+use tokio::sync::{Mutex, RwLock};
 
 use crate::bluetooth::{
     device_context::DeviceContext,
     fms::{
         control_point::{
-            convert_to_payload,
-            FMControlPointOpCode,
-            FMS_STOP_OP_CODE,
-            FMS_START_OP_CODE,
-            FMS_RESUME_OP_CODE,
-            FMS_PAUSE_OP_CODE,
+            convert_to_payload, FMControlPointOpCode, FMS_PAUSE_OP_CODE, FMS_RESUME_OP_CODE,
+            FMS_START_OP_CODE, FMS_STOP_OP_CODE,
         },
         fitness_machine_service::FitnessMachineService,
     },
@@ -37,7 +33,10 @@ pub struct RideController {
 
 impl RideController {
     pub fn new(devices: Arc<Mutex<FitnessMachineService>>) -> RideController {
-        RideController { fitness_machine_service: devices, is_initialized: Arc::new(RwLock::new(false)) }
+        RideController {
+            fitness_machine_service: devices,
+            is_initialized: Arc::new(RwLock::new(false)),
+        }
     }
 
     pub async fn initialize(&self) -> Result<(), RideControllerError> {
@@ -65,7 +64,7 @@ impl RideController {
     async fn send_command<T: ToBytes>(
         &self,
         op_code: FMControlPointOpCode,
-        value: T
+        value: T,
     ) -> Result<(), RideControllerError> {
         if !self.is_initialized().await {
             log::error!(target: &LOGGER_TARGET, "Controller is not initialized.");
@@ -84,38 +83,47 @@ impl RideController {
     }
 
     pub async fn set_target_incline(&self, target_value: i16) -> Result<(), RideControllerError> {
-        self.send_command(FMControlPointOpCode::TargetIncline, target_value).await
+        self.send_command(FMControlPointOpCode::TargetIncline, target_value)
+            .await
     }
 
     pub async fn set_target_speed(&self, target_value: u16) -> Result<(), RideControllerError> {
-        self.send_command(FMControlPointOpCode::TargetSpeed, target_value).await
+        self.send_command(FMControlPointOpCode::TargetSpeed, target_value)
+            .await
     }
 
     pub async fn set_target_power(&self, target_value: u16) -> Result<(), RideControllerError> {
-        self.send_command(FMControlPointOpCode::TargetPower, target_value).await
+        self.send_command(FMControlPointOpCode::TargetPower, target_value)
+            .await
     }
 
     pub async fn set_target_cadence(&self, target_value: u16) -> Result<(), RideControllerError> {
-        self.send_command(FMControlPointOpCode::TargetCadence, target_value).await
+        self.send_command(FMControlPointOpCode::TargetCadence, target_value)
+            .await
     }
 
     pub async fn set_target_resistance(&self, target_value: u8) -> Result<(), RideControllerError> {
-        self.send_command(FMControlPointOpCode::TargetResistance, target_value).await
+        self.send_command(FMControlPointOpCode::TargetResistance, target_value)
+            .await
     }
 
     pub async fn start(&self) -> Result<(), RideControllerError> {
-        self.send_command(FMControlPointOpCode::StartOrResume, FMS_START_OP_CODE).await
+        self.send_command(FMControlPointOpCode::StartOrResume, FMS_START_OP_CODE)
+            .await
     }
 
     pub async fn resume(&self) -> Result<(), RideControllerError> {
-        self.send_command(FMControlPointOpCode::StartOrResume, FMS_RESUME_OP_CODE).await
+        self.send_command(FMControlPointOpCode::StartOrResume, FMS_RESUME_OP_CODE)
+            .await
     }
 
     pub async fn stop(&self) -> Result<(), RideControllerError> {
-        self.send_command(FMControlPointOpCode::StopOrPause, FMS_STOP_OP_CODE).await
+        self.send_command(FMControlPointOpCode::StopOrPause, FMS_STOP_OP_CODE)
+            .await
     }
 
     pub async fn pause(&self) -> Result<(), RideControllerError> {
-        self.send_command(FMControlPointOpCode::StopOrPause, FMS_PAUSE_OP_CODE).await
+        self.send_command(FMControlPointOpCode::StopOrPause, FMS_PAUSE_OP_CODE)
+            .await
     }
 }

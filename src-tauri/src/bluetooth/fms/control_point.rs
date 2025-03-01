@@ -1,4 +1,4 @@
-use std::{ mem, ops::IndexMut };
+use std::{mem, ops::IndexMut};
 
 use enum_iterator::Sequence;
 use enum_map::Enum;
@@ -20,10 +20,10 @@ pub enum ControlPointError {
 pub enum FMControlPointOpCode {
     RequestControl = 0x00,
     Reset = 0x01,
-    TargetSpeed = 0x02, // u16, 0.01 km/h
-    TargetIncline = 0x03, // i16, 0.1 %
+    TargetSpeed = 0x02,      // u16, 0.01 km/h
+    TargetIncline = 0x03,    // i16, 0.1 %
     TargetResistance = 0x04, // u8, 0.1
-    TargetPower = 0x05, // i16, 1 Watt
+    TargetPower = 0x05,      // i16, 1 Watt
     StartOrResume = 0x07,
     StopOrPause = 0x08,
     SpinDown = 0x13,
@@ -64,19 +64,26 @@ pub fn convert_to_payload<T: ToBytes>(op_code: &FMControlPointOpCode, value: T) 
         FMControlPointOpCode::RequestControl => vec![FMControlPointOpCode::RequestControl as u8],
         FMControlPointOpCode::Reset => vec![FMControlPointOpCode::Reset as u8],
         FMControlPointOpCode::SpinDown => vec![FMControlPointOpCode::SpinDown as u8],
-        FMControlPointOpCode::TargetSpeed =>
-            as_payload(FMControlPointOpCode::TargetSpeed as u8, value),
-        FMControlPointOpCode::TargetIncline =>
-            as_payload(FMControlPointOpCode::TargetIncline as u8, value),
-        FMControlPointOpCode::TargetResistance =>
-            as_payload(FMControlPointOpCode::TargetResistance as u8, value),
-        FMControlPointOpCode::TargetPower =>
-            as_payload(FMControlPointOpCode::TargetPower as u8, value),
-        FMControlPointOpCode::StartOrResume =>
-            as_payload(FMControlPointOpCode::StartOrResume as u8, value),
-        FMControlPointOpCode::StopOrPause =>
-            as_payload(FMControlPointOpCode::StopOrPause as u8, value),
-        FMControlPointOpCode::TargetCadence =>
-            as_payload(FMControlPointOpCode::TargetCadence as u8, value),
+        FMControlPointOpCode::TargetSpeed => {
+            as_payload(FMControlPointOpCode::TargetSpeed as u8, value)
+        }
+        FMControlPointOpCode::TargetIncline => {
+            as_payload(FMControlPointOpCode::TargetIncline as u8, value)
+        }
+        FMControlPointOpCode::TargetResistance => {
+            as_payload(FMControlPointOpCode::TargetResistance as u8, value)
+        }
+        FMControlPointOpCode::TargetPower => {
+            as_payload(FMControlPointOpCode::TargetPower as u8, value)
+        }
+        FMControlPointOpCode::StartOrResume => {
+            as_payload(FMControlPointOpCode::StartOrResume as u8, value)
+        }
+        FMControlPointOpCode::StopOrPause => {
+            as_payload(FMControlPointOpCode::StopOrPause as u8, value)
+        }
+        FMControlPointOpCode::TargetCadence => {
+            as_payload(FMControlPointOpCode::TargetCadence as u8, value)
+        }
     }
 }
