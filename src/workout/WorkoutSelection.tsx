@@ -1,4 +1,4 @@
-import { Box, Button, Flex, Heading, Stack, StackDivider, Text } from '@chakra-ui/react';
+import { Box, Button, Flex, Heading, Stack, StackSeparator, Text } from '@chakra-ui/react';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useCallback, useMemo, useState } from 'react';
@@ -52,7 +52,7 @@ export const WorkoutSelection = ({ onIsValidChanged }: WorkoutSelectionProps) =>
       {blocks ? (
         <Flex flexDirection="column" rowGap={8}>
           <Heading size="md">Your workout</Heading>
-          <Stack divider={<StackDivider />} spacing="4">
+          <Stack separator={<StackSeparator />} gap="4">
             {mappedBlocks}
           </Stack>
         </Flex>

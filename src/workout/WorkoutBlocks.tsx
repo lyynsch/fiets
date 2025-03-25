@@ -1,4 +1,4 @@
-import { Flex, Heading, StatGroup, Stat, StatLabel, StatNumber } from '@chakra-ui/react';
+import { Flex, Heading, StatGroup, Stat } from '@chakra-ui/react';
 import {
   WorkoutBlock,
   isSteadyStateBlock,
@@ -9,10 +9,10 @@ import {
 
 const BlockStats = ({ title, stats }: { title: string; stats: Record<string, number> }) => {
   const mappedStats = Object.entries(stats).map(([label, value]) => (
-    <Stat size="sm">
-      <StatLabel>{label}</StatLabel>
-      <StatNumber>{value}</StatNumber>
-    </Stat>
+    <Stat.Root size="sm">
+      <Stat.Label>{label}</Stat.Label>
+      <Stat.ValueText>{value}</Stat.ValueText>
+    </Stat.Root>
   ));
   return (
     <Flex>
