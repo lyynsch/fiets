@@ -13,19 +13,19 @@
     "format": "prettier --write './**/*.{js,jsx,ts,tsx,css,md,json}' --config ./.prettierrc"
   },
   "dependencies": {
-    "@chakra-ui/react": "^2.8.2",
-    "@emotion/react": "^11.11.3",
-    "@emotion/styled": "^11.11.0",
+    "@chakra-ui/react": "^3.14.2",
+    "@emotion/react": "^11.14.0",
     "@tanstack/react-query": "^5.28.6",
     "@tauri-apps/api": "^2.2.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
     "@tauri-apps/plugin-fs": "^2.2.0",
     "@tauri-apps/plugin-log": "^2.2.1",
     "@tauri-apps/plugin-shell": "^2.2.0",
-    "framer-motion": "^11.0.3",
+    "next-themes": "^0.4.6",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-error-boundary": "^4.0.12",
+    "react-icons": "^5.5.0",
     "react-query": "^3.39.3",
     "react-router": "^6.22.0",
     "react-router-dom": "^6.22.0",
@@ -45,6 +45,7 @@
     "eslint-plugin-react": "^7.33.2",
     "prettier": "^3.2.5",
     "typescript": "^5.0.2",
-    "vite": "^4.4.4"
+    "vite": "^4.4.4",
+    "vite-tsconfig-paths": "^5.1.4"
   }
 }

@@ -1,14 +1,4 @@
-import {
-  Flex,
-  FormControl,
-  FormHelperText,
-  FormErrorMessage,
-  FormLabel,
-  Heading,
-  NumberInput,
-  NumberInputField,
-  Button,
-} from '@chakra-ui/react';
+import { Flex, Heading, NumberInput, Button, Field } from '@chakra-ui/react';
 import { WorkoutSelection } from './WorkoutSelection';
 import { useCallback, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -25,28 +15,28 @@ const WorkoutSettings = ({ onBaseFtpChange }: WorkoutSettingsProps) => {
     typeof asNumber === 'number' && asNumber === asNumber && asNumber <= 800 && asNumber >= 10;
 
   return (
-    <FormControl>
-      <FormLabel>Base watts (FTP)</FormLabel>
-      <NumberInput
-        defaultValue={baseFtp}
+    <Field.Root invalid={!isValid}>
+      <Field.Label>Base watts (FTP)</Field.Label>
+      <NumberInput.Root
+        defaultValue={`${baseFtp}`}
         min={10}
         max={800}
-        onChange={(_, asNumber) => {
-          const valid = isValidInput(asNumber);
+        onValueChange={(e) => {
+          const value = e.valueAsNumber;
+          const valid = isValidInput(e.valueAsNumber);
           setIsValid(valid);
           if (valid) {
-            setBaseFtp(asNumber);
-            onBaseFtpChange(asNumber);
+            setBaseFtp(value);
+            onBaseFtpChange(value);
           }
         }}>
-        <NumberInputField />
-      </NumberInput>
-      {isValid ? (
-        <FormHelperText>Enter the base watts for the workout</FormHelperText>
-      ) : (
-        <FormErrorMessage>The value must be between 10 and 800</FormErrorMessage>
-      )}
-    </FormControl>
+        <NumberInput.Control />
+
+        <NumberInput.Input />
+      </NumberInput.Root>
+      <Field.HelperText>Enter the base watts for the workout</Field.HelperText>
+      <Field.ErrorText>The value must be between 10 and 800</Field.ErrorText>
+    </Field.Root>
   );
 };
 
