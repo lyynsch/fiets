@@ -9,15 +9,22 @@ mod workout;
 
 use bluetooth::{
     commands::{
-        connect_to_device, get_connected_fms_device, get_fms_devices, start_fms_device_listener,
-        stop_fms_device_listener,
-    },
-    device_context::DeviceInfo,
-    fms::fms_provider::FmsProvider,
+        connect_to_device, create_fms_for_connected_device, get_connected_fms_device, get_fms_devices, start_fms_device_listener, stop_fms_device_listener
+    }, device_context::{
+        try_create_context, 
+        DeviceContext, 
+        DeviceInfo
+    }, dto::BluetoothDevice, fms::{
+        control_point::FMControlPointOpCode, fitness_machine_service::find_fitness_machine_service, fms_provider::FmsProvider, indoor_bike_data::IndoorBikeData, uuids::FMC_INDOOR_BIKE_DATA_UUID
+    }
 };
-
+use events::{DEVICE_INFO, RIDE_DATA};
 use log::LevelFilter;
-use ride::ride_data::RideData;
+use ride::{
+    ride_controller::RideController, 
+    ride_data_provider::RideDataProvider,
+    ride_data::RideData
+};
 use std::{
     borrow::{Borrow, BorrowMut},
     error::Error,
@@ -32,21 +39,17 @@ use tokio::{
     time::error::Elapsed,
 };
 
-use bluetooth::{
-    device_context::{try_create_context, DeviceContext},
-    fms::{
-        control_point::FMControlPointOpCode, indoor_bike_data::IndoorBikeData,
-        uuids::FMC_INDOOR_BIKE_DATA_UUID,
-    },
-};
 use tauri::{async_runtime::handle, AppHandle, Emitter as _, Manager, State};
 use tauri_plugin_log::{self, Target, TargetKind};
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    bluetooth::{dto::BluetoothDevice, fms::fitness_machine_service::find_fitness_machine_service},
-    events::{DEVICE_INFO, RIDE_DATA},
-    ride::{ride_controller::RideController, ride_data_provider::RideDataProvider},
+use workout::commands::{
+    parse_workout, 
+    pause_workout,
+    resume_workout,
+    start_workout, 
+    stop_workout,
+    WorkoutAppStateInner
 };
 
 /**
@@ -131,8 +134,8 @@ async fn init_fitness_machine_service(handle: &AppHandle) -> Result<(), Box<dyn 
             handle.manage(provider);
             log::debug!("Added RideDataProvider to app state.");
 
-            let ride_controller = RideController::new(Arc::new(Mutex::new(f.clone())));
-            handle.manage(ride_controller);
+            let ride_controller = RideController::new(Mutex::new(f.clone()));
+            handle.manage(Mutex::new(ride_controller));
             log::debug!("Added RideController to app state.");
         }
         None => {
@@ -228,6 +231,7 @@ pub fn run() {
 
             // add data to app state
             log::debug!("Initializing app state.");
+            app.manage(Mutex::new(WorkoutAppStateInner::default()));
             app.manage(RideDataChannel {
                 sender: ride_data_sender.clone(),
             });
@@ -242,11 +246,11 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 match init_app_state_services(&app_services_handle).await {
                     Ok(_) => {
-                        log::info!("Initialized app state");
+                        log::info!("Initialized app state services");
                     }
                     Err(_) => {
-                        log::error!("Could not initialize app.");
-                        panic!("Could not initialize app.")
+                        log::error!("Could not initialize app state services.");
+                        panic!("Could not initialize app state services.")
                     }
                 }
             });
@@ -286,6 +290,12 @@ pub fn run() {
             init_fms,
             start_fms_device_listener,
             stop_fms_device_listener,
+            parse_workout,
+            start_workout,
+            stop_workout,
+            pause_workout,
+            resume_workout,
+            create_fms_for_connected_device
         ])
         .run(tauri::generate_context!())
         .expect("Error while running tauri application");

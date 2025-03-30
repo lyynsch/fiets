@@ -25,8 +25,7 @@ num-traits = "0.2.17"
 roxmltree = "0.20.0"
 serde = { version = "1.0.11", features = ["derive", "alloc"] }
 serde_json = "1.0.2"
-tauri = { version = "2", features = [
-] }
+tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-log = "2"
@@ -43,4 +42,4 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [lib]
 name = "app_lib"
-crate-type = ["staticlib", "cdylib", "rlib", "lib"]
+crate-type = ["staticlib", "cdylib", "rlib"]

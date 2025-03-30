@@ -11,7 +11,7 @@ interface BluetoothDevice {
 export const DevicePage = () => {
   const [devices, setDevices] = useState<BluetoothDevice[]>([]);
   const isScanning = useRef(false);
-  const [connectedDevice, setConnectedDevice] = useState<string | undefined>();
+  const [_, setConnectedDevice] = useState<string | undefined>();
   const isConnecting = useRef(false);
 
   const startScanning = useCallback(() => {
@@ -38,6 +38,16 @@ export const DevicePage = () => {
       setDevices(d as BluetoothDevice[]);
       console.log('devices', d);
     });
+  }, []);
+
+  const initFms = useCallback(() => {
+    invoke('create_fms_for_connected_device')
+      .then(() => {
+        console.log('Initialized FMS state');
+      })
+      .catch((e) => {
+        console.error(`Failed to init fms ${e}`);
+      });
   }, []);
 
   const connectToDevice = useCallback((name: string) => {
@@ -81,7 +91,10 @@ export const DevicePage = () => {
           Stop scanning
         </Button>
         <Button size="md" onClick={getDevices}>
-          Fetch 'em
+          Get device list
+        </Button>
+        <Button size="md" onClick={initFms}>
+          Init FMS context
         </Button>
       </Flex>
       <Heading size="md" marginBottom={2} marginTop={4}>
