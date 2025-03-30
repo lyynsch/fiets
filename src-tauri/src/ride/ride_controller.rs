@@ -25,17 +25,17 @@ pub enum RideControllerError {
     CommandFailed,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct RideController {
-    fitness_machine_service: Arc<Mutex<FitnessMachineService>>,
-    is_initialized: Arc<RwLock<bool>>,
+    fitness_machine_service: Mutex<FitnessMachineService>,
+    is_initialized: RwLock<bool>,
 }
 
 impl RideController {
-    pub fn new(devices: Arc<Mutex<FitnessMachineService>>) -> RideController {
+    pub fn new(devices: Mutex<FitnessMachineService>) -> RideController {
         RideController {
             fitness_machine_service: devices,
-            is_initialized: Arc::new(RwLock::new(false)),
+            is_initialized: RwLock::new(false),
         }
     }
 

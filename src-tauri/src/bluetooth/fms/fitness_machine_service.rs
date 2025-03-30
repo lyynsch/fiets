@@ -31,6 +31,31 @@ pub enum TrainingSessionStatus {
     STOPPED,
 }
 
+pub async fn find_fms_in_peripheral(peripheral: &Peripheral) -> Option<FitnessMachineService> {
+    let Ok(_) = peripheral.discover_services().await else {
+        let device_name = match get_peripheral_name(peripheral).await {
+            Some(name) => name,
+            None => String::from("unknown"),
+        };
+
+        log::debug!(target: &FMS_LOGGER_TARGET, "Could not discover services for peripheral '{device_name}'.");
+        return None;
+    };
+
+    let service = peripheral
+        .services()
+        .into_iter()
+        .find(|s| s.uuid == FITNESS_MACHINE_SERVICE_UUID);
+
+    if service.is_some() {
+        log::debug!(target: &FMS_LOGGER_TARGET, "Found FMS service");
+        let fms = service.unwrap();
+        return Some(FitnessMachineService::new(peripheral.to_owned(), fms));
+    } 
+
+    None
+}
+
 pub async fn find_fitness_machine_service(
     device_context: &DeviceContext,
 ) -> Option<FitnessMachineService> {
@@ -43,28 +68,12 @@ pub async fn find_fitness_machine_service(
             log::error!(target: &FMS_LOGGER_TARGET, "Could not connect to peripheral {}. Skipping...", p.id());
             continue;
         };
-
-        let Ok(_) = p.discover_services().await else {
-            let device_name = match get_peripheral_name(p).await {
-                Some(name) => name,
-                None => String::from("unknown"),
-            };
-
-            log::debug!(target: &FMS_LOGGER_TARGET, "Could not discover services for peripheral '{device_name}'.");
-            continue;
-        };
-
-        let s = p
-            .services()
-            .into_iter()
-            .find(|s| s.uuid == FITNESS_MACHINE_SERVICE_UUID);
-
-        if s.is_some() {
-            log::debug!(target: &FMS_LOGGER_TARGET, "Found FMS service");
-            let fms = s.unwrap();
-            return Some(FitnessMachineService::new(p, fms));
-        } else {
-            p.disconnect().await.unwrap();
+        
+        match find_fms_in_peripheral(&p).await {
+            Some(fms) => return Some(fms),
+            None => {
+                p.disconnect().await.unwrap();
+            }
         }
     }
 
@@ -269,7 +278,7 @@ impl FitnessMachineService {
         let p = self.peripheral.lock().await;
         match p.write(&cp, &payload, WriteType::WithResponse).await {
             Ok(_) => {
-                log::debug!(target: &FMS_LOGGER_TARGET, "Successfully sent...");
+                log::debug!(target: &FMS_LOGGER_TARGET, "Successfully sent command {:?}", op_code);
                 Ok(())
             }
             Err(e) => {
