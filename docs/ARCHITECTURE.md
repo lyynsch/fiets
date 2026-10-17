@@ -55,15 +55,22 @@ src-tauri/src/
     device_context.rs     DeviceContext: btleplug Manager + Adapter, scanning, central events
     connectivity.rs       ConnectionError, SubscriptionError
     dto.rs                BluetoothDevice (IPC payload)
-    byte_utility.rs       little-endian helpers
+    byte_utility.rs       little-endian helpers, ByteReader (bounds-checked cursor)
     utils.rs              peripheral name helper
     fms/
       fitness_machine_service.rs  FitnessMachineService: GATT connection, subscribe,
-                                  control point writes, Indoor Bike Data stream task;
-                                  FMS discovery (find_fms_in_peripheral, find_fitness_machine_service)
+                                  control point/status listener task, Indoor Bike Data stream
+                                  task, BLE control point transport; FMS discovery
+                                  (find_fms_in_peripheral, find_fitness_machine_service)
       fms_provider.rs     FmsProvider: filters central events down to FMS devices
-      control_point.rs    op codes, payload encoding, ControlPointError
-      indoor_bike_data.rs Indoor Bike Data parser
+      advertisement.rs    FTMS service data (§3.1): indoor bike filter before connecting
+      control_point.rs    ControlPointCommand (op code + typed parameter), response parsing,
+                          ControlPointError
+      control_point_client.rs  ControlPointClient: one procedure at a time, write and await
+                          the 0x80 response, tracks control; ControlPointTransport trait
+      machine_status.rs   Fitness Machine Status parser (control lost / reset)
+      indoor_bike_data.rs Indoor Bike Data parser, split-record assembler
+      testing.rs          (tests only) SimulatedTrainer: control point server double
       uuids.rs, units.rs  UUID constants, unit type aliases (Power, Speed, ...)
   ride/
     trainer.rs            Trainer = FMS + RideDataProvider + RideController
@@ -205,16 +212,19 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 4 | DEVICE_INFO emitter | `setup` (`lib.rs:201`) | `tauri::async_runtime` | app exit | channel never closes |
 | 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:327`) | `tokio::spawn` | next event after cancel | `CancellationToken` (checked per event) |
 | 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:72`) | `tauri::async_runtime` | its channel closes | channel close, then token |
-| 7 | Indoor Bike Data stream | `FitnessMachineService::get_indoor_bike_data` (`fitness_machine_service.rs:333`) | `tokio::spawn` | next notification after cancel | `CancellationToken` (checked per notification) |
+| 7 | Indoor Bike Data stream | `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | cancel or stream end | `CancellationToken` (`select!`) |
 | 8 | Workout ticker | `WorkoutController::start` (`workout_controller.rs:93`) | `tokio::spawn` | all blocks done | `JoinHandle::abort` |
+| 9 | Control point listener | `FitnessMachineService::start_control_point_listener` (first control point use, again after reconnect) | `tokio::spawn` | cancel, reconnect/disconnect, or stream end | `CancellationToken` (`select!`) |
 
-Only task 8 keeps its `JoinHandle`. Tasks 5–7 are detached and stop cooperatively.
+Only task 8 keeps its `JoinHandle`. Tasks 5–7 and 9 are detached and stop cooperatively.
 
 ### Synchronization
 
 - Async state uses `tokio::sync::{Mutex, RwLock}` because guards are held across `.await`.
 - BLE handles are wrapped in `Arc<Mutex<_>>` inside `DeviceContext` (adapter) and
-  `FitnessMachineService` (peripheral, service, control point characteristic), and
+  `FitnessMachineService` (peripheral, service). The control point is an
+  `Arc<ControlPointClient>`: its response receiver is a `Mutex` held from write to response, so
+  procedures run one at a time, and control is an `AtomicBool`. `RideController` and
   `RideController` / `RideDataProvider` each wrap their own `FitnessMachineService` clone in
   another `Mutex`.
 - Stream lifetimes are controlled with `tokio_util::sync::CancellationToken`s stored in
@@ -279,16 +289,28 @@ sequenceDiagram
     Cmd->>T: set(Trainer::setup(fms)) (request control)
 ```
 
-`init_fms` is an older alternative (`lib.rs:68`): it connects to every known peripheral until
-one has FMS and sets the trainer without touching `Slot<ConnectedFmsDevice>`.
+`init_fms` is an older alternative (`lib.rs:68`): it connects to known peripherals that
+advertise an FTMS indoor bike (service data, or the FMS UUID if the platform reports no service
+data) until one has FMS, and sets the trainer without touching `Slot<ConnectedFmsDevice>`.
 
 ### Ride data
 
 `start_emit_ibd` → `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data`
 subscribes to Indoor Bike Data (if needed), takes the peripheral's `notifications()` stream and
-spawns task 7. Each notification is parsed (`parse_indoor_bike_data`), mapped to `RideData` and
-sent to the ride data channel, and task 3 emits it as `indoor_bike_data`. `stop_emit_ibd` cancels
-the token.
+spawns task 7. It skips notifications of other characteristics, parses each one
+(`parse_indoor_bike_data`), merges split records (`IndoorBikeDataAssembler`, §4.19), maps
+complete records to `RideData` and sends them to the ride data channel. Task 3 emits them as
+`indoor_bike_data`. `stop_emit_ibd` cancels the token.
+
+### Control point
+
+`RideController` → `FitnessMachineService::send_command(ControlPointCommand)`: reconnect if the
+link is down (which clears control and subscriptions), subscribe to control point indications
+and Fitness Machine Status and start task 9 if not done yet, then `ControlPointClient::send`:
+request control unless held, write, wait up to 5 s for the `0x80` response with the same
+request op code, and map the result code to `ControlPointError`. Task 9 routes indications to
+`on_indication` and status notifications to `on_status` (Reset / Control Permission Lost clear
+control). A `ControlNotPermitted` response re-requests control once and retries.
 
 `start_stream` currently always fails with `NotInitialized` (see KNOWN_ISSUES).
 

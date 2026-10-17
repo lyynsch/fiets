@@ -212,9 +212,17 @@ the safety key, or other clients:
 Indoor Bike Data, Training Status and Machine Status aren't buffered by the server. After
 reconnecting, expect gaps. Drop a partially received split record on link loss.
 
+## Where this lives in the code
+
+- Control point: `ControlPointCommand` (typed parameters, `to_payload`) and response parsing in
+  `fms/control_point.rs`. `ControlPointClient` (`fms/control_point_client.rs`) implements the
+  "send and await response" pattern and tracks control. `FitnessMachineService` wires it to BLE
+  (`BleControlPoint`) and routes indications/status to it.
+- Tests: `fms/testing.rs::SimulatedTrainer` is a spec-checking control point server behind the
+  `ControlPointTransport` trait. Test new control point behaviour against it.
+
 ## Known deviations in the current code
 
-The current implementation deviates from this spec in several places (wrong status UUID, control
-point responses ignored, 24-bit values read big-endian, resistance field size, ...). They are
-listed with file and line in `KNOWN_ISSUES.md` under "Bluetooth / FTMS spec deviations". Check
-that list before changing BLE code, and update it when you fix or find a deviation.
+Remaining gaps (Feature / Supported Range characteristics not read, nothing verified on real
+hardware yet, ...) are listed in `KNOWN_ISSUES.md` under "Bluetooth / FTMS spec deviations".
+Check that list before changing BLE code, and update it when you fix or find a deviation.
