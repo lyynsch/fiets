@@ -71,22 +71,23 @@ impl FmsProvider {
         let t = token.child_token();
         tauri::async_runtime::spawn(async move {
             loop {
-                if t.clone().is_cancelled() {
-                    log::debug!(target: &FMS_LOGGER_TARGET, "Scanning was cancelled");
+                let device_info = tokio::select! {
+                    _ = t.cancelled() => break,
+                    device_info = rx.recv() => device_info,
+                };
+                let Some(device_info) = device_info else {
                     break;
-                }
+                };
+                log::debug!(target: &FMS_LOGGER_TARGET, "Got device info {:?}", device_info);
 
-                while let Some(device_info) = rx.recv().await {
-                    log::debug!(target: &FMS_LOGGER_TARGET, "Got device info {:?}", device_info);
-
-                    if advertises_indoor_bike(&device_info.service_data, &device_info.services) {
-                        log::info!(target: &FMS_LOGGER_TARGET, "Found FMS device {:?}", device_info.id);
-                        if let Err(e) = device_event_handler.send(device_info).await {
-                            log::warn!(target: &FMS_LOGGER_TARGET, "Failed to send device info for device {:?}", e.0.id);
-                        }
+                if advertises_indoor_bike(&device_info.service_data, &device_info.services) {
+                    log::info!(target: &FMS_LOGGER_TARGET, "Found FMS device {:?}", device_info.id);
+                    if let Err(e) = device_event_handler.send(device_info).await {
+                        log::warn!(target: &FMS_LOGGER_TARGET, "Failed to send device info for device {:?}", e.0.id);
                     }
                 }
             }
+            log::debug!(target: &FMS_LOGGER_TARGET, "Scanning was cancelled");
         });
 
         Ok(())
