@@ -1,0 +1,47 @@
+---
+paths:
+  - "src/**/*.ts"
+  - "src/**/*.tsx"
+---
+
+# Frontend conventions (src)
+
+## Formatting & style
+
+- Prettier (`.prettierrc`): 2 spaces, single quotes, semicolons, width 100, trailing commas es5.
+- ESLint: `npm run lint`. Type-check with `npx tsc --noEmit`.
+- Named exports for components (`export const DevicePage = () => ...`). Each feature folder has
+  an `index.ts` barrel (`src/device/`, `src/workout/`). `App.tsx` is the one default export.
+- Feature code is colocated by feature folder; model/type files use `*.models.ts`.
+- No `any`. Type `invoke<T>(...)` results instead of casting `unknown`.
+
+## Chakra UI
+
+- The project is **mid-migration from v2 to v3** (see root CLAUDE.md). Before writing Chakra
+  code, check `package.json` for the installed version and use that version's API. Don't mix
+  v2 props (`colorScheme`, `isDisabled`, `spacing`) with v3 props (`colorPalette`, `disabled`,
+  `gap`) in one change.
+- Use Chakra style props / layout components (`Flex`, `Grid`, `Box`) instead of new CSS files.
+- Reusable Chakra snippets live in `src/components/ui/`.
+
+## Talking to Rust
+
+- Commands: `invoke` from `@tauri-apps/api/core`. Wrap calls that fetch data in TanStack Query
+  (`@tanstack/react-query`, never the legacy `react-query` package) instead of ad-hoc
+  `useState` + `useEffect`.
+- Command names are snake_case strings matching the Rust fn. Argument keys are camelCase.
+- Events: `listen` from `@tauri-apps/api/event`. **Always** unlisten on cleanup:
+  ```ts
+  useEffect(() => {
+    const unlisten = listen<Payload>('event_name', (e) => ...);
+    return () => { unlisten.then((f) => f()); };
+  }, []);
+  ```
+  (`DevicePage.tsx` currently leaks its listener; don't copy that pattern.)
+- Handle `invoke` rejections and show them to the user. Commands return error strings.
+- Keep payload TS interfaces in sync with the Rust `Serialize` structs (camelCase fields).
+
+## React
+
+- Function components + hooks only. Lists need a stable `key`.
+- Don't store derived state; compute it during render or with `useMemo`.
