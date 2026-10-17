@@ -4,7 +4,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { useCallback, useMemo, useState } from 'react';
 import { asWorkoutBlock, WorkoutBlock } from './workoutBlocks.models';
 import { Block } from './WorkoutBlocks';
-import { errorMessage } from '@/errors';
+import { showError } from '@/errors';
 
 export type WorkoutSelectionProps = {
   onIsValidChanged: (isValid: boolean) => void;
@@ -37,7 +37,7 @@ export const WorkoutSelection = ({ onIsValidChanged }: WorkoutSelectionProps) =>
         setBlocks(workoutBlocks);
         onIsValidChanged(workoutBlocks?.length > 0);
       })
-      .catch((e) => console.error(`Failed to parse the workout. ${errorMessage(e)}`));
+      .catch((e) => showError('Failed to parse the workout', e));
   }, [setBlocks]);
 
   let mappedBlocks = useMemo(() => blocks?.map((b, i) => <Block key={i} block={b} />), [blocks]);
