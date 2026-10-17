@@ -1,4 +1,4 @@
-use std::{collections::HashMap, error::Error, process::Output, sync::Arc};
+use std::{collections::HashMap, process::Output, sync::Arc};
 
 use async_trait::async_trait;
 use enum_iterator::Sequence;
@@ -6,10 +6,12 @@ use enum_map::{Enum, EnumMap};
 use futures::{future, Future, FutureExt, SinkExt};
 use serde::{de, Serialize};
 use tauri::{AppHandle, Manager};
+use thiserror::Error;
 use tokio::sync::{mpsc::Sender, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
 use crate::bluetooth::{
+    connectivity::{ConnectionError, SubscriptionError},
     device_context::DeviceContext,
     fms::{
         fitness_machine_service::FitnessMachineService,
@@ -23,9 +25,16 @@ use super::ride_data::RideData;
 
 static LOGGER_TARGET: &str = "RideDataProvider";
 
+#[derive(Debug, Error)]
 pub enum RideDataProviderError {
-    Unknown(String),
-    InitializationFailure,
+    #[error("The ride data stream is not initialized.")]
+    NotInitialized,
+    #[error("The ride data stream is already running.")]
+    AlreadyStreaming,
+    #[error(transparent)]
+    Connection(#[from] ConnectionError),
+    #[error(transparent)]
+    Subscription(#[from] SubscriptionError),
 }
 
 // TODO pass channel to class instead of handler
@@ -50,67 +59,55 @@ impl RideDataProvider {
         }
     }
 
-    pub async fn intialize(&self) -> Result<(), Box<dyn Error>> {
+    pub async fn intialize(&self) -> Result<(), RideDataProviderError> {
         let fms = self.fitness_machine_service.lock().await;
 
-        fms.connect().await.unwrap();
-        let Ok(_) = fms.subscribe(FMC_INDOOR_BIKE_DATA_UUID).await else {
-            log::error!(target: &LOGGER_TARGET, "Could not subscribe to indoor bike data");
-            panic!(""); // (RideDataProviderError::InitializationFailure);
-        };
+        fms.connect().await?;
+        if let Err(e) = fms.subscribe(FMC_INDOOR_BIKE_DATA_UUID).await {
+            log::error!(target: &LOGGER_TARGET, "Could not subscribe to indoor bike data: {e}");
+            return Err(e.into());
+        }
 
         let mut is_initialized = self.is_initialized.write().await;
         *is_initialized = true;
         Ok(())
     }
 
-    pub async fn start_stream(&self) {
-        let token = self.token.read().await;
-        let is_initalized = self.is_initialized.read().await;
-
-        if token.is_some() || !*is_initalized {
-            log::error!(target: &LOGGER_TARGET, "Could not start data stream.");
-            return;
+    pub async fn start_stream(&self) -> Result<(), RideDataProviderError> {
+        // Held until the stream is running, so a failed start leaves no token behind.
+        let mut token_slot = self.token.write().await;
+        if token_slot.is_some() {
+            log::error!(target: &LOGGER_TARGET, "Could not start data stream, already streaming.");
+            return Err(RideDataProviderError::AlreadyStreaming);
+        }
+        if !*self.is_initialized.read().await {
+            log::error!(target: &LOGGER_TARGET, "Could not start data stream, not initialized.");
+            return Err(RideDataProviderError::NotInitialized);
         }
 
-        drop(is_initalized);
-        drop(token);
-
-        let mut token = self.token.write().await;
-        *token = Some(CancellationToken::new());
-        drop(token);
-
+        let token = CancellationToken::new();
         let fms = self.fitness_machine_service.lock().await;
-        let token_lock = self.token.read().await;
-        let token = token_lock.as_ref().unwrap();
-
         let sender = self.sender.lock().await;
         let mapper = move |data: IndoorBikeData| {
             return RideData::from(data);
         };
 
-        match fms
+        if let Err(e) = fms
             .get_indoor_bike_data(mapper, &sender, token.child_token())
             .await
         {
-            Ok(_) => {
-                log::info!(target: &LOGGER_TARGET, "Started data streaming.");
-            }
-            Err(_) => {
-                log::error!(target: &LOGGER_TARGET, "Could not start data streaming.");
-            }
-        };
+            log::error!(target: &LOGGER_TARGET, "Could not start data streaming: {e}");
+            return Err(e.into());
+        }
+
+        *token_slot = Some(token);
+        log::info!(target: &LOGGER_TARGET, "Started data streaming.");
+        Ok(())
     }
 
     pub async fn stop_stream(&self) {
-        let mut token = self.token.write().await;
-        if token.is_none() {
-            return;
+        if let Some(token) = self.token.write().await.take() {
+            token.cancel();
         }
-
-        let t = token.as_ref().unwrap();
-        t.cancel();
-
-        *token = None;
     }
 }

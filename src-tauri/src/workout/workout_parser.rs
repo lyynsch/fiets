@@ -1,9 +1,20 @@
-use std::{borrow::Borrow, default, error::Error, fs, path::Path, str::FromStr};
+use std::{borrow::Borrow, default, fs, io, path::Path, str::FromStr};
 
 use roxmltree::{Document, Node};
 use tauri::utils::config::parse;
+use thiserror::Error;
 
 static LOGGER_TARGET: &str = "WorkoutParser";
+
+#[derive(Debug, Error)]
+pub enum WorkoutParserError {
+    #[error("Could not read the workout file: {0}")]
+    ReadFailed(#[from] io::Error),
+    #[error("The workout file is not valid XML: {0}")]
+    InvalidXml(#[from] roxmltree::Error),
+    #[error("The workout file has no <workout> element.")]
+    MissingWorkoutRoot,
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
@@ -33,31 +44,17 @@ impl WorkoutParser {
         WorkoutParser {}
     } 
 
-    pub fn parse(&self, file_path: &Path) -> Result<Vec<Block>, Box<dyn Error>>  {
-        let file = self.read_file(&file_path);
+    pub fn parse(&self, file_path: &Path) -> Result<Vec<Block>, WorkoutParserError>  {
+        let file_content = fs::read_to_string(file_path)?;
+        let doc = Document::parse(&file_content)?;
 
-        if file.is_err() {
-            return Err(file.unwrap_err());
-        }
-
-        let file_content = file.unwrap();
-        let parse_result = roxmltree::Document::parse(&file_content);
-        if parse_result.is_err() {
-            panic!("Could not parse workout file");
-        }
-        
-        let doc = parse_result.unwrap();
-        
         self.get_workout_blocks(&doc)
     }
 
-    fn get_workout_blocks(&self, document: &Document) -> Result<Vec<Block>, Box<dyn Error>> {
-        let workout_root_opt = document.descendants().find(|node| node.has_tag_name("workout"));
-        if workout_root_opt.is_none() {
-            panic!("Did not find workout root element.")
-        }
-        
-        let workout_root = workout_root_opt.unwrap();
+    fn get_workout_blocks(&self, document: &Document) -> Result<Vec<Block>, WorkoutParserError> {
+        let Some(workout_root) = document.descendants().find(|node| node.has_tag_name("workout")) else {
+            return Err(WorkoutParserError::MissingWorkoutRoot);
+        };
 
         let mut res: Vec<Block> = vec![];
         for block in workout_root.children() {
@@ -73,9 +70,9 @@ impl WorkoutParser {
                     let duration = self.get_attr::<u64>(&block, "Duration");
                     let power = self.get_attr::<f64>(&block, "Power");
 
-                    if power.is_some() && duration.is_some() {
+                    if let (Some(duration), Some(power)) = (duration, power) {
                         log::debug!(target: &LOGGER_TARGET, "Add SteadyState");
-                        res.push(Block::SteadyState { duration_ms: WorkoutParser::ms_to_sec(duration.unwrap()), power: power.unwrap() })
+                        res.push(Block::SteadyState { duration_ms: WorkoutParser::ms_to_sec(duration), power })
                     }
                 }
                 "Ramp" => {
@@ -83,12 +80,12 @@ impl WorkoutParser {
                     let power_low = self.get_attr::<f64>(&block, "PowerLow");
                     let power_high = self.get_attr::<f64>(&block, "PowerHigh");
 
-                    if power_low.is_some() && power_high.is_some() && duration.is_some() {
+                    if let (Some(duration), Some(power_low), Some(power_high)) = (duration, power_low, power_high) {
                         log::debug!(target: &LOGGER_TARGET,"Add Ramp");
                         res.push(Block::Ramp { 
-                            duration_ms: WorkoutParser::ms_to_sec(duration.unwrap()), 
-                            power_low: power_low.unwrap(), 
-                            power_high: power_high.unwrap() 
+                            duration_ms: WorkoutParser::ms_to_sec(duration), 
+                            power_low, 
+                            power_high 
                         })
                     }
                 }
@@ -99,23 +96,25 @@ impl WorkoutParser {
                     let off_duration = self.get_attr::<u64>(&block, "OffDuration");
                     let off_power = self.get_attr::<f64>(&block, "OffPower");
 
-                    if repeat.is_some() && on_duration.is_some() && on_power.is_some() && off_duration.is_some() && off_power.is_some() {
+                    if let (Some(repeat), Some(on_duration), Some(on_power), Some(off_duration), Some(off_power)) =
+                        (repeat, on_duration, on_power, off_duration, off_power)
+                    {
                         log::debug!(target: &LOGGER_TARGET, "Add IntervalsT");
                         res.push(Block::Interval { 
-                            repeat: repeat.unwrap(), 
-                            on_power: on_power.unwrap(), 
-                            on_duration_ms: WorkoutParser::ms_to_sec(on_duration.unwrap()), 
-                            off_power: off_power.unwrap(), 
-                            off_duration_ms: WorkoutParser::ms_to_sec(off_duration.unwrap()) 
+                            repeat, 
+                            on_power, 
+                            on_duration_ms: WorkoutParser::ms_to_sec(on_duration), 
+                            off_power, 
+                            off_duration_ms: WorkoutParser::ms_to_sec(off_duration) 
                         });
                     }
                 }
                 "FreeRide" => {
                     let duration = self.get_attr::<u64>(&block, "Duration");
 
-                    if duration.is_some() {
+                    if let Some(duration) = duration {
                         log::debug!(target: &LOGGER_TARGET, "Add FreeRide");
-                        res.push(Block::FreeRide { duration_ms: WorkoutParser::ms_to_sec(duration.unwrap()) })
+                        res.push(Block::FreeRide { duration_ms: WorkoutParser::ms_to_sec(duration) })
                     }
                 }
                 "textevent" => {
@@ -131,26 +130,57 @@ impl WorkoutParser {
         Ok(res)
     }
 
-    fn read_file(&self, path: &Path) -> Result<String, Box<dyn Error>> {
-        let file_result = fs::read_to_string(path);
-        if file_result.is_err() {
-            panic!("Could not read workout file");
-        }
-
-        Ok(file_result.unwrap())
-    }
-
     fn get_attr<T>(&self, n: &Node, attr: &str) -> Option<T> where T: FromStr {
-        let dur_opt = n.attribute(attr);
-        if dur_opt.is_none() {
-            return None;
-        }
-
-        let dur_str = dur_opt.unwrap();
-        dur_str.parse::<T>().map_or_else(|_| None, |e| Some(e))
+        n.attribute(attr)?.parse::<T>().ok()
     }
 
     fn ms_to_sec(ms: u64) -> u64 {
-        ms * 1_000
+        // The value comes from an untrusted file, so a huge one must not overflow.
+        ms.saturating_mul(1_000)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_sample_workout() {
+        let blocks = WorkoutParser::new().parse(&sample_path()).unwrap();
+
+        assert!(!blocks.is_empty());
+    }
+
+    #[test]
+    fn missing_file_is_a_read_error() {
+        let result = WorkoutParser::new().parse(Path::new("does/not/exist.xml"));
+
+        assert!(matches!(result, Err(WorkoutParserError::ReadFailed(_))));
+    }
+
+    #[test]
+    fn invalid_xml_is_an_error() {
+        let result = Document::parse("<workout_file><workout>");
+
+        assert!(matches!(
+            result.map_err(WorkoutParserError::from),
+            Err(WorkoutParserError::InvalidXml(_))
+        ));
+    }
+
+    #[test]
+    fn missing_workout_element_is_an_error() {
+        let doc = Document::parse("<workout_file></workout_file>").unwrap();
+
+        let result = WorkoutParser::new().get_workout_blocks(&doc);
+
+        assert!(matches!(
+            result,
+            Err(WorkoutParserError::MissingWorkoutRoot)
+        ));
+    }
+
+    fn sample_path() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/workouts/sample.xml")
     }
 }

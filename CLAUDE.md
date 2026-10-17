@@ -32,11 +32,14 @@ manual flow is in `how-to-connect.md`.
 ```
 src-tauri/src/
   lib.rs           app setup: plugins, state init, event emitter tasks, generate_handler! list
-  events.rs        event-name constants emitted to the frontend (RIDE_DATA, DEVICE_INFO)
+  error.rs         AppError: the one error type commands return, serialized as { kind, message }
+  state.rs         Slot<T>: app state for services that can be missing or replaced
+  events.rs        event-name constants emitted to the frontend (RIDE_DATA, DEVICE_INFO, APP_ERROR)
   bluetooth/       BLE discovery/connection (DeviceContext), FMS protocol (fms/: control point,
                    indoor bike data parsing, UUIDs), #[tauri::command]s in commands.rs
   ride/            RideDataProvider (streams IndoorBikeData -> RideData via mpsc channel),
-                   RideController (sets target power through the FMS control point)
+                   RideController (sets target power through the FMS control point),
+                   Trainer (FMS + provider + controller, set up and replaced together)
   workout/         WorkoutParser (XML -> Vec<Block>), WorkoutController (drives RideController),
                    commands.rs (parse/start/stop/pause/resume)
 src/
@@ -44,11 +47,14 @@ src/
   device/          scan + connect UI
   workout/         workout file selection, block visualization (recharts)
   components/ui/   Chakra v3 snippets (provider, color-mode), imported via the `@/` alias
+  errors.ts        AppError type + errorMessage() for rejected invokes
 ```
 
-Data flow: frontend `invoke`s a command, which reads services from `tauri::State`. Services are
-registered with `handle.manage(...)`, some lazily (FMS, RideDataProvider, and RideController are only
-managed after `init_fms` succeeds). Streaming data goes through tokio `mpsc` channels to an
+Data flow: frontend `invoke`s a command, which reads services from `tauri::State`. Everything is
+managed once in `setup`. Services that may be missing or replaced live in a `Slot<T>`:
+`DeviceContext` and `FmsProvider` (created on first use, retried if Bluetooth is unavailable),
+`ConnectedFmsDevice`, and `Trainer` (set by `create_fms_for_connected_device` / `init_fms`).
+Streaming data goes through tokio `mpsc` channels to an
 emitter task in `lib.rs`, which calls `handle.emit(EVENT, payload)`. The frontend `listen`s.
 
 ## Current state / gotchas
@@ -58,9 +64,12 @@ emitter task in `lib.rs`, which calls `handle.emit(EVENT, payload)`. The fronten
   `asChild`). Color mode comes from `next-themes` via `src/components/ui/color-mode.tsx`.
 - TanStack Query is `@tanstack/react-query` (v5). The legacy v3 `react-query` package is gone.
 - Tauri v1 → v2 migration: permissions live in `src-tauri/capabilities/migrated.json`.
-- Error handling is inconsistent (`Result<(), ()>`, `Box<dyn Error>`, `String`). See the TODO in
-  `lib.rs`. Don't add more `Result<(), ()>`.
-- No tests exist yet.
+- Commands return `AppResult<T>` (`error.rs`). Module errors are `thiserror` enums that convert
+  into `AppError` with `?`. The frontend reads `errorMessage(e)` from `src/errors.ts`.
+  Background tasks report errors as the `APP_ERROR` event. `cargo clippy` denies
+  `unwrap`/`expect`/`panic!` outside tests.
+- Only a few unit tests exist (error, state, workout parser, block instructions, Indoor Bike
+  Data parser).
 - **Known bugs and spec deviations are tracked in `KNOWN_ISSUES.md`.** Read the relevant section
   before changing an area (the BLE parsing and control point code have several). Remove an
   entry in the same commit that fixes it, and add new ones you find but don't fix.
