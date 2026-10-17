@@ -29,8 +29,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   `workout_controller.rs:99` scales every block by the hard-coded `DEFAULT_FTP` (180 W).
 - `workout_parser.rs`: `ms_to_sec` actually converts seconds to milliseconds
   (`saturating_mul(1_000)`). The result is right, the name is backwards.
-- `ride/ride_data.rs:35`: `RideData::from` drops the parsed `distance` (always 0) and sets
-  `timestamp: 0`.
 
 ## Async runtime / lifecycle
 

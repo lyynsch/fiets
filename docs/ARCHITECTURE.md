@@ -299,7 +299,7 @@ data) until one has FMS, and sets the trainer without touching `Slot<ConnectedFm
 subscribes to Indoor Bike Data (if needed), takes the peripheral's `notifications()` stream and
 spawns task 7. It skips notifications of other characteristics, parses each one
 (`parse_indoor_bike_data`), merges split records (`IndoorBikeDataAssembler`, §4.19), maps
-complete records to `RideData` and sends them to the ride data channel. Task 3 emits them as
+complete records to `RideData` (stamped with the receive time, ms since the Unix epoch) and sends them to the ride data channel. Task 3 emits them as
 `indoor_bike_data`. `stop_emit_ibd` cancels the token.
 
 ### Control point

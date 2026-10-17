@@ -21,7 +21,7 @@ use crate::bluetooth::{
     },
 };
 
-use super::ride_data::RideData;
+use super::ride_data::{unix_time_ms, RideData};
 
 static LOGGER_TARGET: &str = "RideDataProvider";
 
@@ -88,9 +88,7 @@ impl RideDataProvider {
         let token = CancellationToken::new();
         let fms = self.fitness_machine_service.lock().await;
         let sender = self.sender.lock().await;
-        let mapper = move |data: IndoorBikeData| {
-            RideData::from(data)
-        };
+        let mapper = |data: IndoorBikeData| RideData::from_bike_data(data, unix_time_ms());
 
         if let Err(e) = fms
             .get_indoor_bike_data(mapper, &sender, token.child_token())
