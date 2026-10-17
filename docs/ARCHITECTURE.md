@@ -63,6 +63,7 @@ src-tauri/src/
                                   task, BLE control point transport; FMS discovery
                                   (find_fms_in_peripheral, find_fitness_machine_service)
       fms_provider.rs     FmsProvider: filters central events down to FMS devices
+      advertisement.rs    FTMS service data (§3.1): indoor bike filter before connecting
       control_point.rs    ControlPointCommand (op code + typed parameter), response parsing,
                           ControlPointError
       control_point_client.rs  ControlPointClient: one procedure at a time, write and await
@@ -288,8 +289,9 @@ sequenceDiagram
     Cmd->>T: set(Trainer::setup(fms)) (request control)
 ```
 
-`init_fms` is an older alternative (`lib.rs:68`): it connects to every known peripheral until
-one has FMS and sets the trainer without touching `Slot<ConnectedFmsDevice>`.
+`init_fms` is an older alternative (`lib.rs:68`): it connects to known peripherals that
+advertise an FTMS indoor bike (service data, or the FMS UUID if the platform reports no service
+data) until one has FMS, and sets the trainer without touching `Slot<ConnectedFmsDevice>`.
 
 ### Ride data
 

@@ -1,3 +1,4 @@
+pub mod advertisement;
 pub mod control_point;
 pub mod control_point_client;
 pub mod fitness_machine_service;

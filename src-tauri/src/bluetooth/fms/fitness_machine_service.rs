@@ -14,6 +14,7 @@ use crate::bluetooth::device_context::DeviceContext;
 use crate::bluetooth::fms::control_point::ControlPointError;
 use crate::bluetooth::utils::get_peripheral_name;
 
+use super::advertisement::advertises_indoor_bike;
 use super::control_point::ControlPointCommand;
 use super::control_point_client::{ControlPointClient, ControlPointTransport};
 use super::indoor_bike_data::{parse_indoor_bike_data, IndoorBikeData, IndoorBikeDataAssembler};
@@ -61,24 +62,35 @@ pub async fn find_fms_in_peripheral(peripheral: &Peripheral) -> Option<FitnessMa
     FitnessMachineService::new(peripheral.to_owned(), service)
 }
 
+/**
+ * Connects to the first known peripheral that advertises an FTMS indoor bike (§3.1).
+ * Peripherals that don't advertise one are skipped without connecting.
+ */
 pub async fn find_fitness_machine_service(
     device_context: &DeviceContext,
 ) -> Result<FitnessMachineService, ConnectionError> {
     log::debug!(target: &FMS_LOGGER_TARGET, "Looking for fms...");
-    let central = device_context.central.lock().await;
-    let peripherals = central.peripherals().await.map_err(|e| {
-        log::error!(target: &FMS_LOGGER_TARGET, "Could not list peripherals. Error: {e}");
-        ConnectionError::GettingPeripheralsFailed
-    })?;
+    // Not held while connecting, other commands need the adapter too.
+    let peripherals = {
+        let central = device_context.central.lock().await;
+        central.peripherals().await.map_err(|e| {
+            log::error!(target: &FMS_LOGGER_TARGET, "Could not list peripherals. Error: {e}");
+            ConnectionError::GettingPeripheralsFailed
+        })?
+    };
 
     for p in peripherals {
-        log::debug!(target: &FMS_LOGGER_TARGET, "Connecting to peripheral...");
+        if !is_indoor_bike(&p).await {
+            log::debug!(target: &FMS_LOGGER_TARGET, "Peripheral {} is no indoor bike. Skipping...", p.id());
+            continue;
+        }
 
+        log::debug!(target: &FMS_LOGGER_TARGET, "Connecting to peripheral...");
         let Ok(_) = p.connect().await else {
             log::error!(target: &FMS_LOGGER_TARGET, "Could not connect to peripheral {}. Skipping...", p.id());
             continue;
         };
-        
+
         match find_fms_in_peripheral(&p).await {
             Some(fms) => return Ok(fms),
             None => {
@@ -90,6 +102,17 @@ pub async fn find_fitness_machine_service(
     }
 
     Err(ConnectionError::DeviceNotFound)
+}
+
+async fn is_indoor_bike(peripheral: &Peripheral) -> bool {
+    match peripheral.properties().await {
+        Ok(Some(props)) => advertises_indoor_bike(&props.service_data, &props.services),
+        Ok(None) => false,
+        Err(e) => {
+            log::debug!(target: &FMS_LOGGER_TARGET, "No properties for peripheral {}: {e}", peripheral.id());
+            false
+        }
+    }
 }
 
 static FMS_LOGGER_TARGET: &str = "FMS";
