@@ -214,26 +214,7 @@ reconnecting, expect gaps. Drop a partially received split record on link loss.
 
 ## Known deviations in the current code
 
-Fix these when touching the area, and add tests that pin the corrected behaviour:
-
-- `fms/uuids.rs:27`: `FMC_STATUS_UUID` is `0x2ad2` (Indoor Bike Data). Must be `0x2ADA`.
-  **Fix together with** `fitness_machine_service.rs:156`. That condition
-  (`uuid != A || uuid != B`) only works today *because* both UUIDs are equal. After the UUID fix
-  it rejects everything. It should be `&&`.
-- `fitness_machine_service.rs:172`: `subscribe` only accepts NOTIFY. The control point needs
-  INDICATE and is never subscribed. Per §4.16.3, control point writes will fail on compliant
-  trainers.
-- `fitness_machine_service.rs:240`, `:272`: control is marked granted / commands are logged as
-  successful on the write response alone. The 0x80 indication and Result Code are never read.
-- `control_point.rs:79` + `ride/ride_controller.rs:111,116`: Start/Resume sends an extra
-  parameter byte. The spec defines none, so drop it (and `FMS_START/RESUME_OP_CODE`).
-- `control_point.rs:66`: Spin Down is sent without its required u8 parameter.
-- `byte_utility.rs:23`: `get_as_u32` treats 24-bit values as **big-endian**. Total Distance is
-  little-endian.
-- `byte_utility.rs:6`: `1 << pos % 7` maps bit 7 (Average Power) to bit 0. Use `1 << pos`, and
-  read the 16-bit flags.
-- `indoor_bike_data.rs:50`: Resistance Level is read as 1 byte. [GSS] defines s16, so when a
-  trainer sends resistance, Instantaneous/Average Power are read 1 byte off.
-- `indoor_bike_data.rs:173`: speed `/ 100` truncates to whole km/h.
-- `fitness_machine_service.rs:39`: connects to every known peripheral to look for FTMS instead
-  of filtering on advertised service data first (§3.1).
+The current implementation deviates from this spec in several places (wrong status UUID, control
+point responses ignored, 24-bit values read big-endian, resistance field size, ...). They are
+listed with file and line in `KNOWN_ISSUES.md` under "Bluetooth / FTMS spec deviations". Check
+that list before changing BLE code, and update it when you fix or find a deviation.
