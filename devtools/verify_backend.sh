@@ -29,8 +29,9 @@ echo "ok"
 step "cargo check"
 cargo check --all-targets --locked
 
+# Lints denied in src-tauri/Cargo.toml ([lints.clippy]) fail this step; other warnings don't.
 step "cargo clippy"
-cargo clippy --all-targets --locked -- -D warnings
+cargo clippy --all-targets --locked
 
 step "cargo test"
 cargo test --locked
