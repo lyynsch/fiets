@@ -1,11 +1,14 @@
 use async_trait::async_trait;
 use btleplug::api::Central;
-use btleplug::api::{CharPropFlags, Characteristic, Peripheral as _, Service, WriteType};
-use btleplug::platform::Peripheral;
-use futures::StreamExt;
+use btleplug::api::{
+    CharPropFlags, Characteristic, Peripheral as _, Service, ValueNotification, WriteType,
+};
+use btleplug::platform::{Peripheral, PeripheralId};
+use futures::{Stream, StreamExt};
 use serde::Serialize;
+use std::pin::Pin;
 use std::sync::Arc;
-use tokio::sync::{mpsc::Sender, Mutex};
+use tokio::sync::{mpsc::Sender, watch, Mutex};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -73,14 +76,10 @@ pub async fn find_fitness_machine_service(
     device_context: &DeviceContext,
 ) -> Result<FitnessMachineService, ConnectionError> {
     log::debug!(target: &FMS_LOGGER_TARGET, "Looking for fms...");
-    // Not held while connecting, other commands need the adapter too.
-    let peripherals = {
-        let central = device_context.central.lock().await;
-        central.peripherals().await.map_err(|e| {
-            log::error!(target: &FMS_LOGGER_TARGET, "Could not list peripherals. Error: {e}");
-            ConnectionError::GettingPeripheralsFailed
-        })?
-    };
+    let peripherals = device_context.central.peripherals().await.map_err(|e| {
+        log::error!(target: &FMS_LOGGER_TARGET, "Could not list peripherals. Error: {e}");
+        ConnectionError::GettingPeripheralsFailed
+    })?;
 
     for p in peripherals {
         if !is_indoor_bike(&p).await {
@@ -120,6 +119,8 @@ async fn is_indoor_bike(peripheral: &Peripheral) -> bool {
 
 static FMS_LOGGER_TARGET: &str = "FMS";
 
+type NotificationStream = Pin<Box<dyn Stream<Item = ValueNotification> + Send>>;
+
 #[derive(Debug, Clone)]
 pub struct FitnessMachineService {
     peripheral: Arc<Mutex<Peripheral>>,
@@ -128,6 +129,8 @@ pub struct FitnessMachineService {
     subscriptions: Arc<Mutex<Vec<Uuid>>>,
     // Cancels the task that routes control point and status notifications.
     control_point_listener: Arc<Mutex<Option<CancellationToken>>>,
+    // Counts successful connects, so streams know when to subscribe again.
+    link: Arc<watch::Sender<u64>>,
 }
 
 impl FitnessMachineService {
@@ -156,6 +159,7 @@ impl FitnessMachineService {
             control_point: Arc::new(ControlPointClient::new(transport)),
             subscriptions: Arc::new(Mutex::new(Vec::new())),
             control_point_listener: Arc::new(Mutex::new(None)),
+            link: Arc::new(watch::channel(0).0),
         })
     }
 
@@ -171,12 +175,28 @@ impl FitnessMachineService {
 
         let p = self.peripheral.lock().await;
         match p.connect().await {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                self.link
+                    .send_modify(|count| *count = count.wrapping_add(1));
+                Ok(())
+            }
             Err(e) => {
                 log::error!(target: &FMS_LOGGER_TARGET, "Could not connect to peripheral {}. Error: {e}", p.id());
                 Err(ConnectionError::Unknown(e.to_string()))
             }
         }
+    }
+
+    pub async fn peripheral_id(&self) -> PeripheralId {
+        self.peripheral.lock().await.id()
+    }
+
+    /**
+     * Stops routing control point responses and status to this service, without
+     * disconnecting. For when another service takes over the same peripheral.
+     */
+    pub async fn release(&self) {
+        self.reset_link_state().await;
     }
 
     pub async fn get_connected_device(&self) -> Option<Peripheral> {
@@ -319,6 +339,11 @@ impl FitnessMachineService {
         self.control_point.send(command).await
     }
 
+    /**
+     * Subscribes to Indoor Bike Data and sends every complete record, mapped, to `sender`
+     * until `token` is cancelled. After a reconnect (`connect`) the task subscribes again, since
+     * subscriptions and the notification stream don't survive the link.
+     */
     // TODO use trait instead of generic fn?
     pub async fn get_indoor_bike_data<
         T: std::marker::Send + 'static,
@@ -329,66 +354,63 @@ impl FitnessMachineService {
         sender: &Sender<T>,
         token: CancellationToken,
     ) -> Result<(), SubscriptionError> {
-        // Not held across `subscribe`, which locks `subscriptions` itself.
-        let is_subscribed = self
-            .subscriptions
-            .lock()
-            .await
-            .contains(&FMC_INDOOR_BIKE_DATA_UUID);
-        if !is_subscribed {
-            match self.subscribe(FMC_INDOOR_BIKE_DATA_UUID).await {
-                Ok(_) => {
-                    log::info!(target: &FMS_LOGGER_TARGET, "Successfully subscribed to IBD characteristic.");
-                }
-                Err(e) => {
-                    log::error!(target: &FMS_LOGGER_TARGET, "Failed to subscribe to IBD characteristic. Cannot add handler. Error: {:?}", e);
-                    return Err(e);
-                }
-            }
-        }
+        // Taken before the first subscription, so the task sees every later connect.
+        let mut link = self.link.subscribe();
+        let first_stream = self.indoor_bike_data_stream().await?;
 
-        let peripheral = self.peripheral.lock().await;
-        let mut data_stream = peripheral.notifications().await.map_err(|e| {
+        let fms = self.clone();
+        let tx = sender.clone();
+        tokio::spawn(async move {
+            let mut stream = Some(first_stream);
+            loop {
+                let reconnected = match stream.take() {
+                    Some(stream) => tokio::select! {
+                        _ = token.cancelled() => break,
+                        _ = forward_indoor_bike_data(stream, &mapper, &tx) => false,
+                        changed = link.changed() => match changed {
+                            Ok(()) => true,
+                            Err(_) => break,
+                        },
+                    },
+                    None => false,
+                };
+
+                if !reconnected {
+                    log::info!(target: &FMS_LOGGER_TARGET, "No indoor bike data stream, waiting for a reconnect");
+                    tokio::select! {
+                        _ = token.cancelled() => break,
+                        changed = link.changed() => if changed.is_err() { break },
+                    }
+                }
+
+                log::info!(target: &FMS_LOGGER_TARGET, "Reconnected, subscribing to indoor bike data again");
+                stream = fms.indoor_bike_data_stream().await.ok();
+            }
+            log::debug!(target: &FMS_LOGGER_TARGET, "Stopped the indoor bike data stream");
+        });
+
+        Ok(())
+    }
+
+    /**
+     * Subscribes to Indoor Bike Data unless already subscribed on this link, and returns the
+     * peripheral's notification stream.
+     */
+    async fn indoor_bike_data_stream(&self) -> Result<NotificationStream, SubscriptionError> {
+        // Taken before subscribing, so no notification is missed.
+        let stream = self.peripheral.lock().await.notifications().await.map_err(|e| {
             log::error!(target: &FMS_LOGGER_TARGET, "Could not get IBD notifications. Error: {e}");
             SubscriptionError::Unknown(e.to_string())
         })?;
 
-        drop(peripheral);
+        // `subscribe` returns early if already subscribed.
+        self.subscribe(FMC_INDOOR_BIKE_DATA_UUID)
+            .await
+            .inspect_err(|e| {
+                log::error!(target: &FMS_LOGGER_TARGET, "Failed to subscribe to IBD characteristic. Error: {e}");
+            })?;
 
-        let tx = sender.clone();
-        tokio::spawn(async move {
-            let mut assembler = IndoorBikeDataAssembler::new();
-            loop {
-                let notification = tokio::select! {
-                    _ = token.cancelled() => break,
-                    notification = data_stream.next() => notification,
-                };
-                let Some(notification) = notification else {
-                    break;
-                };
-                // The stream carries every subscribed characteristic of the peripheral.
-                if notification.uuid != FMC_INDOOR_BIKE_DATA_UUID {
-                    continue;
-                }
-
-                let parsed = match parse_indoor_bike_data(&notification.value) {
-                    Ok(parsed) => parsed,
-                    Err(e) => {
-                        log::warn!(target: &FMS_LOGGER_TARGET, "Skipping indoor bike data: {e}");
-                        continue;
-                    }
-                };
-                let Some(record) = assembler.push(parsed) else {
-                    continue;
-                };
-
-                if let Err(err) = tx.send(mapper(record)).await {
-                    log::error!(target: &FMS_LOGGER_TARGET, "Error trying to send IBD. Error: {:?}", err);
-                }
-            }
-        });
-
-        Ok(())
+        Ok(stream)
     }
 
     async fn read(&self, uuid: Uuid) -> Result<Vec<u8>, ReadError> {
@@ -497,6 +519,39 @@ impl FitnessMachineService {
         self.subscriptions.lock().await.clear();
         if let Some(listener) = self.control_point_listener.lock().await.take() {
             listener.cancel();
+        }
+    }
+}
+
+/**
+ * Sends the Indoor Bike Data records of `stream` until it ends. A new stream starts with an
+ * empty assembler, so a split record isn't merged across a link loss (§4.18).
+ */
+async fn forward_indoor_bike_data<T, F: Fn(IndoorBikeData) -> T>(
+    mut stream: NotificationStream,
+    mapper: &F,
+    tx: &Sender<T>,
+) {
+    let mut assembler = IndoorBikeDataAssembler::new();
+    while let Some(notification) = stream.next().await {
+        // The stream carries every subscribed characteristic of the peripheral.
+        if notification.uuid != FMC_INDOOR_BIKE_DATA_UUID {
+            continue;
+        }
+
+        let parsed = match parse_indoor_bike_data(&notification.value) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                log::warn!(target: &FMS_LOGGER_TARGET, "Skipping indoor bike data: {e}");
+                continue;
+            }
+        };
+        let Some(record) = assembler.push(parsed) else {
+            continue;
+        };
+
+        if let Err(err) = tx.send(mapper(record)).await {
+            log::error!(target: &FMS_LOGGER_TARGET, "Error trying to send IBD. Error: {:?}", err);
         }
     }
 }

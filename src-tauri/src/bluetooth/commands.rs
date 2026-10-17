@@ -6,6 +6,7 @@ use crate::{
     error::{AppError, AppResult},
     ride::trainer::Trainer,
     state::Slot,
+    workout::commands::{stop_running_workout, WorkoutAppState},
     DeviceInfoChannel, RideDataChannel,
 };
 
@@ -124,13 +125,17 @@ pub async fn connect_to_device(
     device_context: State<'_, Slot<DeviceContext>>,
     connected_device: State<'_, Slot<ConnectedFmsDevice>>,
     trainer: State<'_, Slot<Trainer>>,
+    workout_state: State<'_, WorkoutAppState>,
 ) -> AppResult<()> {
     let device_context = get_or_create_context(&device_context).await?;
+
+    // A trainer set up for a previously connected device is stale now. Shut down before
+    // connecting: it may be the same peripheral.
+    replace_trainer(&trainer, &workout_state, None).await;
+
     let peripheral = device_context.try_connect_to_device_by_name(&name).await?;
     log::info!(target: &LOGGER_TARGET, "Connected to {name}.");
 
-    // A trainer set up for a previously connected device is stale now.
-    trainer.clear().await;
     connected_device
         .set(ConnectedFmsDevice { peripheral })
         .await;
@@ -145,6 +150,7 @@ pub async fn create_fms_for_connected_device(
     ride_data: State<'_, RideDataChannel>,
     connected_device: State<'_, Slot<ConnectedFmsDevice>>,
     trainer: State<'_, Slot<Trainer>>,
+    workout_state: State<'_, WorkoutAppState>,
 ) -> AppResult<()> {
     let Some(connected_device) = connected_device.get().await else {
         log::warn!(target: &LOGGER_TARGET, "Not connected to a device with a fitness machine service");
@@ -156,11 +162,35 @@ pub async fn create_fms_for_connected_device(
         return Err(AppError::UnsupportedDevice);
     };
 
-    trainer
-        .set(Trainer::setup(fms, ride_data.sender.clone()).await?)
-        .await;
+    // Stopped first, so it doesn't send targets while the new trainer requests control.
+    stop_running_workout(&workout_state).await;
+    let new_trainer = Trainer::setup(fms, ride_data.sender.clone()).await?;
+    replace_trainer(&trainer, &workout_state, Some(new_trainer)).await;
     log::debug!(target: &LOGGER_TARGET, "Trainer added to app state.");
     Ok(())
+}
+
+/**
+ * Sets the new trainer (or none) and shuts the old one down: stops the workout that drives
+ * it, its ride data stream, and disconnects unless the new trainer uses the same peripheral.
+ */
+pub async fn replace_trainer(
+    slot: &Slot<Trainer>,
+    workout_state: &WorkoutAppState,
+    new_trainer: Option<Trainer>,
+) {
+    stop_running_workout(workout_state).await;
+
+    let new_id = match &new_trainer {
+        Some(trainer) => Some(trainer.fms.peripheral_id().await),
+        None => None,
+    };
+    let Some(old_trainer) = slot.replace(new_trainer).await else {
+        return;
+    };
+
+    let same_peripheral = new_id == Some(old_trainer.fms.peripheral_id().await);
+    old_trainer.shutdown(!same_peripheral).await;
 }
 
 async fn is_connected(trainer: Option<&Trainer>, address: &BDAddr) -> bool {

@@ -22,24 +22,9 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 Details and suggested fixes in `docs/ARCHITECTURE_REVIEW.md` §3.
 
-- **A finished workout blocks the next one.** When the workout task ends
-  (`workout_controller.rs:151`), `WorkoutAppState.controller` stays `Some` with state
-  `Running`, so `start_workout`/`parse_workout` return `AlreadyRunning` until `stop_workout`.
-  The UI is never told the workout ended.
-- **Discovery rescans per event.** The `DEVICE_INFO` emitter (`lib.rs:201`) calls
-  `get_fms_devices` (8 s sleep) for every FMS advertisement. It falls behind, and the
-  `send().await`s back up into the central event loop (`device_context.rs:364`).
-- **Replacing the trainer leaves the old one running.** `connect_to_device` clears
-  `Slot<Trainer>` but doesn't stop a running workout (it keeps the old `Arc<RideController>`),
-  cancel the old IBD stream, or disconnect the old peripheral.
-- **Stream tasks see cancellation only on the next message** (`device_context.rs:329`).
-  `FmsProvider`'s task (`fms_provider.rs:73`) only checks its token after the channel closes.
-- `DeviceContext` locks the adapter across `connect()` (`device_context.rs:242`).
-  `start_scan`/`start_event_listener` use `try_lock` and fail spuriously while it's held.
-- **The Indoor Bike Data stream doesn't survive a reconnect.** A reconnect clears the
-  subscriptions (`FitnessMachineService::connect`), and the control point is re-subscribed on
-  its next use, but the running IBD task keeps the old notification stream. Restart the stream
-  after reconnecting.
+- **Nothing reconnects on its own.** After a link loss the Indoor Bike Data task waits for the
+  next `FitnessMachineService::connect`, which only happens on the next control point command
+  (e.g. the workout's next target power). Without a running workout ride data stays gone.
 
 ## Frontend
 
