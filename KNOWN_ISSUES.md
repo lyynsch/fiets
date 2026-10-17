@@ -11,39 +11,12 @@ have drifted.
 Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 `.claude/rules/bluetooth.md`.
 
-### Control point never works on compliant trainers
-
-- `src-tauri/src/bluetooth/fitness_machine_service.rs:172`: `subscribe` only accepts NOTIFY, and
-  the control point (INDICATE) is never subscribed. Per §4.16.3, a server rejects control point
-  writes with "CCCD Improperly Configured" when indications aren't enabled.
-- `fitness_machine_service.rs:240` and `:272`: control is marked as granted, and commands are
-  logged as successful, as soon as the GATT write returns. The `0x80` response indication and
-  its Result Code (§4.16.2.22) are never read. Needs a "write and await response" function with
-  a timeout that maps Result Codes to `ControlPointError`.
-- `has_control` is never reset on disconnect, Reset (`0x01`), or Fitness Machine Status
-  `0xFF` "Control Permission Lost" (§4.16.2.1, §4.17).
-
-### Wrong status UUID (fix both lines together)
-
-- `src-tauri/src/bluetooth/fms/uuids.rs:27`: `FMC_STATUS_UUID` is `0x2ad2` (Indoor Bike Data).
-  Must be `0x2ADA`.
-- `fitness_machine_service.rs:165`: `uuid != FMC_INDOOR_BIKE_DATA_UUID || uuid != FMC_STATUS_UUID`
-  only works today because both UUIDs are equal. After the UUID fix it rejects every
-  characteristic. Must be `&&`.
-
-### Indoor Bike Data parsing
-
-- `src-tauri/src/bluetooth/fms/indoor_bike_data.rs`: Resistance Level is read as s16 per GSS, but
-  that isn't verified against a real trainer yet. Check it against captured bytes from a trainer
-  that sends it.
-
-### Control point payloads
-
-- `src-tauri/src/bluetooth/fms/control_point.rs:79` + `src-tauri/src/ride/ride_controller.rs:111,116`:
-  Start/Resume (`0x07`) sends an extra parameter byte. The spec defines none. Remove
-  `FMS_START_OP_CODE` / `FMS_RESUME_OP_CODE`.
-- `control_point.rs:66`: Spin Down (`0x13`) is sent without its required u8 parameter
-  (`0x01` Start / `0x02` Ignore).
+- **Not verified on a trainer.** The control point, status and Indoor Bike Data code follows the
+  spec and is tested against byte fixtures and `fms/testing.rs::SimulatedTrainer`, but not
+  against real hardware yet. Resistance Level is read as s16 per GSS. Check it against captured
+  bytes from a trainer that sends it.
+- Feature (`0x2ACC`) and Supported Power Range (`0x2AD8`) aren't read (golden rule 7). Targets
+  outside the trainer's range fail with `InvalidParameter` instead of being clamped.
 
 ### Discovery
 
@@ -78,12 +51,13 @@ Details and suggested fixes in `docs/ARCHITECTURE_REVIEW.md` §3.
   cancel the old IBD stream, or disconnect the old peripheral.
 - **Stream tasks see cancellation only on the next message** (`device_context.rs:329`).
   `FmsProvider`'s task (`fms_provider.rs:73`) only checks its token after the channel closes.
-- **Inconsistent lock order in `FitnessMachineService`** (latent deadlock): `send_command`
-  holds `has_control` (read) then locks `control_point`/`peripheral`; `request_control` holds
-  those and then takes `has_control` (write). Masked today by `RideController`'s mutex.
 - `DeviceContext` locks the adapter across `connect()` (`device_context.rs:242`) and
   `find_fitness_machine_service` across probing every peripheral (`fitness_machine_service.rs:57`).
   `start_scan`/`start_event_listener` use `try_lock` and fail spuriously while it's held.
+- **The Indoor Bike Data stream doesn't survive a reconnect.** A reconnect clears the
+  subscriptions (`FitnessMachineService::connect`), and the control point is re-subscribed on
+  its next use, but the running IBD task keeps the old notification stream. Restart the stream
+  after reconnecting.
 
 ## Frontend
 

@@ -1,10 +1,11 @@
-use btleplug::api::{Central, CharPropFlags, Characteristic, Peripheral as _, Service, WriteType};
-use btleplug::platform::{Adapter, Peripheral};
-use futures::{Future, StreamExt};
-use num_traits::ToBytes;
+use async_trait::async_trait;
+use btleplug::api::Central;
+use btleplug::api::{CharPropFlags, Characteristic, Peripheral as _, Service, WriteType};
+use btleplug::platform::Peripheral;
+use futures::StreamExt;
 use serde::Serialize;
 use std::sync::Arc;
-use tokio::sync::{mpsc::Sender, Mutex, RwLock};
+use tokio::sync::{mpsc::Sender, Mutex};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -12,14 +13,24 @@ use crate::bluetooth::connectivity::{ConnectionError, SubscriptionError};
 use crate::bluetooth::device_context::DeviceContext;
 use crate::bluetooth::fms::control_point::ControlPointError;
 use crate::bluetooth::utils::get_peripheral_name;
-use crate::ride::ride_data::RideData;
 
-use super::control_point::{convert_to_payload, FMControlPointOpCode};
+use super::control_point::ControlPointCommand;
+use super::control_point_client::{ControlPointClient, ControlPointTransport};
 use super::indoor_bike_data::{parse_indoor_bike_data, IndoorBikeData, IndoorBikeDataAssembler};
 use super::uuids::{
     FITNESS_MACHINE_SERVICE_UUID, FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID,
     FMC_STATUS_UUID,
 };
+
+/**
+ * Characteristics Velo subscribes to: Indoor Bike Data and Fitness Machine Status notify,
+ * the control point indicates.
+ */
+const SUBSCRIBABLE_CHARACTERISTICS: [Uuid; 3] = [
+    FMC_INDOOR_BIKE_DATA_UUID,
+    FMC_STATUS_UUID,
+    FMC_CONTROL_POINT_UUID,
+];
 
 #[derive(Clone, Serialize, Debug)]
 pub enum TrainingSessionStatus {
@@ -87,9 +98,10 @@ static FMS_LOGGER_TARGET: &str = "FMS";
 pub struct FitnessMachineService {
     peripheral: Arc<Mutex<Peripheral>>,
     service: Arc<Mutex<Service>>,
-    control_point: Arc<Mutex<Characteristic>>,
-    has_control: Arc<RwLock<bool>>,
+    control_point: Arc<ControlPointClient<BleControlPoint>>,
     subscriptions: Arc<Mutex<Vec<Uuid>>>,
+    // Cancels the task that routes control point and status notifications.
+    control_point_listener: Arc<Mutex<Option<CancellationToken>>>,
 }
 
 impl FitnessMachineService {
@@ -107,24 +119,31 @@ impl FitnessMachineService {
             return None;
         };
 
+        let transport = BleControlPoint {
+            peripheral: peripheral.clone(),
+            characteristic: control_point,
+        };
+
         Some(FitnessMachineService {
             peripheral: Arc::new(Mutex::new(peripheral)),
             service: Arc::new(Mutex::new(service)),
-            control_point: Arc::new(Mutex::new(control_point)),
-            has_control: Arc::new(RwLock::new(false)),
+            control_point: Arc::new(ControlPointClient::new(transport)),
             subscriptions: Arc::new(Mutex::new(Vec::new())),
+            control_point_listener: Arc::new(Mutex::new(None)),
         })
     }
 
     pub async fn connect(&self) -> Result<(), ConnectionError> {
-        let p = self.peripheral.lock().await;
-
         // If the state can't be read, try connecting anyway.
-        if p.is_connected().await.unwrap_or(false) {
+        if self.is_connected().await {
             log::info!(target: &FMS_LOGGER_TARGET, "Device already connected.");
             return Ok(());
         }
 
+        // Control and subscriptions don't survive the link.
+        self.reset_link_state().await;
+
+        let p = self.peripheral.lock().await;
         match p.connect().await {
             Ok(_) => Ok(()),
             Err(e) => {
@@ -157,23 +176,31 @@ impl FitnessMachineService {
             return Ok(());
         }
 
-        match p.disconnect().await {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                log::error!(target: &FMS_LOGGER_TARGET, "Could not disconnect from peripheral {}. Error: {e}", p.id());
-                Err(ConnectionError::Unknown(e.to_string()))
-            }
-        }
+        let result = p.disconnect().await;
+        drop(p);
+        self.reset_link_state().await;
+
+        result.map_err(|e| {
+            log::error!(target: &FMS_LOGGER_TARGET, "Could not disconnect from peripheral. Error: {e}");
+            ConnectionError::Unknown(e.to_string())
+        })
     }
 
+    /**
+     * Enables notifications or indications, whichever the characteristic supports.
+     */
     pub async fn subscribe(&self, uuid: Uuid) -> Result<(), SubscriptionError> {
-        if uuid != FMC_INDOOR_BIKE_DATA_UUID || uuid != FMC_STATUS_UUID {
+        if !SUBSCRIBABLE_CHARACTERISTICS.contains(&uuid) {
             log::info!(
                 target: &FMS_LOGGER_TARGET,
-                "Subscriping to unsupported characteristic {} not allowed.", uuid
+                "Subscribing to unsupported characteristic {} not allowed.", uuid
             );
 
             return Err(SubscriptionError::UnsupportedCharacteristic);
+        }
+
+        if self.subscriptions.lock().await.contains(&uuid) {
+            return Ok(());
         }
 
         let service = self.service.lock().await;
@@ -182,9 +209,12 @@ impl FitnessMachineService {
             return Err(SubscriptionError::CharacteristicNotFound);
         };
 
-        if !characteristic.properties.contains(CharPropFlags::NOTIFY) {
+        if !characteristic
+            .properties
+            .intersects(CharPropFlags::NOTIFY | CharPropFlags::INDICATE)
+        {
             log::info!(
-                target: &FMS_LOGGER_TARGET, "Characteristic {} does not support notify", uuid
+                target: &FMS_LOGGER_TARGET, "Characteristic {} supports neither notify nor indicate", uuid
             );
             return Err(SubscriptionError::NotifyPropMissing);
         }
@@ -226,71 +256,24 @@ impl FitnessMachineService {
         Ok(())
     }
 
+    /**
+     * Requests control over the trainer and waits until it is granted.
+     */
     pub async fn request_control(&self) -> Result<(), ControlPointError> {
-        let has_control = self.has_control.read().await;
-        if *has_control {
-            return Ok(());
-        }
-        drop(has_control);
-
-        if !self.is_connected().await {
-            log::info!(target: &FMS_LOGGER_TARGET, "Reconnecting...");
-            let Ok(_) = self.connect().await else {
-                log::error!(target: &FMS_LOGGER_TARGET, "Failed to connect, cannot request control");
-                return Err(ControlPointError::ConnectionError);
-            };
-        }
-
-        let payload: Vec<u8> = vec![FMControlPointOpCode::RequestControl as u8];
-
-        let control_point = self.control_point.lock().await;
-        let peripheral = self.peripheral.lock().await;
-        match peripheral
-            .write(&control_point, &payload, WriteType::WithResponse)
-            .await
-        {
-            Ok(_) => {
-                let mut control_writer = self.has_control.write().await;
-                *control_writer = true;
-                Ok(())
-            }
-            Err(e) => {
-                log::error!(target: &FMS_LOGGER_TARGET, "Could not request control. Error: {e}");
-                Err(ControlPointError::NoControl)
-            }
-        }
+        self.ensure_control_point_ready().await?;
+        self.control_point.request_control().await
     }
 
-    pub async fn send_command<T: ToBytes>(
+    /**
+     * Runs a control point procedure (requesting control first if needed) and waits for the
+     * trainer's response. Returns the response parameter.
+     */
+    pub async fn send_command(
         &self,
-        op_code: FMControlPointOpCode,
-        value: T,
-    ) -> Result<(), ControlPointError> {
-        let has_control = self.has_control.read().await;
-        if !*has_control {
-            drop(has_control);
-
-            log::debug!(target: &FMS_LOGGER_TARGET,  "Requesting control...");
-            if let Err(e) = self.request_control().await {
-                log::error!(target: &FMS_LOGGER_TARGET,  "Failed to request control");
-                return Err(e);
-            }
-        }
-
-        let payload = convert_to_payload(&op_code, value);
-
-        let cp = self.control_point.lock().await;
-        let p = self.peripheral.lock().await;
-        match p.write(&cp, &payload, WriteType::WithResponse).await {
-            Ok(_) => {
-                log::debug!(target: &FMS_LOGGER_TARGET, "Successfully sent command {:?}", op_code);
-                Ok(())
-            }
-            Err(e) => {
-                log::error!(target: &FMS_LOGGER_TARGET, "Setting value for control point {:?} failed. Error: {e}", op_code);
-                Err(ControlPointError::WriteFailed)
-            }
-        }
+        command: &ControlPointCommand,
+    ) -> Result<Vec<u8>, ControlPointError> {
+        self.ensure_control_point_ready().await?;
+        self.control_point.send(command).await
     }
 
     // TODO use trait instead of generic fn?
@@ -363,5 +346,114 @@ impl FitnessMachineService {
         });
 
         Ok(())
+    }
+
+    /**
+     * Connects if needed and makes sure control point responses and status notifications
+     * reach the control point client.
+     */
+    async fn ensure_control_point_ready(&self) -> Result<(), ControlPointError> {
+        if !self.is_connected().await {
+            log::info!(target: &FMS_LOGGER_TARGET, "Reconnecting...");
+            self.connect().await.map_err(|e| {
+                log::error!(target: &FMS_LOGGER_TARGET, "Failed to connect, cannot use the control point: {e}");
+                ControlPointError::ConnectionError
+            })?;
+        }
+
+        let is_subscribed = self
+            .subscriptions
+            .lock()
+            .await
+            .contains(&FMC_CONTROL_POINT_UUID);
+        if !is_subscribed {
+            self.start_control_point_listener().await?;
+        }
+        Ok(())
+    }
+
+    /**
+     * Subscribes to control point indications (without them the trainer rejects every write,
+     * §4.16.3) and Fitness Machine Status, and routes both to the control point client.
+     */
+    async fn start_control_point_listener(&self) -> Result<(), ControlPointError> {
+        // Taken before subscribing, so no indication is missed.
+        let mut notifications = self
+            .peripheral
+            .lock()
+            .await
+            .notifications()
+            .await
+            .map_err(|e| ControlPointError::IndicationsUnavailable(e.to_string()))?;
+
+        self.subscribe(FMC_CONTROL_POINT_UUID)
+            .await
+            .map_err(|e| ControlPointError::IndicationsUnavailable(e.to_string()))?;
+        if let Err(e) = self.subscribe(FMC_STATUS_UUID).await {
+            log::warn!(target: &FMS_LOGGER_TARGET, "No fitness machine status, losing control won't be noticed: {e}");
+        }
+
+        let token = CancellationToken::new();
+        if let Some(previous) = self
+            .control_point_listener
+            .lock()
+            .await
+            .replace(token.clone())
+        {
+            previous.cancel();
+        }
+
+        let client = Arc::clone(&self.control_point);
+        tokio::spawn(async move {
+            loop {
+                let notification = tokio::select! {
+                    _ = token.cancelled() => break,
+                    notification = notifications.next() => notification,
+                };
+                let Some(notification) = notification else {
+                    log::info!(target: &FMS_LOGGER_TARGET, "Notification stream ended, treating control as lost");
+                    client.on_disconnect();
+                    break;
+                };
+
+                if notification.uuid == FMC_CONTROL_POINT_UUID {
+                    client.on_indication(&notification.value);
+                } else if notification.uuid == FMC_STATUS_UUID {
+                    client.on_status(&notification.value);
+                }
+            }
+        });
+
+        Ok(())
+    }
+
+    async fn reset_link_state(&self) {
+        self.control_point.on_disconnect();
+        self.subscriptions.lock().await.clear();
+        if let Some(listener) = self.control_point_listener.lock().await.take() {
+            listener.cancel();
+        }
+    }
+}
+
+/**
+ * Writes to the control point characteristic over BLE.
+ */
+#[derive(Debug)]
+struct BleControlPoint {
+    peripheral: Peripheral,
+    characteristic: Characteristic,
+}
+
+#[async_trait]
+impl ControlPointTransport for BleControlPoint {
+    async fn write(&self, payload: &[u8]) -> Result<(), ControlPointError> {
+        self.peripheral
+            .write(&self.characteristic, payload, WriteType::WithResponse)
+            .await
+            .map_err(|e| {
+                log::error!(target: &FMS_LOGGER_TARGET, "Writing to the control point failed. Error: {e}");
+                ControlPointError::WriteFailed(e.to_string())
+            })
     }
 }

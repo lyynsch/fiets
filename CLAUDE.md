@@ -68,10 +68,12 @@ emitter task in `lib.rs`, which calls `handle.emit(EVENT, payload)`. The fronten
   into `AppError` with `?`. The frontend reads `errorMessage(e)` from `src/errors.ts`.
   Background tasks report errors as the `APP_ERROR` event. `cargo clippy` denies
   `unwrap`/`expect`/`panic!` outside tests.
-- Only a few unit tests exist (error, state, workout parser, block instructions, Indoor Bike
-  Data parser).
+- Unit tests cover error, state, workout parser, block instructions, and the FTMS protocol
+  (`bluetooth/fms/`: Indoor Bike Data, control point payloads/responses, status, byte helpers). Control point behaviour is tested against `fms/testing.rs::SimulatedTrainer`,
+  a spec-checking server double behind the `ControlPointTransport` trait. Use it for new
+  control point tests instead of BLE.
 - **Known bugs and spec deviations are tracked in `KNOWN_ISSUES.md`.** Read the relevant section
-  before changing an area (the BLE parsing and control point code have several). Remove an
+  before changing an area. Remove an
   entry in the same commit that fixes it, and add new ones you find but don't fix.
 
 ## Where to find more

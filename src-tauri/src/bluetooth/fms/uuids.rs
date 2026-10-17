@@ -21,10 +21,11 @@ pub const FITNESS_MACHINE_SERVICE_UUID: Uuid = uuid_from_u32(0x1826);
 pub const FMC_FEATURES_UUID: Uuid = uuid_from_u32(0x2acc);
 
 /**
- * Status of the FMS
+ * Fitness Machine Status: state changes made by the user, the safety key or other clients
+ * (e.g. "Control Permission Lost").
  * Properties: NOTIFY
  */
-pub const FMC_STATUS_UUID: Uuid = uuid_from_u32(0x2ad2);
+pub const FMC_STATUS_UUID: Uuid = uuid_from_u32(0x2ada);
 
 /**
  * Data of the indoor bike
@@ -34,7 +35,8 @@ pub const FMC_INDOOR_BIKE_DATA_UUID: Uuid = uuid_from_u32(0x2ad2);
 
 /**
  * Control point of the FMS.
- * Used to set target values of features (e.g. target speed or target power)
- * Properties: WRITE, NOTIFY
+ * Used to set target values of features (e.g. target speed or target power). Every write is
+ * answered with a Response Code (0x80) indication.
+ * Properties: WRITE, INDICATE
  */
 pub const FMC_CONTROL_POINT_UUID: Uuid = uuid_from_u32(0x2ad9);
