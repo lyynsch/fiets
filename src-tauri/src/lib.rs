@@ -21,7 +21,7 @@ use bluetooth::{
     fms::{fitness_machine_service::find_fitness_machine_service, fms_provider::FmsProvider},
 };
 use error::{AppError, AppResult};
-use events::{APP_ERROR, DEVICE_INFO, RIDE_DATA};
+use events::{APP_ERROR, DEVICE_INFO, RIDE_DATA, WORKOUT_FINISHED};
 use log::LevelFilter;
 use ride::{ride_data::RideData, trainer::Trainer};
 use state::Slot;
@@ -106,6 +106,13 @@ struct AppErrorChannel {
 }
 
 /**
+ * Sent when a workout ran all its blocks, emitted to the frontend as WORKOUT_FINISHED
+ */
+struct WorkoutFinishedChannel {
+    sender: Sender<()>,
+}
+
+/**
  * Whether the peripheral is the one the trainer is connected to.
  */
 async fn is_trainer_device(trainer: Option<&Trainer>, id: &PeripheralId) -> bool {
@@ -142,6 +149,7 @@ pub fn run() {
     let (ride_data_sender, mut ride_data_receiver) = channel::<RideData>(32);
     let (device_info_sender, mut device_info_receiver) = channel::<DeviceInfo>(32);
     let (app_error_sender, mut app_error_receiver) = channel::<AppError>(32);
+    let (workout_finished_sender, mut workout_finished_receiver) = channel::<()>(4);
 
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_fs::init())
@@ -171,6 +179,9 @@ pub fn run() {
 
             app.manage(AppErrorChannel {
                 sender: app_error_sender.clone(),
+            });
+            app.manage(WorkoutFinishedChannel {
+                sender: workout_finished_sender.clone(),
             });
 
             // Services that can be missing (no Bluetooth adapter, no trainer yet) or replaced
@@ -203,6 +214,15 @@ pub fn run() {
                 while let Some(app_error) = app_error_receiver.recv().await {
                     if let Err(e) = app_error_handle.emit(APP_ERROR, &app_error) {
                         log::error!("Failed to emit app error '{app_error}': {e}");
+                    }
+                }
+            });
+
+            let workout_finished_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while workout_finished_receiver.recv().await.is_some() {
+                    if let Err(e) = workout_finished_handle.emit(WORKOUT_FINISHED, ()) {
+                        log::error!("Failed to emit workout finished: {e}");
                     }
                 }
             });

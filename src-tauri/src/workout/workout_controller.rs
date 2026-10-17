@@ -69,6 +69,7 @@ impl PowerTarget for RideController {
 pub struct WorkoutController {
     ride_controller: Arc<dyn PowerTarget>,
     errors: mpsc::Sender<AppError>,
+    finished: mpsc::Sender<()>,
     state: WorkoutState,
     data: Option<SharedState>
 }
@@ -82,11 +83,17 @@ impl WorkoutController {
 
     /**
      * `errors` receives the failures of the running workout, which the frontend gets as APP_ERROR.
+     * `finished` receives a message when all blocks are done (not when the workout is stopped).
      */
-    pub fn new(ride_controller: Arc<dyn PowerTarget>, errors: mpsc::Sender<AppError>) -> Self {
+    pub fn new(
+        ride_controller: Arc<dyn PowerTarget>,
+        errors: mpsc::Sender<AppError>,
+        finished: mpsc::Sender<()>,
+    ) -> Self {
         WorkoutController {
             ride_controller,
             errors,
+            finished,
             state: WorkoutState::Idle,
             data: Option::None,
         }
@@ -107,6 +114,7 @@ impl WorkoutController {
         let (tx, mut rx) = mpsc::channel::<bool>(2);
 
         let errors = self.errors.clone();
+        let finished = self.finished.clone();
         let task = tokio::spawn(async move {
             let mut is_paused = false;
             for block in workout {
@@ -166,12 +174,22 @@ impl WorkoutController {
                 log::info!(target: &LOGGER_TARGET, "Block done");
             }
             log::info!(target: &LOGGER_TARGET, "All blocks done");
+            if finished.send(()).await.is_err() {
+                log::warn!(target: &LOGGER_TARGET, "Could not report the finished workout, channel closed");
+            }
         });
 
         self.data = Option::Some(SharedState {   
             handle: task,
             paused_tx: tx
         });
+    }
+
+    /**
+     * Whether the workout task has ended: all blocks are done, or it was stopped.
+     */
+    pub fn is_finished(&self) -> bool {
+        self.data.as_ref().is_some_and(|data| data.handle.is_finished())
     }
 
     pub async fn pause(&mut self) {
@@ -230,7 +248,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn scales_blocks_by_the_given_ftp() {
         let target = RecordingTarget::new();
-        let mut controller = WorkoutController::new(target.clone(), error_channel().0);
+        let mut controller = WorkoutController::new(target.clone(), error_channel().0, finished_channel().0);
 
         controller.start(vec![steady(2, 0.5), steady(1, 1.0)], 250).await;
         finish(&mut controller).await;
@@ -241,7 +259,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn sets_the_next_block_after_the_previous_one() {
         let target = RecordingTarget::new();
-        let mut controller = WorkoutController::new(target.clone(), error_channel().0);
+        let mut controller = WorkoutController::new(target.clone(), error_channel().0, finished_channel().0);
 
         controller.start(vec![steady(3, 0.5), steady(1, 1.0)], 200).await;
         finish(&mut controller).await;
@@ -255,12 +273,38 @@ mod tests {
     async fn reports_failed_target_power_as_app_error() {
         let target = RecordingTarget::failing();
         let (errors, mut error_rx) = error_channel();
-        let mut controller = WorkoutController::new(target, errors);
+        let mut controller = WorkoutController::new(target, errors, finished_channel().0);
 
         controller.start(vec![steady(1, 0.5)], 200).await;
         finish(&mut controller).await;
 
         assert!(matches!(error_rx.try_recv(), Ok(AppError::RideController(_))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reports_when_all_blocks_are_done() {
+        let (finished, mut finished_rx) = finished_channel();
+        let mut controller = WorkoutController::new(RecordingTarget::new(), error_channel().0, finished);
+
+        controller.start(vec![steady(2, 0.5)], 200).await;
+        assert!(!controller.is_finished());
+
+        finished_rx.recv().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(controller.is_finished());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_is_not_reported_as_done() {
+        let (finished, mut finished_rx) = finished_channel();
+        let mut controller = WorkoutController::new(RecordingTarget::new(), error_channel().0, finished);
+
+        controller.start(vec![steady(2, 0.5)], 200).await;
+        controller.stop().await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+
+        assert!(controller.is_finished());
+        assert!(finished_rx.try_recv().is_err());
     }
 
     #[derive(Debug)]
@@ -304,6 +348,10 @@ mod tests {
 
     fn error_channel() -> (mpsc::Sender<AppError>, mpsc::Receiver<AppError>) {
         mpsc::channel(8)
+    }
+
+    fn finished_channel() -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
+        mpsc::channel(1)
     }
 
     async fn finish(controller: &mut WorkoutController) {
