@@ -35,10 +35,10 @@ impl RideData {
     pub fn from(bike_data: IndoorBikeData) -> RideData {
         RideData {
             distance: 0,
-            power: bike_data.power,
-            speed: bike_data.speed,
-            cadence: bike_data.cadence,
-            resistance: bike_data.resistance,
+            power: bike_data.power.unwrap_or_default(),
+            speed: bike_data.speed.unwrap_or_default(),
+            cadence: bike_data.cadence.unwrap_or_default(),
+            resistance: bike_data.resistance.unwrap_or_default(),
             inclination: 0,
             timestamp: 0,
         }

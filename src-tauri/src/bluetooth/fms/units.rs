@@ -1,5 +1,10 @@
-pub type Speed = u16;
+/** km/h */
+pub type Speed = f32;
+/** 0.1 % */
 pub type Incline = i16;
-pub type Resistance = u8;
+/** Unitless, as reported by the trainer */
+pub type Resistance = i16;
+/** W */
 pub type Power = i16;
-pub type Cadence = u16;
+/** rpm */
+pub type Cadence = f32;
