@@ -27,7 +27,7 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 - `src-tauri/src/bluetooth/fms/uuids.rs:27`: `FMC_STATUS_UUID` is `0x2ad2` (Indoor Bike Data).
   Must be `0x2ADA`.
-- `fitness_machine_service.rs:156`: `uuid != FMC_INDOOR_BIKE_DATA_UUID || uuid != FMC_STATUS_UUID`
+- `fitness_machine_service.rs:165`: `uuid != FMC_INDOOR_BIKE_DATA_UUID || uuid != FMC_STATUS_UUID`
   only works today because both UUIDs are equal. After the UUID fix it rejects every
   characteristic. Must be `&&`.
 
@@ -62,24 +62,22 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## App / IPC
 
-- **Workout commands not registered.** `parse_workout`, `start_workout`, `stop_workout`,
-  `pause_workout` and `resume_workout` (`src-tauri/src/workout/commands.rs`) are missing from
-  `generate_handler!` (`src-tauri/src/lib.rs:279`), and `WorkoutAppState` is never `manage`d.
-  `src/workout/WorkoutSelection.tsx:32` calls `parse_workout`, so it fails at runtime.
-- **State type mismatch.** `lib.rs` manages a plain `RideController`, but
-  `workout/commands.rs` reads `State<Mutex<RideController>>`. This panics as soon as the workout
-  commands are registered.
+- **State type mismatch.** `RideController` is managed as `Mutex<RideController>`
+  (`src-tauri/src/lib.rs:138`, `bluetooth/commands.rs` `create_fms_for_connected_device`), but
+  `set_target_power` (`lib.rs:72`) still reads `State<'_, RideController>`, so it panics when
+  invoked.
+- **Base FTP is ignored.** `start_workout(base_ftp)` (`workout/commands.rs:71`) only logs it.
+  `workout_controller.rs:94` scales every block by the hard-coded `DEFAULT_FTP` (180 W).
+- `workout_parser.rs`: `ms_to_sec` actually converts seconds to milliseconds (`* 1_000`). The
+  result is right, the name is backwards.
 - `workout/commands.rs:82`: `Box::leak` of the `AppHandle` on every workout start.
-- `lib.rs:57,63,69,83`: commands return `Result<(), ()>` and report failures as `Ok(())`, so the
+- `lib.rs:60,66,72,86`: commands return `Result<(), ()>` and report failures as `Ok(())`, so the
   frontend never sees errors.
-- `lib.rs:164`, `:249`: `panic!` if Bluetooth init fails, e.g. with no adapter.
-  `lib.rs:259`: `emit(...).unwrap()` inside a spawned task.
+- `lib.rs:167`, `:253`: `panic!` if Bluetooth init fails, e.g. with no adapter.
+  `lib.rs:197`, `:263`: `emit(...).unwrap()` inside spawned tasks.
 
 ## Frontend
 
-- `src/device/DevicePage.tsx:56`: `listen(...)` is never unlistened, so listeners pile up on
+- `src/device/DevicePage.tsx:66`: `listen(...)` is never unlistened, so listeners pile up on
   every mount (twice in StrictMode).
-- `DevicePage.tsx:64`: list items have no `key`.
-- Chakra UI v2 → v3 migration is unfinished. `package.json` and `main.tsx` are on v2, while
-  `src/components/ui/` holds v3 snippets.
-- `react-query` (v3) is still a dependency next to `@tanstack/react-query` (v5). Remove it.
+- `DevicePage.tsx:74`: list items have no `key`. Same in `workout/WorkoutBlocks.tsx:12`.

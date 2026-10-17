@@ -6,7 +6,7 @@ UI, and runs structured workouts (Zwift `.zwo`-style XML, see `assets/workouts/s
 setting target power block by block.
 
 - Backend: Rust in `src-tauri/` (`btleplug` for BLE, `tokio` async, `roxmltree` for workouts)
-- Frontend: React 18 + TypeScript + Vite in `src/`, Chakra UI, TanStack Query, React Router 6
+- Frontend: React 18 + TypeScript + Vite in `src/`, Chakra UI v3, TanStack Query, React Router 6
 - Mobile is planned (`#[cfg_attr(mobile, tauri::mobile_entry_point)]` is already in `lib.rs`)
 
 ## Commands
@@ -43,7 +43,7 @@ src/
   routing.tsx      routes: /device, /workout (children of App.tsx layout)
   device/          scan + connect UI
   workout/         workout file selection, block visualization (recharts)
-  components/ui/   Chakra v3 snippets (provider, color-mode). Migration in progress, see below
+  components/ui/   Chakra v3 snippets (provider, color-mode), imported via the `@/` alias
 ```
 
 Data flow: frontend `invoke`s a command, which reads services from `tauri::State`. Services are
@@ -53,11 +53,10 @@ emitter task in `lib.rs`, which calls `handle.emit(EVENT, payload)`. The fronten
 
 ## Current state / gotchas
 
-- **Chakra UI v2 → v3 migration is half done.** `package.json` pins `^2.8.2` and `main.tsx`
-  uses the v2 `<ChakraProvider>`, while `src/components/ui/` holds v3 snippets. Ask before
-  writing Chakra code that only works in one version.
-- **Two react-query packages** are installed. Use `@tanstack/react-query` (v5). `react-query`
-  (v3) is legacy and should not be imported.
+- **Chakra UI is v3.** Many examples online are v2 (`colorScheme`, `isDisabled`, `spacing`,
+  `<FormControl>`, `as={...}`). Use the v3 API (`colorPalette`, `disabled`, `gap`, `Field.Root`,
+  `asChild`). Color mode comes from `next-themes` via `src/components/ui/color-mode.tsx`.
+- TanStack Query is `@tanstack/react-query` (v5). The legacy v3 `react-query` package is gone.
 - Tauri v1 → v2 migration: permissions live in `src-tauri/capabilities/migrated.json`.
 - Error handling is inconsistent (`Result<(), ()>`, `Box<dyn Error>`, `String`). See the TODO in
   `lib.rs`. Don't add more `Result<(), ()>`.
