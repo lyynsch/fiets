@@ -145,10 +145,7 @@ impl FitnessMachineService {
 
     pub async fn is_connected(&self) -> bool {
         let p = self.peripheral.lock().await;
-        match p.is_connected().await {
-            Ok(is_connected) => is_connected,
-            Err(_) => false,
-        }
+        p.is_connected().await.unwrap_or_default()
     }
 
     pub async fn disconnect(&self) -> Result<(), ConnectionError> {
