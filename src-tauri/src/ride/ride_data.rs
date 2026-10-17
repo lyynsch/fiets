@@ -1,25 +1,13 @@
-use std::{collections::HashMap, error::Error, process::Output, sync::Arc};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use async_trait::async_trait;
-use enum_iterator::Sequence;
-use enum_map::{Enum, EnumMap};
-use futures::{channel::mpsc::Sender, future, Future, FutureExt, SinkExt};
-use serde::{de, Serialize};
-use tauri::{AppHandle, Manager};
-use tokio::sync::{Mutex, RwLock};
-use tokio_util::sync::CancellationToken;
+use serde::Serialize;
 
-use crate::bluetooth::{
-    device_context::DeviceContext,
-    fms::{
-        fitness_machine_service::FitnessMachineService,
-        indoor_bike_data::IndoorBikeData,
-        units::{Cadence, Incline, Power, Resistance, Speed},
-        uuids::FMC_INDOOR_BIKE_DATA_UUID,
-    },
+use crate::bluetooth::fms::{
+    indoor_bike_data::IndoorBikeData,
+    units::{Cadence, Incline, Power, Resistance, Speed},
 };
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RideData {
     speed: Speed,
@@ -27,20 +15,79 @@ pub struct RideData {
     cadence: Cadence,
     resistance: Resistance,
     inclination: Incline,
+    /** m */
     distance: u32,
-    timestamp: u128,
+    /** ms since the Unix epoch, when the record was received */
+    timestamp: u64,
 }
 
 impl RideData {
-    pub fn from(bike_data: IndoorBikeData) -> RideData {
+    pub fn from_bike_data(bike_data: IndoorBikeData, timestamp: u64) -> RideData {
         RideData {
-            distance: 0,
+            distance: bike_data.distance.unwrap_or_default(),
             power: bike_data.power.unwrap_or_default(),
             speed: bike_data.speed.unwrap_or_default(),
             cadence: bike_data.cadence.unwrap_or_default(),
             resistance: bike_data.resistance.unwrap_or_default(),
             inclination: 0,
-            timestamp: 0,
+            timestamp,
         }
+    }
+}
+
+/**
+ * Current time in ms since the Unix epoch. 0 if the system clock is before the epoch.
+ */
+pub fn unix_time_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_distance_and_timestamp() {
+        let bike_data = IndoorBikeData {
+            distance: Some(1234),
+            power: Some(200),
+            speed: Some(30.5),
+            ..IndoorBikeData::default()
+        };
+
+        let ride_data = RideData::from_bike_data(bike_data, 1_700_000_000_000);
+
+        assert_eq!(ride_data.distance, 1234);
+        assert_eq!(ride_data.timestamp, 1_700_000_000_000);
+        assert_eq!(ride_data.power, 200);
+        assert_eq!(ride_data.speed, 30.5);
+    }
+
+    #[test]
+    fn serializes_camel_case_with_all_fields() {
+        let ride_data = RideData::from_bike_data(IndoorBikeData::default(), 5);
+
+        let json = serde_json::to_value(&ride_data).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "speed": 0.0,
+                "power": 0,
+                "cadence": 0.0,
+                "resistance": 0,
+                "inclination": 0,
+                "distance": 0,
+                "timestamp": 5,
+            })
+        );
+    }
+
+    #[test]
+    fn unix_time_is_after_2020() {
+        assert!(unix_time_ms() > 1_577_836_800_000);
     }
 }
