@@ -29,10 +29,9 @@ Details and suggested fixes in `docs/ARCHITECTURE_REVIEW.md` §3.
 - **Replacing the trainer leaves the old one running.** `connect_to_device` clears
   `Slot<Trainer>` but doesn't stop a running workout (it keeps the old `Arc<RideController>`),
   cancel the old IBD stream, or disconnect the old peripheral.
-- **The Indoor Bike Data stream doesn't survive a reconnect.** A reconnect clears the
-  subscriptions (`FitnessMachineService::connect`), and the control point is re-subscribed on
-  its next use, but the running IBD task keeps the old notification stream. Restart the stream
-  after reconnecting.
+- **Nothing reconnects on its own.** After a link loss the Indoor Bike Data task waits for the
+  next `FitnessMachineService::connect`, which only happens on the next control point command
+  (e.g. the workout's next target power). Without a running workout ride data stays gone.
 
 ## Frontend
 
