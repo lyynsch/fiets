@@ -2,11 +2,13 @@ import { Box, Button, Flex, Heading, Text } from '@chakra-ui/react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, Event } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { errorMessage } from '@/errors';
+import { showError } from '@/errors';
 
+/** `BluetoothDevice` in src-tauri/src/bluetooth/dto.rs */
 interface BluetoothDevice {
   name: string;
   isConnected: boolean;
+  address: string;
 }
 
 export const DevicePage = () => {
@@ -24,14 +26,14 @@ export const DevicePage = () => {
     isScanning.current = true;
     invoke('start_fms_device_listener')
       .then(() => console.log('Started device listener'))
-      .catch((e) => console.error(`Failed to start listening. ${errorMessage(e)}`))
+      .catch((e) => showError('Failed to start listening', e))
       .finally(() => (isScanning.current = false));
   }, []);
 
   const stopScanning = useCallback(() => {
     invoke('stop_fms_device_listener')
       .then(() => 'Stopped device listener')
-      .catch((e) => console.error(`Failed to stop listening. ${errorMessage(e)}`));
+      .catch((e) => showError('Failed to stop listening', e));
   }, []);
 
   const getDevices = useCallback(() => {
@@ -40,7 +42,7 @@ export const DevicePage = () => {
         setDevices(d as BluetoothDevice[]);
         console.log('devices', d);
       })
-      .catch((e) => console.error(`Failed to get devices. ${errorMessage(e)}`));
+      .catch((e) => showError('Failed to get devices', e));
   }, []);
 
   const initFms = useCallback(() => {
@@ -49,7 +51,7 @@ export const DevicePage = () => {
         console.log('Initialized FMS state');
       })
       .catch((e) => {
-        console.error(`Failed to init fms. ${errorMessage(e)}`);
+        showError('Failed to set up the trainer', e);
       });
   }, []);
 
@@ -61,20 +63,24 @@ export const DevicePage = () => {
     isConnecting.current = true;
     invoke('connect_to_device', { name })
       .then(() => setConnectedDevice(name))
-      .catch((e) => console.error(`Failed to connect. ${errorMessage(e)}`))
+      .catch((e) => showError('Failed to connect', e))
       .finally(() => (isConnecting.current = false));
   }, []);
 
   useEffect(() => {
-    listen('fms_devices_updated', (event: Event<BluetoothDevice[]>) => {
+    const unlisten = listen('fms_devices_updated', (event: Event<BluetoothDevice[]>) => {
       console.log(JSON.stringify(event));
       setDevices(event.payload);
     });
     startScanning();
+    return () => {
+      unlisten.then((f) => f());
+    };
   }, []);
 
+  // Not the address alone: some platforms (macOS) report the same placeholder for every device.
   const deviceList = devices?.map((d) => (
-    <Flex>
+    <Flex key={`${d.address}-${d.name}`}>
       <Text cursor={'pointer'} onClick={() => connectToDevice(d.name)}>
         {d.name}
       </Text>

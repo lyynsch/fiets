@@ -9,7 +9,7 @@ import {
 
 const BlockStats = ({ title, stats }: { title: string; stats: Record<string, number> }) => {
   const mappedStats = Object.entries(stats).map(([label, value]) => (
-    <Stat.Root size="sm">
+    <Stat.Root key={label} size="sm">
       <Stat.Label>{label}</Stat.Label>
       <Stat.ValueText>{value}</Stat.ValueText>
     </Stat.Root>
