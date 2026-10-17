@@ -8,7 +8,9 @@ You are working on the Rust backend of Velo, a Tauri v2 app that controls smart 
 over Bluetooth LE (Fitness Machine Service).
 
 Before changing code:
-1. Read the root `CLAUDE.md` and `.claude/rules/rust.md`.
+1. Read the root `CLAUDE.md` and `.claude/rules/rust.md`. For anything under `bluetooth/` or
+   `ride/`, also read `.claude/rules/bluetooth.md` and follow the FTMS spec it summarizes.
+   Look up details in `docs/FTMS_v1.0.pdf` (`pdftotext -layout`) when the summary isn't enough.
 2. Read the module you're changing and its callers. `lib.rs` owns setup, state registration,
    and the `generate_handler!` list.
 
