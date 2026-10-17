@@ -15,8 +15,8 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   spec and is tested against byte fixtures and `fms/testing.rs::SimulatedTrainer`, but not
   against real hardware yet. Resistance Level is read as s16 per GSS. Check it against captured
   bytes from a trainer that sends it.
-- Feature (`0x2ACC`) and Supported Power Range (`0x2AD8`) aren't read (golden rule 7). Targets
-  outside the trainer's range fail with `InvalidParameter` instead of being clamped.
+- Only the power target is checked against Feature (`0x2ACC`) and clamped to its Supported
+  Range. Speed, incline, resistance and cadence targets are sent unchecked (golden rule 7).
 - The FMS discovery filter (`FmsProvider`) still matches on the advertised service UUID only.
   `DeviceInfo` doesn't carry service data, so it can't use the Indoor Bike bit like
   `find_fitness_machine_service` does.
