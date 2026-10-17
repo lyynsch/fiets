@@ -8,7 +8,7 @@ use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
-use super::uuids::FITNESS_MACHINE_SERVICE_UUID;
+use super::advertisement::advertises_indoor_bike;
 
 static FMS_LOGGER_TARGET: &str = "FMS PROVIDER";
 
@@ -79,7 +79,7 @@ impl FmsProvider {
                 while let Some(device_info) = rx.recv().await {
                     log::debug!(target: &FMS_LOGGER_TARGET, "Got device info {:?}", device_info);
 
-                    if device_info.services.contains(&FITNESS_MACHINE_SERVICE_UUID) {
+                    if advertises_indoor_bike(&device_info.service_data, &device_info.services) {
                         log::info!(target: &FMS_LOGGER_TARGET, "Found FMS device {:?}", device_info.id);
                         if let Err(e) = device_event_handler.send(device_info).await {
                             log::warn!(target: &FMS_LOGGER_TARGET, "Failed to send device info for device {:?}", e.0.id);
