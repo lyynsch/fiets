@@ -15,7 +15,7 @@ use crate::bluetooth::utils::get_peripheral_name;
 use crate::ride::ride_data::RideData;
 
 use super::control_point::{convert_to_payload, FMControlPointOpCode};
-use super::indoor_bike_data::{parse_indoor_bike_data, IndoorBikeData};
+use super::indoor_bike_data::{parse_indoor_bike_data, IndoorBikeData, IndoorBikeDataAssembler};
 use super::uuids::{
     FITNESS_MACHINE_SERVICE_UUID, FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID,
     FMC_STATUS_UUID,
@@ -331,10 +331,18 @@ impl FitnessMachineService {
 
         let tx = sender.clone();
         tokio::spawn(async move {
-            while let Some(notification) = data_stream.next().await {
-                if token.is_cancelled() {
-                    drop(data_stream);
+            let mut assembler = IndoorBikeDataAssembler::new();
+            loop {
+                let notification = tokio::select! {
+                    _ = token.cancelled() => break,
+                    notification = data_stream.next() => notification,
+                };
+                let Some(notification) = notification else {
                     break;
+                };
+                // The stream carries every subscribed characteristic of the peripheral.
+                if notification.uuid != FMC_INDOOR_BIKE_DATA_UUID {
+                    continue;
                 }
 
                 let parsed = match parse_indoor_bike_data(&notification.value) {
@@ -344,8 +352,11 @@ impl FitnessMachineService {
                         continue;
                     }
                 };
+                let Some(record) = assembler.push(parsed) else {
+                    continue;
+                };
 
-                if let Err(err) = tx.send(mapper(parsed)).await {
+                if let Err(err) = tx.send(mapper(record)).await {
                     log::error!(target: &FMS_LOGGER_TARGET, "Error trying to send IBD. Error: {:?}", err);
                 }
             }

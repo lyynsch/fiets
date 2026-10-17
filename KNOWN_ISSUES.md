@@ -33,17 +33,9 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ### Indoor Bike Data parsing
 
-- `src-tauri/src/bluetooth/byte_utility.rs:23`: `get_as_u32` assembles 24-bit values
-  big-endian. FTMS is little-endian (§1.7), so Total Distance is wrong.
-- `byte_utility.rs:6`: `1 << pos % 7` maps bit 7 (Average Power) onto bit 0 (More Data). Use
-  `1 << pos`.
-- `src-tauri/src/bluetooth/fms/indoor_bike_data.rs`: only the first flags byte is read. Flags
-  are u16, and bits 8–12 (energy, heart rate, MET, elapsed/remaining time) are ignored.
-- `indoor_bike_data.rs:50`: Resistance Level is read as 1 byte. The GATT Specification
-  Supplement defines s16, so Instantaneous/Average Power are read one byte off whenever a
-  trainer includes resistance. Verify against captured bytes from a real trainer.
-- `indoor_bike_data.rs:173`: speed `/ 100` truncates to whole km/h.
-- Split records (More Data = 1, §4.19) are treated as full records, and missing fields become 0.
+- `src-tauri/src/bluetooth/fms/indoor_bike_data.rs`: Resistance Level is read as s16 per GSS, but
+  that isn't verified against a real trainer yet. Check it against captured bytes from a trainer
+  that sends it.
 
 ### Control point payloads
 
@@ -81,16 +73,11 @@ Details and suggested fixes in `docs/ARCHITECTURE_REVIEW.md` §3.
 - **Discovery rescans per event.** The `DEVICE_INFO` emitter (`lib.rs:201`) calls
   `get_fms_devices` (8 s sleep) for every FMS advertisement. It falls behind, and the
   `send().await`s back up into the central event loop (`device_context.rs:364`).
-- **Indoor Bike Data task parses every notification.** `get_indoor_bike_data`
-  (`fitness_machine_service.rs:340`) doesn't filter `notification.uuid`. Harmless while only
-  IBD is subscribed, wrong as soon as the control point / status are (needed for the control
-  point fixes above).
 - **Replacing the trainer leaves the old one running.** `connect_to_device` clears
   `Slot<Trainer>` but doesn't stop a running workout (it keeps the old `Arc<RideController>`),
   cancel the old IBD stream, or disconnect the old peripheral.
-- **Stream tasks see cancellation only on the next message**
-  (`device_context.rs:329`, `fitness_machine_service.rs:334`). `FmsProvider`'s task
-  (`fms_provider.rs:73`) only checks its token after the channel closes.
+- **Stream tasks see cancellation only on the next message** (`device_context.rs:329`).
+  `FmsProvider`'s task (`fms_provider.rs:73`) only checks its token after the channel closes.
 - **Inconsistent lock order in `FitnessMachineService`** (latent deadlock): `send_command`
   holds `has_control` (read) then locks `control_point`/`peripheral`; `request_control` holds
   those and then takes `has_control` (write). Masked today by `RideController`'s mutex.
