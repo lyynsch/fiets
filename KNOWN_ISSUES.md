@@ -34,8 +34,6 @@ Details and suggested fixes in `docs/ARCHITECTURE_REVIEW.md` §3.
   cancel the old IBD stream, or disconnect the old peripheral.
 - **Stream tasks see cancellation only on the next message** (`device_context.rs:329`).
   `FmsProvider`'s task (`fms_provider.rs:73`) only checks its token after the channel closes.
-- `DeviceContext` locks the adapter across `connect()` (`device_context.rs:242`).
-  `start_scan`/`start_event_listener` use `try_lock` and fail spuriously while it's held.
 - **The Indoor Bike Data stream doesn't survive a reconnect.** A reconnect clears the
   subscriptions (`FitnessMachineService::connect`), and the control point is re-subscribed on
   its next use, but the running IBD task keeps the old notification stream. Restart the stream
