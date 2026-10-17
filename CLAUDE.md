@@ -70,7 +70,8 @@ emitter task in `lib.rs`, which calls `handle.emit(EVENT, payload)`. The fronten
   Background tasks report errors as the `APP_ERROR` event. `cargo clippy` denies
   `unwrap`/`expect`/`panic!` outside tests.
 - Unit tests cover error, state, workout parser, block instructions, ride data, the workout
-  ticker (`WorkoutController` against a recording `PowerTarget`, paused tokio time), and the
+  ticker (`WorkoutController` against a recording `PowerTarget`, paused tokio time), the link
+  supervisor (reconnect/backoff against a fake `Link`), and the
   FTMS protocol (`bluetooth/fms/`: Indoor Bike Data, control point payloads/responses, status,
   advertisement, byte helpers). Control point behaviour is tested against
   `fms/testing.rs::SimulatedTrainer`, a spec-checking server double behind the

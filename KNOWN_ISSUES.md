@@ -17,11 +17,3 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   bytes from a trainer that sends it.
 - Only the power target is checked against Feature (`0x2ACC`) and clamped to its Supported
   Range. Speed, incline, resistance and cadence targets are sent unchecked (golden rule 7).
-
-## Async runtime / lifecycle
-
-Details and suggested fixes in `docs/ARCHITECTURE_REVIEW.md` §3.
-
-- **Nothing reconnects on its own.** After a link loss the Indoor Bike Data task waits for the
-  next `FitnessMachineService::connect`, which only happens on the next control point command
-  (e.g. the workout's next target power). Without a running workout ride data stays gone.
