@@ -8,7 +8,9 @@ use futures::{Stream, StreamExt};
 use serde::Serialize;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{mpsc::Sender, watch, Mutex};
+use tokio::time;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -24,6 +26,7 @@ use super::feature::{
     parse_features, parse_supported_power_range, FitnessMachineFeatures, SupportedPowerRange,
 };
 use super::indoor_bike_data::{parse_indoor_bike_data, IndoorBikeData, IndoorBikeDataAssembler};
+use super::link_supervisor::Link;
 use super::uuids::{
     FITNESS_MACHINE_SERVICE_UUID, FMC_CONTROL_POINT_UUID, FMC_FEATURES_UUID,
     FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID, FMC_SUPPORTED_POWER_RANGE_UUID,
@@ -38,6 +41,12 @@ const SUBSCRIBABLE_CHARACTERISTICS: [Uuid; 3] = [
     FMC_STATUS_UUID,
     FMC_CONTROL_POINT_UUID,
 ];
+
+/**
+ * How long the Indoor Bike Data task waits before subscribing again when its stream ended or a
+ * subscribe failed without a reconnect in between.
+ */
+const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Serialize, Debug)]
 pub enum TrainingSessionStatus {
@@ -131,6 +140,8 @@ pub struct FitnessMachineService {
     control_point_listener: Arc<Mutex<Option<CancellationToken>>>,
     // Counts successful connects, so streams know when to subscribe again.
     link: Arc<watch::Sender<u64>>,
+    // Held for a whole connect, so concurrent reconnects don't reset each other's link state.
+    connecting: Arc<Mutex<()>>,
 }
 
 impl FitnessMachineService {
@@ -160,10 +171,12 @@ impl FitnessMachineService {
             subscriptions: Arc::new(Mutex::new(Vec::new())),
             control_point_listener: Arc::new(Mutex::new(None)),
             link: Arc::new(watch::channel(0).0),
+            connecting: Arc::new(Mutex::new(())),
         })
     }
 
     pub async fn connect(&self) -> Result<(), ConnectionError> {
+        let _connecting = self.connecting.lock().await;
         // If the state can't be read, try connecting anyway.
         if self.is_connected().await {
             log::info!(target: &FMS_LOGGER_TARGET, "Device already connected.");
@@ -341,8 +354,10 @@ impl FitnessMachineService {
 
     /**
      * Subscribes to Indoor Bike Data and sends every complete record, mapped, to `sender`
-     * until `token` is cancelled. After a reconnect (`connect`) the task subscribes again, since
-     * subscriptions and the notification stream don't survive the link.
+     * until `token` is cancelled. Subscribes again after every reconnect, since subscriptions
+     * and the notification stream don't survive the link. Reconnecting is the link
+     * supervisor's job (`link_supervisor.rs`, started by `Trainer::setup`) or a control point
+     * command's.
      */
     // TODO use trait instead of generic fn?
     pub async fn get_indoor_bike_data<
@@ -363,28 +378,43 @@ impl FitnessMachineService {
         tokio::spawn(async move {
             let mut stream = Some(first_stream);
             loop {
-                let reconnected = match stream.take() {
-                    Some(stream) => tokio::select! {
-                        _ = token.cancelled() => break,
-                        _ = forward_indoor_bike_data(stream, &mapper, &tx) => false,
-                        changed = link.changed() => match changed {
-                            Ok(()) => true,
-                            Err(_) => break,
-                        },
-                    },
-                    None => false,
-                };
-
-                if !reconnected {
-                    log::info!(target: &FMS_LOGGER_TARGET, "No indoor bike data stream, waiting for a reconnect");
+                let mut reconnected = false;
+                if let Some(current) = stream.take() {
                     tokio::select! {
                         _ = token.cancelled() => break,
-                        changed = link.changed() => if changed.is_err() { break },
+                        _ = forward_indoor_bike_data(current, &mapper, &tx) => {
+                            log::info!(target: &FMS_LOGGER_TARGET, "Indoor bike data stream ended");
+                        }
+                        changed = link.changed() => match changed {
+                            Ok(()) => reconnected = true,
+                            Err(_) => break,
+                        },
                     }
                 }
 
-                log::info!(target: &FMS_LOGGER_TARGET, "Reconnected, subscribing to indoor bike data again");
-                stream = fms.indoor_bike_data_stream().await.ok();
+                // Waits for a reconnect, or retries after a delay if the link stayed up.
+                if !reconnected {
+                    tokio::select! {
+                        _ = token.cancelled() => break,
+                        changed = link.changed() => if changed.is_err() { break },
+                        _ = time::sleep(RESUBSCRIBE_DELAY) => {}
+                    }
+                }
+                if !fms.is_connected().await {
+                    continue;
+                }
+
+                log::info!(target: &FMS_LOGGER_TARGET, "Subscribing to indoor bike data again");
+                let result = tokio::select! {
+                    _ = token.cancelled() => break,
+                    result = fms.indoor_bike_data_stream() => result,
+                };
+                match result {
+                    Ok(new_stream) => stream = Some(new_stream),
+                    Err(e) => {
+                        log::warn!(target: &FMS_LOGGER_TARGET, "Could not subscribe to indoor bike data again: {e}");
+                    }
+                }
             }
             log::debug!(target: &FMS_LOGGER_TARGET, "Stopped the indoor bike data stream");
         });
@@ -575,5 +605,16 @@ impl ControlPointTransport for BleControlPoint {
                 log::error!(target: &FMS_LOGGER_TARGET, "Writing to the control point failed. Error: {e}");
                 ControlPointError::WriteFailed(e.to_string())
             })
+    }
+}
+
+#[async_trait]
+impl Link for FitnessMachineService {
+    async fn is_connected(&self) -> bool {
+        FitnessMachineService::is_connected(self).await
+    }
+
+    async fn connect(&self) -> Result<(), ConnectionError> {
+        FitnessMachineService::connect(self).await
     }
 }

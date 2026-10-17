@@ -5,6 +5,7 @@ pub mod feature;
 pub mod fitness_machine_service;
 pub mod fms_provider;
 pub mod indoor_bike_data;
+pub mod link_supervisor;
 pub mod machine_status;
 pub mod units;
 pub mod uuids;
