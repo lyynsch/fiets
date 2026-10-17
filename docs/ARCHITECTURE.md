@@ -295,11 +295,11 @@ data) until one has FMS, and sets the trainer without touching `Slot<ConnectedFm
 
 ### Ride data
 
-`start_emit_ibd` → `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data`
-subscribes to Indoor Bike Data (if needed), takes the peripheral's `notifications()` stream and
+`start_emit_ibd` → `RideDataProvider::start_stream` connects if needed →
+`FitnessMachineService::get_indoor_bike_data` subscribes to Indoor Bike Data (if needed), takes the peripheral's `notifications()` stream and
 spawns task 7. It skips notifications of other characteristics, parses each one
 (`parse_indoor_bike_data`), merges split records (`IndoorBikeDataAssembler`, §4.19), maps
-complete records to `RideData` and sends them to the ride data channel. Task 3 emits them as
+complete records to `RideData` (stamped with the receive time, ms since the Unix epoch) and sends them to the ride data channel. Task 3 emits them as
 `indoor_bike_data`. `stop_emit_ibd` cancels the token.
 
 ### Control point
@@ -312,15 +312,14 @@ request op code, and map the result code to `ControlPointError`. Task 9 routes i
 `on_indication` and status notifications to `on_status` (Reset / Control Permission Lost clear
 control). A `ControlNotPermitted` response re-requests control once and retries.
 
-`start_stream` currently always fails with `NotInitialized` (see KNOWN_ISSUES).
-
 ### Workout
 
 ```
 parse_workout(file)   WorkoutParser: XML -> Vec<Block>, stored in WorkoutAppState
-start_workout(ftp)    WorkoutController::new(trainer.ride_controller, error sender).start(blocks)
+start_workout(ftp)    rejects ftp 0, then
+                      WorkoutController::new(trainer.ride_controller, error sender).start(blocks, ftp)
                         └ task 8, per block:
-                            convert_to_power_instruction_set(block, step 5 W, DEFAULT_FTP)
+                            convert_to_power_instruction_set(block, step 5 W, ftp)
                             every 1 s tick: apply pause flag (try_recv), set target power when a
                             new instruction starts, count down its duration, next block when done
 pause/resume_workout  send bool on the pause channel (task reads it on the next tick)
@@ -328,7 +327,8 @@ stop_workout          take the controller out of state, abort task 8
 ```
 
 A failed `set_target_power` inside task 8 is logged and sent as `APP_ERROR`. The workout keeps
-running.
+running. `WorkoutController` only sees the `PowerTarget` trait (implemented by `RideController`),
+so tests drive task 8 with a recording target under paused tokio time.
 
 ## Error handling
 
