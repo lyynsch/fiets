@@ -4,9 +4,11 @@ import { listen, Event } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage } from '@/errors';
 
+/** `BluetoothDevice` in src-tauri/src/bluetooth/dto.rs */
 interface BluetoothDevice {
   name: string;
   isConnected: boolean;
+  address: string;
 }
 
 export const DevicePage = () => {
@@ -66,15 +68,19 @@ export const DevicePage = () => {
   }, []);
 
   useEffect(() => {
-    listen('fms_devices_updated', (event: Event<BluetoothDevice[]>) => {
+    const unlisten = listen('fms_devices_updated', (event: Event<BluetoothDevice[]>) => {
       console.log(JSON.stringify(event));
       setDevices(event.payload);
     });
     startScanning();
+    return () => {
+      unlisten.then((f) => f());
+    };
   }, []);
 
+  // Not the address alone: some platforms (macOS) report the same placeholder for every device.
   const deviceList = devices?.map((d) => (
-    <Flex>
+    <Flex key={`${d.address}-${d.name}`}>
       <Text cursor={'pointer'} onClick={() => connectToDevice(d.name)}>
         {d.name}
       </Text>
