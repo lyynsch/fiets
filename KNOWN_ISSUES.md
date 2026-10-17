@@ -22,10 +22,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 Details and suggested fixes in `docs/ARCHITECTURE_REVIEW.md` §3.
 
-- **A finished workout blocks the next one.** When the workout task ends
-  (`workout_controller.rs:151`), `WorkoutAppState.controller` stays `Some` with state
-  `Running`, so `start_workout`/`parse_workout` return `AlreadyRunning` until `stop_workout`.
-  The UI is never told the workout ended.
 - **Nothing reconnects on its own.** After a link loss the Indoor Bike Data task waits for the
   next `FitnessMachineService::connect`, which only happens on the next control point command
   (e.g. the workout's next target power). Without a running workout ride data stays gone.
