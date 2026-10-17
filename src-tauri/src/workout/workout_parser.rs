@@ -72,7 +72,7 @@ impl WorkoutParser {
 
                     if let (Some(duration), Some(power)) = (duration, power) {
                         log::debug!(target: &LOGGER_TARGET, "Add SteadyState");
-                        res.push(Block::SteadyState { duration_ms: WorkoutParser::ms_to_sec(duration), power })
+                        res.push(Block::SteadyState { duration_ms: WorkoutParser::sec_to_ms(duration), power })
                     }
                 }
                 "Ramp" => {
@@ -83,7 +83,7 @@ impl WorkoutParser {
                     if let (Some(duration), Some(power_low), Some(power_high)) = (duration, power_low, power_high) {
                         log::debug!(target: &LOGGER_TARGET,"Add Ramp");
                         res.push(Block::Ramp { 
-                            duration_ms: WorkoutParser::ms_to_sec(duration), 
+                            duration_ms: WorkoutParser::sec_to_ms(duration), 
                             power_low, 
                             power_high 
                         })
@@ -103,9 +103,9 @@ impl WorkoutParser {
                         res.push(Block::Interval { 
                             repeat, 
                             on_power, 
-                            on_duration_ms: WorkoutParser::ms_to_sec(on_duration), 
+                            on_duration_ms: WorkoutParser::sec_to_ms(on_duration), 
                             off_power, 
-                            off_duration_ms: WorkoutParser::ms_to_sec(off_duration) 
+                            off_duration_ms: WorkoutParser::sec_to_ms(off_duration) 
                         });
                     }
                 }
@@ -114,7 +114,7 @@ impl WorkoutParser {
 
                     if let Some(duration) = duration {
                         log::debug!(target: &LOGGER_TARGET, "Add FreeRide");
-                        res.push(Block::FreeRide { duration_ms: WorkoutParser::ms_to_sec(duration) })
+                        res.push(Block::FreeRide { duration_ms: WorkoutParser::sec_to_ms(duration) })
                     }
                 }
                 "textevent" => {
@@ -134,9 +134,9 @@ impl WorkoutParser {
         n.attribute(attr)?.parse::<T>().ok()
     }
 
-    fn ms_to_sec(ms: u64) -> u64 {
+    fn sec_to_ms(sec: u64) -> u64 {
         // The value comes from an untrusted file, so a huge one must not overflow.
-        ms.saturating_mul(1_000)
+        sec.saturating_mul(1_000)
     }
 }
 
