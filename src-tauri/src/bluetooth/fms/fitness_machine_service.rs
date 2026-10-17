@@ -73,14 +73,10 @@ pub async fn find_fitness_machine_service(
     device_context: &DeviceContext,
 ) -> Result<FitnessMachineService, ConnectionError> {
     log::debug!(target: &FMS_LOGGER_TARGET, "Looking for fms...");
-    // Not held while connecting, other commands need the adapter too.
-    let peripherals = {
-        let central = device_context.central.lock().await;
-        central.peripherals().await.map_err(|e| {
-            log::error!(target: &FMS_LOGGER_TARGET, "Could not list peripherals. Error: {e}");
-            ConnectionError::GettingPeripheralsFailed
-        })?
-    };
+    let peripherals = device_context.central.peripherals().await.map_err(|e| {
+        log::error!(target: &FMS_LOGGER_TARGET, "Could not list peripherals. Error: {e}");
+        ConnectionError::GettingPeripheralsFailed
+    })?;
 
     for p in peripherals {
         if !is_indoor_bike(&p).await {
