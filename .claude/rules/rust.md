@@ -5,6 +5,14 @@ paths:
 
 # Rust conventions (src-tauri)
 
+## Before committing
+
+- Run `devtools/verify_backend.sh` before every commit that touches backend code (`src-tauri/`,
+  `Cargo.toml`, `Cargo.lock`) and commit only if it passes. It runs `cargo check`, `cargo clippy`
+  and `cargo test` with `--locked`, after checking for the system libraries. If it fails, fix
+  the cause instead of committing anyway, and don't skip it because a change looks trivial.
+- A clean run doesn't cover BLE behaviour. Say that it wasn't tested on a trainer.
+
 ## Formatting & style
 
 - rustfmt defaults (4-space indent, no `rustfmt.toml`). Existing files aren't all fmt-clean, so
