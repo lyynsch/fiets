@@ -25,6 +25,8 @@ pub enum WorkoutError {
     NotRunning,
     #[error("No workout selected.")]
     NoWorkoutSelected,
+    #[error("The FTP must be greater than 0 W.")]
+    InvalidFtp,
 }
 
 /**
@@ -71,6 +73,10 @@ pub async fn start_workout(
     trainer: State<'_, Slot<Trainer>>,
     app_errors: State<'_, AppErrorChannel>,
 ) -> AppResult<()> {
+    if base_ftp == 0 {
+        return Err(WorkoutError::InvalidFtp.into());
+    }
+
     let mut current_state = workout_state.lock().await;
     if current_state.controller.is_some() {
         return Err(WorkoutError::AlreadyRunning.into());
@@ -80,12 +86,12 @@ pub async fn start_workout(
 
     let trainer = trainer.get().await.ok_or(AppError::NoTrainer)?;
 
-    log::debug!(target: &LOGGER_TARGET, "Starting workout with a starting power of {base_ftp} watts.");
+    log::debug!(target: &LOGGER_TARGET, "Starting workout with an FTP of {base_ftp} W.");
 
     let mut workout_controller =
         WorkoutController::new(trainer.ride_controller, app_errors.sender.clone());
     workout_controller
-        .start(current_state.workout_blocks.clone())
+        .start(current_state.workout_blocks.clone(), base_ftp)
         .await;
     current_state.controller = Some(workout_controller);
     Ok(())

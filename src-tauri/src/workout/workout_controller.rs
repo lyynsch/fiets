@@ -1,7 +1,7 @@
 use super::workout_parser::{Block, WorkoutParser};
 use crate::{
     error::AppError,
-    ride::ride_controller::{self, RideController}, 
+    ride::ride_controller::{RideController, RideControllerError},
     workout::block_instructions::{convert_to_power_instruction_set, BlockInstructions}
 };
 
@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, RwLock}
 };
 
-use tauri::State;
+use async_trait::async_trait;
 use tokio::{
     sync::mpsc, 
     time::{interval, Duration},
@@ -50,9 +50,24 @@ enum WorkoutState {
     Stopped
 }
 
+/**
+ * Where a workout sends its target power: the `RideController` in the app, a recorder in tests.
+ */
+#[async_trait]
+pub trait PowerTarget: Send + Sync + std::fmt::Debug {
+    async fn set_target_power(&self, power: u16) -> Result<(), RideControllerError>;
+}
+
+#[async_trait]
+impl PowerTarget for RideController {
+    async fn set_target_power(&self, power: u16) -> Result<(), RideControllerError> {
+        RideController::set_target_power(self, power).await
+    }
+}
+
 #[derive(Debug)]
 pub struct WorkoutController {
-    ride_controller: Arc<RideController>,
+    ride_controller: Arc<dyn PowerTarget>,
     errors: mpsc::Sender<AppError>,
     state: WorkoutState,
     data: Option<SharedState>
@@ -64,12 +79,11 @@ pub struct WorkoutController {
 impl WorkoutController {
     const POWER_STEP_WIDTH: u16 = 5;
     const TICK_INTERVAL_MS: u64 = 1_000; // 1 sec
-    const DEFAULT_FTP: u16 = 180;
 
     /**
      * `errors` receives the failures of the running workout, which the frontend gets as APP_ERROR.
      */
-    pub fn new(ride_controller: Arc<RideController>, errors: mpsc::Sender<AppError>) -> Self {
+    pub fn new(ride_controller: Arc<dyn PowerTarget>, errors: mpsc::Sender<AppError>) -> Self {
         WorkoutController {
             ride_controller,
             errors,
@@ -78,7 +92,10 @@ impl WorkoutController {
         }
     }
 
-    pub async fn start(&mut self, workout: Vec<Block>) {
+    /**
+     * Runs the blocks in a background task. Block powers are fractions of `ftp` (W).
+     */
+    pub async fn start(&mut self, workout: Vec<Block>, ftp: u16) {
         if self.state == WorkoutState::Running {
             log::trace!(target: &LOGGER_TARGET, "Already running");
             return;
@@ -93,7 +110,7 @@ impl WorkoutController {
         let task = tokio::spawn(async move {
             let mut is_paused = false;
             for block in workout {
-                let BlockInstructions { total_duration, mut power_values } = convert_to_power_instruction_set(&block, WorkoutController::POWER_STEP_WIDTH, WorkoutController::DEFAULT_FTP);
+                let BlockInstructions { total_duration, mut power_values } = convert_to_power_instruction_set(&block, WorkoutController::POWER_STEP_WIDTH, ftp);
 
                 let mut stream = IntervalStream::new(interval(Duration::from_millis(WorkoutController::TICK_INTERVAL_MS)));
                 let mut elapsed_ms: u64 = 0;
@@ -200,5 +217,97 @@ impl WorkoutController {
 
         self.data = Option::None;
         self.state = WorkoutState::Idle;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::Mutex;
+    use tokio::time::Instant;
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn scales_blocks_by_the_given_ftp() {
+        let target = RecordingTarget::new();
+        let mut controller = WorkoutController::new(target.clone(), error_channel().0);
+
+        controller.start(vec![steady(2, 0.5), steady(1, 1.0)], 250).await;
+        finish(&mut controller).await;
+
+        assert_eq!(target.powers().await, vec![125, 250]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sets_the_next_block_after_the_previous_one() {
+        let target = RecordingTarget::new();
+        let mut controller = WorkoutController::new(target.clone(), error_channel().0);
+
+        controller.start(vec![steady(3, 0.5), steady(1, 1.0)], 200).await;
+        finish(&mut controller).await;
+
+        let times = target.times().await;
+        assert_eq!(times.len(), 2);
+        assert!(times[1] - times[0] >= Duration::from_secs(3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reports_failed_target_power_as_app_error() {
+        let target = RecordingTarget::failing();
+        let (errors, mut error_rx) = error_channel();
+        let mut controller = WorkoutController::new(target, errors);
+
+        controller.start(vec![steady(1, 0.5)], 200).await;
+        finish(&mut controller).await;
+
+        assert!(matches!(error_rx.try_recv(), Ok(AppError::RideController(_))));
+    }
+
+    #[derive(Debug)]
+    struct RecordingTarget {
+        calls: Mutex<Vec<(u16, Instant)>>,
+        fail: bool,
+    }
+
+    impl RecordingTarget {
+        fn new() -> Arc<RecordingTarget> {
+            Arc::new(RecordingTarget { calls: Mutex::new(vec![]), fail: false })
+        }
+
+        fn failing() -> Arc<RecordingTarget> {
+            Arc::new(RecordingTarget { calls: Mutex::new(vec![]), fail: true })
+        }
+
+        async fn powers(&self) -> Vec<u16> {
+            self.calls.lock().await.iter().map(|(power, _)| *power).collect()
+        }
+
+        async fn times(&self) -> Vec<Instant> {
+            self.calls.lock().await.iter().map(|(_, time)| *time).collect()
+        }
+    }
+
+    #[async_trait]
+    impl PowerTarget for RecordingTarget {
+        async fn set_target_power(&self, power: u16) -> Result<(), RideControllerError> {
+            self.calls.lock().await.push((power, Instant::now()));
+            if self.fail {
+                return Err(RideControllerError::NotInitialized);
+            }
+            Ok(())
+        }
+    }
+
+    fn steady(duration_sec: u64, power: f64) -> Block {
+        Block::SteadyState { duration_ms: duration_sec * 1_000, power }
+    }
+
+    fn error_channel() -> (mpsc::Sender<AppError>, mpsc::Receiver<AppError>) {
+        mpsc::channel(8)
+    }
+
+    async fn finish(controller: &mut WorkoutController) {
+        let data = controller.data.take().unwrap();
+        data.handle.await.unwrap();
     }
 }
