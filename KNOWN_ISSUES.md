@@ -23,8 +23,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## App / IPC
 
-- **Ride data stream can't start.** `RideDataProvider::intialize` (`ride_data_provider.rs:62`)
-  is never called, so `start_stream` always returns `NotInitialized`.
 - **Base FTP is ignored.** `start_workout(base_ftp)` (`workout/commands.rs:69`) only logs it.
   `workout_controller.rs:99` scales every block by the hard-coded `DEFAULT_FTP` (180 W).
 - `workout_parser.rs`: `ms_to_sec` actually converts seconds to milliseconds
