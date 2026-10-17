@@ -1,4 +1,7 @@
-use crate::bluetooth::device_context::{self, DeviceContext, DeviceInfo};
+use crate::bluetooth::connectivity::ConnectionError;
+use crate::bluetooth::device_context::{self, get_or_create_context, DeviceContext, DeviceInfo};
+use crate::error::{AppError, AppResult};
+use crate::state::Slot;
 use btleplug::api::CentralEvent;
 use std::sync::Arc;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
@@ -8,6 +11,20 @@ use tokio_util::sync::CancellationToken;
 use super::uuids::FITNESS_MACHINE_SERVICE_UUID;
 
 static FMS_LOGGER_TARGET: &str = "FMS PROVIDER";
+
+/**
+ * Returns the FMS provider, creating it (and the device context it needs) on first use.
+ */
+pub async fn get_or_create_provider(
+    slot: &Slot<FmsProvider>,
+    device_context: &Slot<DeviceContext>,
+) -> AppResult<FmsProvider> {
+    slot.get_or_try_init(|| async {
+        let device_context = get_or_create_context(device_context).await?;
+        Ok::<_, AppError>(FmsProvider::new(device_context))
+    })
+    .await
+}
 
 #[derive(Debug, Clone)]
 pub struct FmsProvider {
@@ -26,7 +43,7 @@ impl FmsProvider {
     pub async fn start_fms_discovery(
         &self,
         device_event_handler: Sender<DeviceInfo>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ConnectionError> {
         let mut token_opt = self.token.write().await;
         if token_opt.is_some() {
             log::debug!(target: &FMS_LOGGER_TARGET, "Token already set, already scanning");
@@ -46,8 +63,9 @@ impl FmsProvider {
 
         let context = self.device_context.lock().await;
         if let Err(e) = context.start_event_listener().await {
-            log::debug!("Failed to start FMS discovery. {:?}", e);
-            return Err(String::from("Failed to start device event listener"));
+            log::debug!(target: &FMS_LOGGER_TARGET, "Failed to start FMS discovery. {:?}", e);
+            *self.token.write().await = None;
+            return Err(e);
         }
 
         let t = token.child_token();
@@ -74,25 +92,17 @@ impl FmsProvider {
         Ok(())
     }
 
-    pub async fn stop_fms_discovery(&self) -> Result<(), ()> {
+    pub async fn stop_fms_discovery(&self) {
         log::debug!(target: &FMS_LOGGER_TARGET, "Cancelling fms discovery");
 
-        let mut token_opt = self.token.write().await;
-        if token_opt.is_none() {
+        let Some(token) = self.token.write().await.take() else {
             log::debug!(target: &FMS_LOGGER_TARGET, "Cannot cancel, no token is set");
-            return Ok(());
-        }
-
-        let token = token_opt.clone().unwrap();
+            return;
+        };
         token.cancel();
-        *token_opt = Option::None;
-        drop(token_opt);
-        drop(token);
 
         let context = self.device_context.lock().await;
-        let _ = context.stop_event_listener().await;
-
-        Ok(())
+        context.stop_event_listener().await;
     }
 
     async fn add_sender(&self, tx: Sender<DeviceInfo>) {

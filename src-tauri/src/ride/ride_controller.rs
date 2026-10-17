@@ -1,14 +1,16 @@
 use std::sync::Arc;
 
 use num_traits::ToBytes;
+use thiserror::Error;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::bluetooth::{
+    connectivity::ConnectionError,
     device_context::DeviceContext,
     fms::{
         control_point::{
-            convert_to_payload, FMControlPointOpCode, FMS_PAUSE_OP_CODE, FMS_RESUME_OP_CODE,
-            FMS_START_OP_CODE, FMS_STOP_OP_CODE,
+            convert_to_payload, ControlPointError, FMControlPointOpCode, FMS_PAUSE_OP_CODE,
+            FMS_RESUME_OP_CODE, FMS_START_OP_CODE, FMS_STOP_OP_CODE,
         },
         fitness_machine_service::FitnessMachineService,
     },
@@ -16,13 +18,18 @@ use crate::bluetooth::{
 
 const LOGGER_TARGET: &str = "RideController";
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum RideControllerError {
+    #[error("Ride controller error: {0}")]
     Unknown(String),
-    InitializationFailure,
+    #[error("The ride controller is not initialized.")]
     NotInitialized,
+    #[error("Could not set the target value.")]
     SettingTargetError,
-    CommandFailed,
+    #[error(transparent)]
+    Connection(#[from] ConnectionError),
+    #[error(transparent)]
+    ControlPoint(#[from] ControlPointError),
 }
 
 #[derive(Debug)]
@@ -42,23 +49,20 @@ impl RideController {
     pub async fn initialize(&self) -> Result<(), RideControllerError> {
         let fms = self.fitness_machine_service.lock().await;
 
-        fms.connect().await.unwrap();
-        match fms.request_control().await {
-            Ok(_) => {
-                let mut is_initialized = self.is_initialized.write().await;
-                *is_initialized = true;
-                Ok(())
-            }
-            Err(_) => {
-                log::error!(target: &LOGGER_TARGET, "Requesting control failed");
-                Err(RideControllerError::InitializationFailure)
-            }
+        fms.connect().await?;
+        if let Err(e) = fms.request_control().await {
+            log::error!(target: &LOGGER_TARGET, "Requesting control failed: {e}");
+            return Err(e.into());
         }
+
+        let mut is_initialized = self.is_initialized.write().await;
+        *is_initialized = true;
+        Ok(())
     }
 
     async fn is_initialized(&self) -> bool {
         let is_initialized = self.is_initialized.read().await;
-        is_initialized.clone()
+        *is_initialized
     }
 
     async fn send_command<T: ToBytes>(
@@ -73,13 +77,12 @@ impl RideController {
 
         let fms = self.fitness_machine_service.lock().await;
 
-        match fms.send_command(op_code, value).await {
-            Ok(_) => Ok(()),
-            Err(_) => {
-                log::error!("Could not send command.");
-                Err(RideControllerError::CommandFailed)
-            }
+        if let Err(e) = fms.send_command(op_code, value).await {
+            log::error!(target: &LOGGER_TARGET, "Could not send command: {e}");
+            return Err(e.into());
         }
+
+        Ok(())
     }
 
     pub async fn set_target_incline(&self, target_value: i16) -> Result<(), RideControllerError> {

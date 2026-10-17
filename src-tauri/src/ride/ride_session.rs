@@ -23,11 +23,11 @@ pub struct SectionTargets {
 
 #[derive(Clone, Debug)]
 pub enum RideState {
-    UNDEFINED,
-    READY,
-    RUNNING,
-    PAUSED,
-    STOPPED,
+    Undefined,
+    Ready,
+    Running,
+    Paused,
+    Stopped,
 }
 
 #[derive(Debug, Clone)]
@@ -48,7 +48,7 @@ impl Ride {
         drop(start_timestamp);
 
         let mut state = self.state.write().await;
-        *state = RideState::RUNNING;
+        *state = RideState::Running;
     }
 
     pub async fn stop(&self) {
@@ -58,6 +58,6 @@ impl Ride {
         drop(end_timestamp);
 
         let mut state = self.state.write().await;
-        *state = RideState::STOPPED;
+        *state = RideState::Stopped;
     }
 }

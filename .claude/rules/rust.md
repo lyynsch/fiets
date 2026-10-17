@@ -5,31 +5,54 @@ paths:
 
 # Rust conventions (src-tauri)
 
+## Before committing
+
+- Run `devtools/verify_backend.sh` before every commit that touches backend code (`src-tauri/`,
+  `Cargo.toml`, `Cargo.lock`) and commit only if it passes. It runs `cargo check`, `cargo clippy`
+  and `cargo test` with `--locked`, after checking for the system libraries. If it fails, fix
+  the cause instead of committing anyway, and don't skip it because a change looks trivial.
+- A clean run doesn't cover BLE behaviour. Say that it wasn't tested on a trainer.
+
 ## Formatting & style
 
 - rustfmt defaults (4-space indent, no `rustfmt.toml`). Existing files aren't all fmt-clean, so
   format only files you touched (`rustfmt --edition 2021 <file>`) to keep diffs reviewable.
+  rustfmt follows `mod` declarations, so running it on `lib.rs` or a `mod.rs` formats every
+  child module too. Don't, unless you mean to.
 - Doc comments on commands/init functions use the existing `/** ... */` style. Match the file.
 - Never `println!`/`eprintln!` outside tests. Use `log::{debug,info,warn,error}!`. Modules define
   a `LOGGER_TARGET` constant; pass it as `target:` when the module has one.
 
 ## Errors
 
-- Commands return `Result<T, String>` (or a `Serialize` error enum) so the frontend receives a
-  message. Do not add new `Result<(), ()>` commands or swallow errors as `Ok(())`.
-- Module error enums are named `{Thing}Error` (e.g. `RideControllerError`, `ControlPointError`).
-- No `unwrap()`/`panic!` in command paths or spawned tasks. Log and return an error instead.
-  Existing `unwrap()`s on `emit` are known debt; don't copy them.
+- Commands return `AppResult<T>` (`error.rs`). The frontend receives `{ kind, message }`.
+  Don't return `String`, `()`, or `Box<dyn Error>` errors, and don't swallow errors as `Ok(())`.
+- Module error enums are named `{Thing}Error` (e.g. `RideControllerError`, `ControlPointError`),
+  derive `thiserror::Error` with a user-readable `#[error(...)]` message, and wrap the error
+  they came from (`#[from]` or a `String` with its text) instead of dropping it.
+- A new module error gets a `#[from]` variant and a `kind()` arm in `AppError`, plus the same
+  kind in `AppErrorKind` (`src/errors.ts`).
+- No `unwrap()`/`expect()`/`panic!`/`todo!` outside tests. `[lints.clippy]` in
+  `src-tauri/Cargo.toml` denies them (tests are allowed via `clippy.toml`). Use `?`, `let ... else`,
+  `.get()` instead of indexing untrusted data, and checked/saturating arithmetic on values from
+  files or BLE packets.
+- A spawned task has no caller to return an error to. Log it, and if the user should know,
+  send an `AppError` to `AppErrorChannel` (emitted as `APP_ERROR`, see `WorkoutController`).
+  Log `emit` failures instead of unwrapping them.
+- A panic that slips through ends only its task (the app keeps running). The panic hook in
+  `lib.rs` logs it. That is a last resort, not error handling.
 
 ## Async, state & concurrency
 
 - Async runtime is tokio via `tauri::async_runtime::spawn`. Use `tokio::sync::{Mutex, RwLock}`
   (not `std::sync`) for anything held across `.await`.
-- Shared services are wrapped as `Arc<Mutex<T>>` and registered with `handle.manage(...)`.
-  `State<'_, T>` panics if `T` was never managed, so check whether the type is managed lazily
-  (e.g. after `init_fms`) and handle the "not initialized" case via `handle.try_state::<T>()`.
+- Manage all state in `setup`. `handle.manage` silently ignores a second call for the same
+  type, so never call it from a command. A service that can be missing or replaced goes in a
+  `Slot<T>` (`state.rs`). Commands take `State<'_, Slot<T>>` and turn an empty slot into an
+  `AppError` (`slot.get().await.ok_or(AppError::NoTrainer)?`).
+- `handle.state::<T>()` panics when `T` isn't managed. Prefer `State<'_, T>` command arguments.
 - Don't hold a state lock across long BLE operations if other commands need the same lock.
-- Avoid `Box::leak` (one exists in `workout/commands.rs`, known debt).
+- Avoid `Box::leak`.
 
 ## IPC types
 

@@ -2,6 +2,7 @@ import { Box, Button, Flex, Heading, Text } from '@chakra-ui/react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, Event } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { errorMessage } from '@/errors';
 
 interface BluetoothDevice {
   name: string;
@@ -23,21 +24,23 @@ export const DevicePage = () => {
     isScanning.current = true;
     invoke('start_fms_device_listener')
       .then(() => console.log('Started device listener'))
-      .catch(() => console.log('Failed start listening'))
+      .catch((e) => console.error(`Failed to start listening. ${errorMessage(e)}`))
       .finally(() => (isScanning.current = false));
   }, []);
 
   const stopScanning = useCallback(() => {
     invoke('stop_fms_device_listener')
       .then(() => 'Stopped device listener')
-      .catch(() => console.log('Failed stop listening'));
+      .catch((e) => console.error(`Failed to stop listening. ${errorMessage(e)}`));
   }, []);
 
   const getDevices = useCallback(() => {
-    invoke('get_fms_devices').then((d: unknown) => {
-      setDevices(d as BluetoothDevice[]);
-      console.log('devices', d);
-    });
+    invoke('get_fms_devices')
+      .then((d: unknown) => {
+        setDevices(d as BluetoothDevice[]);
+        console.log('devices', d);
+      })
+      .catch((e) => console.error(`Failed to get devices. ${errorMessage(e)}`));
   }, []);
 
   const initFms = useCallback(() => {
@@ -46,7 +49,7 @@ export const DevicePage = () => {
         console.log('Initialized FMS state');
       })
       .catch((e) => {
-        console.error(`Failed to init fms ${e}`);
+        console.error(`Failed to init fms. ${errorMessage(e)}`);
       });
   }, []);
 
@@ -58,7 +61,7 @@ export const DevicePage = () => {
     isConnecting.current = true;
     invoke('connect_to_device', { name })
       .then(() => setConnectedDevice(name))
-      .catch((message) => console.error(message))
+      .catch((e) => console.error(`Failed to connect. ${errorMessage(e)}`))
       .finally(() => (isConnecting.current = false));
   }, []);
 

@@ -1,0 +1,52 @@
+use std::sync::Arc;
+
+use tokio::sync::{mpsc::Sender, Mutex};
+
+use crate::bluetooth::fms::fitness_machine_service::FitnessMachineService;
+
+use super::{
+    ride_controller::{RideController, RideControllerError},
+    ride_data::RideData,
+    ride_data_provider::RideDataProvider,
+};
+
+const LOGGER_TARGET: &str = "Trainer";
+
+/**
+ * The services for the trainer in use. They are created and replaced together (in a
+ * `Slot<Trainer>`), so commands never see a half set up trainer.
+ */
+#[derive(Debug, Clone)]
+pub struct Trainer {
+    pub fms: FitnessMachineService,
+    pub ride_data_provider: RideDataProvider,
+    pub ride_controller: Arc<RideController>,
+}
+
+impl Trainer {
+    /**
+     * Creates the ride services for a fitness machine and requests control over it.
+     */
+    pub async fn setup(
+        fms: FitnessMachineService,
+        ride_data_sender: Sender<RideData>,
+    ) -> Result<Trainer, RideControllerError> {
+        let ride_data_provider = RideDataProvider::new(
+            Arc::new(Mutex::new(fms.clone())),
+            Arc::new(Mutex::new(ride_data_sender)),
+        );
+
+        let ride_controller = RideController::new(Mutex::new(fms.clone()));
+        if let Err(e) = ride_controller.initialize().await {
+            log::warn!(target: &LOGGER_TARGET, "Failed to initialize ride controller: {e}");
+            return Err(e);
+        }
+
+        log::debug!(target: &LOGGER_TARGET, "Trainer set up.");
+        Ok(Trainer {
+            fms,
+            ride_data_provider,
+            ride_controller: Arc::new(ride_controller),
+        })
+    }
+}

@@ -3,53 +3,35 @@
 #![cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
 
 mod bluetooth;
+mod error;
 mod events;
 mod ride;
+mod state;
 mod workout;
 
 use bluetooth::{
     commands::{
-        connect_to_device, create_fms_for_connected_device, get_connected_fms_device, get_fms_devices, start_fms_device_listener, stop_fms_device_listener
-    }, device_context::{
-        try_create_context, 
-        DeviceContext, 
-        DeviceInfo
-    }, dto::BluetoothDevice, fms::{
-        control_point::FMControlPointOpCode, fitness_machine_service::find_fitness_machine_service, fms_provider::FmsProvider, indoor_bike_data::IndoorBikeData, uuids::FMC_INDOOR_BIKE_DATA_UUID
-    }
-};
-use events::{DEVICE_INFO, RIDE_DATA};
-use log::LevelFilter;
-use ride::{
-    ride_controller::RideController, 
-    ride_data_provider::RideDataProvider,
-    ride_data::RideData
-};
-use std::{
-    borrow::{Borrow, BorrowMut},
-    error::Error,
-    process::exit,
-    sync::Arc,
-};
-use tokio::{
-    sync::{
-        mpsc::{channel, Receiver, Sender},
-        Mutex, RwLock,
+        connect_to_device, create_fms_for_connected_device, get_connected_fms_device,
+        get_fms_devices, start_fms_device_listener, stop_fms_device_listener, ConnectedFmsDevice,
     },
-    time::error::Elapsed,
+    device_context::{get_or_create_context, DeviceContext, DeviceInfo},
+    fms::{fitness_machine_service::find_fitness_machine_service, fms_provider::FmsProvider},
+};
+use error::{AppError, AppResult};
+use events::{APP_ERROR, DEVICE_INFO, RIDE_DATA};
+use log::LevelFilter;
+use ride::{ride_data::RideData, trainer::Trainer};
+use state::Slot;
+use tokio::sync::{
+    mpsc::{channel, Sender},
+    Mutex,
 };
 
-use tauri::{async_runtime::handle, AppHandle, Emitter as _, Manager, State};
+use tauri::{Emitter as _, Manager, State};
 use tauri_plugin_log::{self, Target, TargetKind};
-use tokio_util::sync::CancellationToken;
 
 use workout::commands::{
-    parse_workout, 
-    pause_workout,
-    resume_workout,
-    start_workout, 
-    stop_workout,
-    WorkoutAppStateInner
+    parse_workout, pause_workout, resume_workout, start_workout, stop_workout, WorkoutAppStateInner,
 };
 
 /**
@@ -57,43 +39,45 @@ use workout::commands::{
  * sending commands and receiving notifications works
  */
 #[tauri::command(async)]
-async fn start_emit_ibd(data_provider: State<'_, RideDataProvider>) -> Result<(), ()> {
-    data_provider.start_stream().await;
+async fn start_emit_ibd(trainer: State<'_, Slot<Trainer>>) -> AppResult<()> {
+    let trainer = trainer.get().await.ok_or(AppError::NoTrainer)?;
+    trainer.ride_data_provider.start_stream().await?;
     Ok(())
 }
 
 #[tauri::command(async)]
-async fn stop_emit_ibd(data_provider: State<'_, RideDataProvider>) -> Result<(), ()> {
-    data_provider.stop_stream().await;
+async fn stop_emit_ibd(trainer: State<'_, Slot<Trainer>>) -> AppResult<()> {
+    if let Some(trainer) = trainer.get().await {
+        trainer.ride_data_provider.stop_stream().await;
+    }
     Ok(())
 }
 
 #[tauri::command(async)]
-async fn set_target_power(power: u16, controller: State<'_, RideController>) -> Result<(), ()> {
-    match controller.set_target_power(power).await {
-        Ok(_) => {
-            log::info!("Successfully set target power");
-            Ok(())
-        }
-        Err(_) => {
-            log::info!("Failed to set target power");
-            Ok(())
-        }
-    }
+async fn set_target_power(power: u16, trainer: State<'_, Slot<Trainer>>) -> AppResult<()> {
+    let trainer = trainer.get().await.ok_or(AppError::NoTrainer)?;
+    trainer.ride_controller.set_target_power(power).await?;
+    log::info!("Successfully set target power");
+    Ok(())
 }
 
+/**
+ * Looks for a fitness machine among the known peripherals and sets it up as the trainer.
+ */
 #[tauri::command(async)]
-async fn init_fms(handle: AppHandle) -> Result<(), ()> {
-    match init_fitness_machine_service(&handle).await {
-        Ok(_) => {
-            log::info!("Successfully initialized fms");
-            Ok(())
-        }
-        Err(_) => {
-            log::info!("Failed to initialize fms");
-            Ok(())
-        }
-    }
+async fn init_fms(
+    device_context: State<'_, Slot<DeviceContext>>,
+    ride_data: State<'_, RideDataChannel>,
+    trainer: State<'_, Slot<Trainer>>,
+) -> AppResult<()> {
+    let device_context = get_or_create_context(&device_context).await?;
+    let fms = find_fitness_machine_service(&device_context).await?;
+
+    trainer
+        .set(Trainer::setup(fms, ride_data.sender.clone()).await?)
+        .await;
+    log::info!("Successfully initialized fms");
+    Ok(())
 }
 
 //*************************************
@@ -107,113 +91,38 @@ struct DeviceInfoChannel {
     sender: Sender<DeviceInfo>,
 }
 
-//*************************************
-// Init functions
-// ************************************
-
 /**
- * Creates a FitnessMachineService and adds it to the app state.
- * If creating the FitnessMachineService was successful, a RideDataProvider and a
- * RideController are added to the app state.
+ * Errors from background tasks, emitted to the frontend as APP_ERROR
  */
-async fn init_fitness_machine_service(handle: &AppHandle) -> Result<(), Box<dyn Error>> {
-    log::debug!("Initializing fitness machine service.");
-
-    let context = handle.state::<DeviceContext>();
-    let fms = find_fitness_machine_service(&context).await;
-    let rd_channel = handle.state::<RideDataChannel>();
-    match fms {
-        Some(f) => {
-            handle.manage(f.clone());
-            log::info!("Added FMS to state");
-
-            let provider = RideDataProvider::new(
-                Arc::new(Mutex::new(f.clone())),
-                Arc::new(Mutex::new(rd_channel.sender.clone())),
-            );
-            handle.manage(provider);
-            log::debug!("Added RideDataProvider to app state.");
-
-            let ride_controller = RideController::new(Mutex::new(f.clone()));
-            handle.manage(Mutex::new(ride_controller));
-            log::debug!("Added RideController to app state.");
-        }
-        None => {
-            log::debug!("Did not find a fitness machine service on app start up");
-        }
-    }
-
-    Ok(())
+struct AppErrorChannel {
+    sender: Sender<AppError>,
 }
 
 /**
- * Creates all necessary services and adds them to the app state
+ * Panics in spawned tasks don't exit the app, they end the task. Log them through the log
+ * plugin so they show up in the webview console and log output, not only on stderr.
  */
-async fn init_app_state_services(handle: &AppHandle) -> Result<(), Box<dyn Error>> {
-    let context = init_device_context(handle).await?;
-    init_fms_provider(handle, context);
-    Ok(())
-}
-
-/**
- * Creates a DeviceContext and adds it to the app state
- */
-async fn init_device_context(handle: &AppHandle) -> Result<DeviceContext, Box<dyn Error>> {
-    let device_context = try_create_context().await;
-    let context = match device_context {
-        Ok(context) => context,
-        Err(e) => {
-            log::error!("Failed to initialize bluetooth context: {e}");
-            panic!("Could not create device context");
-        }
-    };
-
-    handle.manage(context.clone());
-    log::debug!("Added DeviceContext to app state.");
-    Ok(context)
-}
-
-/**
- * Creates a FmsProvider and adds it to the app state
- */
-fn init_fms_provider(handle: &AppHandle, device_context: DeviceContext) {
-    let fms_provider = FmsProvider::new(device_context);
-    handle.manage(fms_provider);
-    log::debug!("Added FmsProvider to app state.");
-}
-
-async fn start_ride_data_event_emitter(
-    handle: AppHandle,
-    mut ride_data_receiver: Receiver<RideData>,
-    token: CancellationToken,
-) -> Result<(), Box<dyn Error>> {
-    tauri::async_runtime::spawn(async move {
-        loop {
-            if token.is_cancelled() {
-                break;
-            }
-
-            if let Some(ride_data) = ride_data_receiver.recv().await {
-                handle.emit("indoor_bike_data", ride_data).unwrap();
-            }
-        }
-    });
-    Ok(())
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log::error!("Panic: {info}");
+        default_hook(info);
+    }));
 }
 
 /*
 * TODO:
 - add command to disconnect from device
-- clean up error handling
 */
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = fix_path_env::fix();
+    install_panic_hook();
     let (ride_data_sender, mut ride_data_receiver) = channel::<RideData>(32);
     let (device_info_sender, mut device_info_receiver) = channel::<DeviceInfo>(32);
+    let (app_error_sender, mut app_error_receiver) = channel::<AppError>(32);
 
-
-    tauri::Builder::default()
+    let result = tauri::Builder::default()
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
@@ -223,12 +132,11 @@ pub fn run() {
                 .clear_targets()
                 .targets([
                     Target::new(TargetKind::Webview),
-                    Target::new(TargetKind::Stdout)
+                    Target::new(TargetKind::Stdout),
                 ])
                 .build(),
         )
         .setup(move |app| {
-
             // add data to app state
             log::debug!("Initializing app state.");
             app.manage(Mutex::new(WorkoutAppStateInner::default()));
@@ -240,17 +148,40 @@ pub fn run() {
                 sender: device_info_sender.clone(),
             });
 
-            // setup services
-            let app_services_handle = app.handle().clone();
+            app.manage(AppErrorChannel {
+                sender: app_error_sender.clone(),
+            });
 
+            // Services that can be missing (no Bluetooth adapter, no trainer yet) or replaced
+            // live in slots, so commands return an AppError instead of panicking.
+            app.manage(Slot::<DeviceContext>::default());
+            app.manage(Slot::<FmsProvider>::default());
+            app.manage(Slot::<ConnectedFmsDevice>::default());
+            app.manage(Slot::<Trainer>::default());
+
+            // Set up Bluetooth eagerly. If it fails the app keeps running and the next
+            // Bluetooth command tries again.
+            let bluetooth_handle = app.handle().clone();
+            let bluetooth_errors = app_error_sender.clone();
             tauri::async_runtime::spawn(async move {
-                match init_app_state_services(&app_services_handle).await {
-                    Ok(_) => {
-                        log::info!("Initialized app state services");
+                let device_context = bluetooth_handle.state::<Slot<DeviceContext>>();
+                match get_or_create_context(&device_context).await {
+                    Ok(_) => log::info!("Initialized Bluetooth"),
+                    Err(e) => {
+                        log::error!("{e}");
+                        if bluetooth_errors.send(e).await.is_err() {
+                            log::warn!("Could not report the error, error channel closed");
+                        }
                     }
-                    Err(_) => {
-                        log::error!("Could not initialize app state services.");
-                        panic!("Could not initialize app state services.")
+                }
+            });
+
+            // spawn thread for sending errors from background tasks
+            let app_error_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while let Some(app_error) = app_error_receiver.recv().await {
+                    if let Err(e) = app_error_handle.emit(APP_ERROR, &app_error) {
+                        log::error!("Failed to emit app error '{app_error}': {e}");
                     }
                 }
             });
@@ -258,9 +189,9 @@ pub fn run() {
             // spawn thread for sending ride_data
             let ride_data_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                loop {
-                    if let Some(ride_data) = ride_data_receiver.recv().await {
-                        ride_data_handle.emit(RIDE_DATA, ride_data).unwrap();
+                while let Some(ride_data) = ride_data_receiver.recv().await {
+                    if let Err(e) = ride_data_handle.emit(RIDE_DATA, ride_data) {
+                        log::error!("Failed to emit ride data: {e}");
                     }
                 }
             });
@@ -268,13 +199,15 @@ pub fn run() {
             // spawn thread for sending device infos
             let device_info_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                loop {
-                    if let Some(_) = device_info_receiver.recv().await {
-                        log::debug!("Received device info");
-                        let devices = get_fms_devices(device_info_handle.clone()).await;
-                        if let Ok(d) = devices {
-                            let _ = device_info_handle.emit(DEVICE_INFO, &d);
+                while device_info_receiver.recv().await.is_some() {
+                    log::debug!("Received device info");
+                    match get_fms_devices(device_info_handle.clone()).await {
+                        Ok(devices) => {
+                            if let Err(e) = device_info_handle.emit(DEVICE_INFO, &devices) {
+                                log::error!("Failed to emit device info: {e}");
+                            }
                         }
+                        Err(e) => log::warn!("Failed to list devices: {e}"),
                     }
                 }
             });
@@ -297,6 +230,10 @@ pub fn run() {
             resume_workout,
             create_fms_for_connected_device
         ])
-        .run(tauri::generate_context!())
-        .expect("Error while running tauri application");
+        .run(tauri::generate_context!());
+
+    if let Err(e) = result {
+        log::error!("Error while running tauri application: {e}");
+        std::process::exit(1);
+    }
 }
