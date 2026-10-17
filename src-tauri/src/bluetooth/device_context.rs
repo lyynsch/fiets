@@ -85,33 +85,46 @@ async fn has_service(peripheral: &Peripheral, service_uuid: &Uuid) -> bool {
 }
 
 /**
- * The service data a peripheral advertised so far, empty if it can't be read.
+ * The device info for a discovery event, None for other events or if the peripheral has no
+ * properties yet. Properties collect everything the peripheral advertised so far.
  */
-async fn advertised_service_data(
-    central: &Mutex<Adapter>,
-    id: &PeripheralId,
-) -> HashMap<Uuid, Vec<u8>> {
-    let peripheral = match central.lock().await.peripheral(id).await {
+async fn device_info(central: &Adapter, event: CentralEvent) -> Option<DeviceInfo> {
+    let (CentralEvent::DeviceDiscovered(id) | CentralEvent::ServicesAdvertisement { id, .. }) =
+        event
+    else {
+        return None;
+    };
+
+    let peripheral = match central.peripheral(&id).await {
         Ok(peripheral) => peripheral,
         Err(e) => {
-            log::debug!(target: &CONTEXT_LOGGER_TARGET, "No peripheral for advertisement: {e}");
-            return HashMap::new();
+            log::warn!(target: &CONTEXT_LOGGER_TARGET, "Unable to retrieve peripheral data for discovered device: {e}");
+            return None;
         }
     };
 
-    match peripheral.properties().await {
-        Ok(Some(properties)) => properties.service_data,
-        Ok(None) => HashMap::new(),
+    let properties = match peripheral.properties().await {
+        Ok(properties) => properties?,
         Err(e) => {
-            log::debug!(target: &CONTEXT_LOGGER_TARGET, "No properties for peripheral {id:?}: {e}");
-            HashMap::new()
+            log::warn!(target: &CONTEXT_LOGGER_TARGET, "Unable to get properties of peripheral {id:?}: {e}");
+            return None;
         }
-    }
+    };
+
+    Some(DeviceInfo {
+        id,
+        name: properties.local_name,
+        address: properties.address,
+        services: properties.services,
+        service_data: properties.service_data,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceInfo {
     pub id: PeripheralId,
+    pub name: Option<String>,
+    pub address: BDAddr,
     pub services: Vec<Uuid>,
     pub service_data: HashMap<Uuid, Vec<u8>>,
 }
@@ -125,7 +138,8 @@ pub struct DeviceInfo {
 #[derive(Debug, Clone)]
 pub struct DeviceContext {
     manager: Manager,
-    pub central: Arc<Mutex<Adapter>>,
+    // Not locked: btleplug's adapter is a cheap handle and every method takes &self.
+    pub central: Adapter,
 
     is_scanning: Arc<RwLock<bool>>,
     service_data_subs: Arc<Mutex<HashMap<String, Sender<DeviceInfo>>>>,
@@ -136,7 +150,7 @@ impl DeviceContext {
     fn new(manager: Manager, central: Adapter) -> DeviceContext {
         DeviceContext {
             manager,
-            central: Arc::new(Mutex::new(central)),
+            central,
             is_scanning: Arc::new(RwLock::new(false)),
             service_data_subs: Arc::new(Mutex::new(HashMap::new())),
             event_token: Arc::new(RwLock::new(CancellationToken::new())),
@@ -154,15 +168,7 @@ impl DeviceContext {
         }
         drop(is_scanning);
 
-        let central = match self.central.try_lock() {
-            Ok(c) => c,
-            Err(_) => {
-                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Could not get lock");
-                return Err(ConnectionError::StartScanFailed);
-            }
-        };
-
-        match central.start_scan(ScanFilter::default()).await {
+        match self.central.start_scan(ScanFilter::default()).await {
             Ok(_) => {
                 log::debug!(target: &CONTEXT_LOGGER_TARGET, "Central adapter started scanning");
                 let mut is_scanning = self.is_scanning.write().await;
@@ -171,7 +177,6 @@ impl DeviceContext {
                 Ok(())
             }
             Err(e) => {
-                drop(central);
                 log::warn!(target: &CONTEXT_LOGGER_TARGET, "Starting the scan failed: {e}");
                 Err(ConnectionError::StartScanFailed)
             }
@@ -188,9 +193,7 @@ impl DeviceContext {
         }
         drop(is_scanning);
 
-        let central = self.central.lock().await;
-
-        match central.stop_scan().await {
+        match self.central.stop_scan().await {
             Ok(_) => {
                 log::debug!(target: &CONTEXT_LOGGER_TARGET, "Central adapter stopped scanning.");
                 let mut is_scanning = self.is_scanning.write().await;
@@ -213,9 +216,7 @@ impl DeviceContext {
         match self.start_scan().await {
             Ok(_) => {
                 time::sleep(Duration::from_secs(8)).await;
-                // Locked only now: `start_scan` needs the same lock.
-                let central = self.central.lock().await;
-                match central.peripherals().await {
+                match self.central.peripherals().await {
                     Ok(peripherals) => {
                         log::info!(target: &CONTEXT_LOGGER_TARGET, "Found peripherals: {:?}", peripherals.len());
                         Ok(peripherals)
@@ -265,8 +266,7 @@ impl DeviceContext {
         &self,
         device_name: &String,
     ) -> Result<Peripheral, ConnectionError> {
-        let central = self.central.lock().await;
-        let devices = match central.peripherals().await {
+        let devices = match self.central.peripherals().await {
             Ok(d) => d,
             Err(_) => {
                 return Err(ConnectionError::Unknown(String::from(
@@ -316,96 +316,48 @@ impl DeviceContext {
     pub async fn start_event_listener(&self) -> Result<(), ConnectionError> {
         log::debug!(target: &CONTEXT_LOGGER_TARGET, "Start listening to events");
 
-        let new_token = CancellationToken::new();
-        let t = new_token.child_token();
-
-        let mut current_token = self.event_token.write().await;
-        *current_token = new_token;
-        drop(current_token);
+        let token = CancellationToken::new();
+        // A listener that is still running would send every event twice.
+        let previous = std::mem::replace(&mut *self.event_token.write().await, token.clone());
+        previous.cancel();
 
         let subs = self.service_data_subs.lock().await;
         let consumers: Vec<Sender<DeviceInfo>> = subs.clone().into_values().collect();
         drop(subs);
 
-        let central = match self.central.try_lock() {
-            Ok(c) => c,
-            Err(_) => {
-                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Could not get lock");
-                return Err(ConnectionError::Unknown(String::from(
-                    "The Bluetooth adapter is busy.",
-                )));
-            }
-        };
-
-        log::debug!(target: &CONTEXT_LOGGER_TARGET, "Got central");
-        let mut events = central
+        let mut events = self
+            .central
             .events()
             .await
             .map_err(|e| ConnectionError::Unknown(e.to_string()))?;
-        drop(central);
 
         if let Err(e) = self.start_scan().await {
             log::error!(target: &CONTEXT_LOGGER_TARGET, "Could not start scanning {:?}", e);
             return Err(e);
         }
 
-        let central = Arc::clone(&self.central);
+        let central = self.central.clone();
         tokio::spawn(async move {
-            while let Some(event) = events.next().await {
-                if t.is_cancelled() {
-                    log::debug!(target: &CONTEXT_LOGGER_TARGET, "Stop listening for events");
+            loop {
+                let event = tokio::select! {
+                    _ = token.cancelled() => break,
+                    event = events.next() => event,
+                };
+                let Some(event) = event else {
                     break;
-                }
+                };
 
-                match event {
-                    CentralEvent::DeviceDiscovered(id) => {
-                        let central = central.lock().await;
-
-                        let peripheral = match central.peripheral(&id).await {
-                            Ok(peripheral) => peripheral,
-                            Err(e) => {
-                                log::warn!(
-                                    "Unable to retrieve peripheral data for discovered device: {}",
-                                    e
-                                );
-                                continue;
-                            }
-                        };
-
-                        let properties = match peripheral.properties().await {
-                            Ok(properties) => match properties {
-                                Some(properties) => properties,
-                                None => continue,
-                            },
-                            Err(e) => {
-                                log::warn!("Unable to get properties of peripheral {}", e);
-                                continue;
-                            }
-                        };
-
-                        let info = DeviceInfo {
-                            id,
-                            services: properties.services,
-                            service_data: properties.service_data,
-                        };
-                        for c in consumers.clone() {
-                            let _ = c.send(info.clone()).await;
-                        }
+                let Some(info) = device_info(&central, event).await else {
+                    continue;
+                };
+                // Never waits for a slow consumer: that would stall all central events.
+                for c in consumers.iter() {
+                    if let Err(e) = c.try_send(info.clone()) {
+                        log::debug!(target: &CONTEXT_LOGGER_TARGET, "Dropping device info: {e}");
                     }
-                    CentralEvent::ServicesAdvertisement { id, services } => {
-                        let service_data = advertised_service_data(&central, &id).await;
-                        let info = DeviceInfo {
-                            id,
-                            services,
-                            service_data,
-                        };
-                        for c in consumers.clone() {
-                            let _ = c.send(info.clone()).await;
-                        }
-                    }
-                    _ => {}
                 }
             }
+            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Stopped listening for events");
         });
 
         Ok(())

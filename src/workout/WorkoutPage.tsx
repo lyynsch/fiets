@@ -1,7 +1,8 @@
 import { Flex, Heading, NumberInput, Button, Field } from '@chakra-ui/react';
 import { WorkoutSelection } from './WorkoutSelection';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { errorMessage } from '@/errors';
 
 type WorkoutSettingsProps = {
@@ -47,6 +48,14 @@ export const WorkoutPage = () => {
   const [isWorkoutValid, setIsWorkoutValid] = useState(false);
   const [status, setStatus] = useState<WorkoutStatus>('idle');
   const [baseFtp, setBaseFtp] = useState(100);
+
+  // Sent by the backend when all blocks are done (WORKOUT_FINISHED in src-tauri/src/events.rs).
+  useEffect(() => {
+    const unlisten = listen('workout_finished', () => setStatus('idle'));
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, []);
 
   const startWorkout = useCallback(() => {
     invoke('start_workout', { baseFtp })

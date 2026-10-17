@@ -12,13 +12,16 @@ mod workout;
 use bluetooth::{
     commands::{
         connect_to_device, create_fms_for_connected_device, get_connected_fms_device,
-        get_fms_devices, start_fms_device_listener, stop_fms_device_listener, ConnectedFmsDevice,
+        get_fms_devices, replace_trainer, start_fms_device_listener, stop_fms_device_listener,
+        ConnectedFmsDevice,
     },
     device_context::{get_or_create_context, DeviceContext, DeviceInfo},
+    device_list::DeviceList,
+    dto::BluetoothDevice,
     fms::{fitness_machine_service::find_fitness_machine_service, fms_provider::FmsProvider},
 };
 use error::{AppError, AppResult};
-use events::{APP_ERROR, DEVICE_INFO, RIDE_DATA};
+use events::{APP_ERROR, DEVICE_INFO, RIDE_DATA, WORKOUT_FINISHED};
 use log::LevelFilter;
 use ride::{ride_data::RideData, trainer::Trainer};
 use state::Slot;
@@ -27,11 +30,13 @@ use tokio::sync::{
     Mutex,
 };
 
+use btleplug::{api::Peripheral as _, platform::PeripheralId};
 use tauri::{Emitter as _, Manager, State};
 use tauri_plugin_log::{self, Target, TargetKind};
 
 use workout::commands::{
-    parse_workout, pause_workout, resume_workout, start_workout, stop_workout, WorkoutAppStateInner,
+    parse_workout, pause_workout, resume_workout, start_workout, stop_running_workout,
+    stop_workout, WorkoutAppState, WorkoutAppStateInner,
 };
 
 /**
@@ -69,13 +74,15 @@ async fn init_fms(
     device_context: State<'_, Slot<DeviceContext>>,
     ride_data: State<'_, RideDataChannel>,
     trainer: State<'_, Slot<Trainer>>,
+    workout_state: State<'_, WorkoutAppState>,
 ) -> AppResult<()> {
     let device_context = get_or_create_context(&device_context).await?;
     let fms = find_fitness_machine_service(&device_context).await?;
 
-    trainer
-        .set(Trainer::setup(fms, ride_data.sender.clone()).await?)
-        .await;
+    // Stopped first, so it doesn't send targets while the new trainer requests control.
+    stop_running_workout(&workout_state).await;
+    let new_trainer = Trainer::setup(fms, ride_data.sender.clone()).await?;
+    replace_trainer(&trainer, &workout_state, Some(new_trainer)).await;
     log::info!("Successfully initialized fms");
     Ok(())
 }
@@ -96,6 +103,27 @@ struct DeviceInfoChannel {
  */
 struct AppErrorChannel {
     sender: Sender<AppError>,
+}
+
+/**
+ * Sent when a workout ran all its blocks, emitted to the frontend as WORKOUT_FINISHED
+ */
+struct WorkoutFinishedChannel {
+    sender: Sender<()>,
+}
+
+/**
+ * Whether the peripheral is the one the trainer is connected to.
+ */
+async fn is_trainer_device(trainer: Option<&Trainer>, id: &PeripheralId) -> bool {
+    let Some(trainer) = trainer else {
+        return false;
+    };
+
+    match trainer.fms.get_connected_device().await {
+        Some(device) => device.id() == *id,
+        None => false,
+    }
 }
 
 /**
@@ -121,6 +149,7 @@ pub fn run() {
     let (ride_data_sender, mut ride_data_receiver) = channel::<RideData>(32);
     let (device_info_sender, mut device_info_receiver) = channel::<DeviceInfo>(32);
     let (app_error_sender, mut app_error_receiver) = channel::<AppError>(32);
+    let (workout_finished_sender, mut workout_finished_receiver) = channel::<()>(4);
 
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_fs::init())
@@ -150,6 +179,9 @@ pub fn run() {
 
             app.manage(AppErrorChannel {
                 sender: app_error_sender.clone(),
+            });
+            app.manage(WorkoutFinishedChannel {
+                sender: workout_finished_sender.clone(),
             });
 
             // Services that can be missing (no Bluetooth adapter, no trainer yet) or replaced
@@ -186,6 +218,15 @@ pub fn run() {
                 }
             });
 
+            let workout_finished_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while workout_finished_receiver.recv().await.is_some() {
+                    if let Err(e) = workout_finished_handle.emit(WORKOUT_FINISHED, ()) {
+                        log::error!("Failed to emit workout finished: {e}");
+                    }
+                }
+            });
+
             // spawn thread for sending ride_data
             let ride_data_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -196,18 +237,20 @@ pub fn run() {
                 }
             });
 
-            // spawn thread for sending device infos
+            // Keeps the list of discovered devices and emits it when it changes.
             let device_info_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                while device_info_receiver.recv().await.is_some() {
-                    log::debug!("Received device info");
-                    match get_fms_devices(device_info_handle.clone()).await {
-                        Ok(devices) => {
-                            if let Err(e) = device_info_handle.emit(DEVICE_INFO, &devices) {
-                                log::error!("Failed to emit device info: {e}");
-                            }
-                        }
-                        Err(e) => log::warn!("Failed to list devices: {e}"),
+                let mut devices = DeviceList::new();
+                while let Some(info) = device_info_receiver.recv().await {
+                    let trainer = device_info_handle.state::<Slot<Trainer>>().get().await;
+                    let is_connected = is_trainer_device(trainer.as_ref(), &info.id).await;
+                    let device = BluetoothDevice::new(info.name, is_connected, info.address);
+                    if !devices.update(info.id, device) {
+                        continue;
+                    }
+
+                    if let Err(e) = device_info_handle.emit(DEVICE_INFO, devices.devices()) {
+                        log::error!("Failed to emit device info: {e}");
                     }
                 }
             });
