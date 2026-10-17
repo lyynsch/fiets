@@ -21,11 +21,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   `DeviceInfo` doesn't carry service data, so it can't use the Indoor Bike bit like
   `find_fitness_machine_service` does.
 
-## App / IPC
-
-- **Base FTP is ignored.** `start_workout(base_ftp)` (`workout/commands.rs:69`) only logs it.
-  `workout_controller.rs:99` scales every block by the hard-coded `DEFAULT_FTP` (180 W).
-
 ## Async runtime / lifecycle
 
 Details and suggested fixes in `docs/ARCHITECTURE_REVIEW.md` §3.

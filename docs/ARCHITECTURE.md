@@ -316,9 +316,10 @@ control). A `ControlNotPermitted` response re-requests control once and retries.
 
 ```
 parse_workout(file)   WorkoutParser: XML -> Vec<Block>, stored in WorkoutAppState
-start_workout(ftp)    WorkoutController::new(trainer.ride_controller, error sender).start(blocks)
+start_workout(ftp)    rejects ftp 0, then
+                      WorkoutController::new(trainer.ride_controller, error sender).start(blocks, ftp)
                         └ task 8, per block:
-                            convert_to_power_instruction_set(block, step 5 W, DEFAULT_FTP)
+                            convert_to_power_instruction_set(block, step 5 W, ftp)
                             every 1 s tick: apply pause flag (try_recv), set target power when a
                             new instruction starts, count down its duration, next block when done
 pause/resume_workout  send bool on the pause channel (task reads it on the next tick)
@@ -326,7 +327,8 @@ stop_workout          take the controller out of state, abort task 8
 ```
 
 A failed `set_target_power` inside task 8 is logged and sent as `APP_ERROR`. The workout keeps
-running.
+running. `WorkoutController` only sees the `PowerTarget` trait (implemented by `RideController`),
+so tests drive task 8 with a recording target under paused tokio time.
 
 ## Error handling
 
