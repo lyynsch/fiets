@@ -85,6 +85,46 @@ async fn has_service(peripheral: &Peripheral, service_uuid: &Uuid) -> bool {
 }
 
 /**
+ * The device info for a discovery event, None for other events.
+ */
+async fn device_info(central: &Adapter, event: CentralEvent) -> Option<DeviceInfo> {
+    match event {
+        CentralEvent::DeviceDiscovered(id) => {
+            let peripheral = match central.peripheral(&id).await {
+                Ok(peripheral) => peripheral,
+                Err(e) => {
+                    log::warn!(target: &CONTEXT_LOGGER_TARGET, "Unable to retrieve peripheral data for discovered device: {e}");
+                    return None;
+                }
+            };
+
+            let properties = match peripheral.properties().await {
+                Ok(properties) => properties?,
+                Err(e) => {
+                    log::warn!(target: &CONTEXT_LOGGER_TARGET, "Unable to get properties of peripheral {e}");
+                    return None;
+                }
+            };
+
+            Some(DeviceInfo {
+                id,
+                services: properties.services,
+                service_data: properties.service_data,
+            })
+        }
+        CentralEvent::ServicesAdvertisement { id, services } => {
+            let service_data = advertised_service_data(central, &id).await;
+            Some(DeviceInfo {
+                id,
+                services,
+                service_data,
+            })
+        }
+        _ => None,
+    }
+}
+
+/**
  * The service data a peripheral advertised so far, empty if it can't be read.
  */
 async fn advertised_service_data(central: &Adapter, id: &PeripheralId) -> HashMap<Uuid, Vec<u8>> {
@@ -300,12 +340,10 @@ impl DeviceContext {
     pub async fn start_event_listener(&self) -> Result<(), ConnectionError> {
         log::debug!(target: &CONTEXT_LOGGER_TARGET, "Start listening to events");
 
-        let new_token = CancellationToken::new();
-        let t = new_token.child_token();
-
-        let mut current_token = self.event_token.write().await;
-        *current_token = new_token;
-        drop(current_token);
+        let token = CancellationToken::new();
+        // A listener that is still running would send every event twice.
+        let previous = std::mem::replace(&mut *self.event_token.write().await, token.clone());
+        previous.cancel();
 
         let subs = self.service_data_subs.lock().await;
         let consumers: Vec<Sender<DeviceInfo>> = subs.clone().into_values().collect();
@@ -324,59 +362,23 @@ impl DeviceContext {
 
         let central = self.central.clone();
         tokio::spawn(async move {
-            while let Some(event) = events.next().await {
-                if t.is_cancelled() {
-                    log::debug!(target: &CONTEXT_LOGGER_TARGET, "Stop listening for events");
+            loop {
+                let event = tokio::select! {
+                    _ = token.cancelled() => break,
+                    event = events.next() => event,
+                };
+                let Some(event) = event else {
                     break;
-                }
+                };
 
-                match event {
-                    CentralEvent::DeviceDiscovered(id) => {
-                        let peripheral = match central.peripheral(&id).await {
-                            Ok(peripheral) => peripheral,
-                            Err(e) => {
-                                log::warn!(
-                                    "Unable to retrieve peripheral data for discovered device: {}",
-                                    e
-                                );
-                                continue;
-                            }
-                        };
-
-                        let properties = match peripheral.properties().await {
-                            Ok(properties) => match properties {
-                                Some(properties) => properties,
-                                None => continue,
-                            },
-                            Err(e) => {
-                                log::warn!("Unable to get properties of peripheral {}", e);
-                                continue;
-                            }
-                        };
-
-                        let info = DeviceInfo {
-                            id,
-                            services: properties.services,
-                            service_data: properties.service_data,
-                        };
-                        for c in consumers.clone() {
-                            let _ = c.send(info.clone()).await;
-                        }
-                    }
-                    CentralEvent::ServicesAdvertisement { id, services } => {
-                        let service_data = advertised_service_data(&central, &id).await;
-                        let info = DeviceInfo {
-                            id,
-                            services,
-                            service_data,
-                        };
-                        for c in consumers.clone() {
-                            let _ = c.send(info.clone()).await;
-                        }
-                    }
-                    _ => {}
+                let Some(info) = device_info(&central, event).await else {
+                    continue;
+                };
+                for c in consumers.iter() {
+                    let _ = c.send(info.clone()).await;
                 }
             }
+            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Stopped listening for events");
         });
 
         Ok(())
