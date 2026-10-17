@@ -17,12 +17,9 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   bytes from a trainer that sends it.
 - Feature (`0x2ACC`) and Supported Power Range (`0x2AD8`) aren't read (golden rule 7). Targets
   outside the trainer's range fail with `InvalidParameter` instead of being clamped.
-
-### Discovery
-
-- `fitness_machine_service.rs:39`: connects to every known peripheral to probe for FTMS. §3.1
-  intends clients to filter on the advertised service data (Indoor Bike bit 5) before
-  connecting.
+- The FMS discovery filter (`FmsProvider`) still matches on the advertised service UUID only.
+  `DeviceInfo` doesn't carry service data, so it can't use the Indoor Bike bit like
+  `find_fitness_machine_service` does.
 
 ## App / IPC
 
@@ -51,8 +48,7 @@ Details and suggested fixes in `docs/ARCHITECTURE_REVIEW.md` §3.
   cancel the old IBD stream, or disconnect the old peripheral.
 - **Stream tasks see cancellation only on the next message** (`device_context.rs:329`).
   `FmsProvider`'s task (`fms_provider.rs:73`) only checks its token after the channel closes.
-- `DeviceContext` locks the adapter across `connect()` (`device_context.rs:242`) and
-  `find_fitness_machine_service` across probing every peripheral (`fitness_machine_service.rs:57`).
+- `DeviceContext` locks the adapter across `connect()` (`device_context.rs:242`).
   `start_scan`/`start_event_listener` use `try_lock` and fail spuriously while it's held.
 - **The Indoor Bike Data stream doesn't survive a reconnect.** A reconnect clears the
   subscriptions (`FitnessMachineService::connect`), and the control point is re-subscribed on
