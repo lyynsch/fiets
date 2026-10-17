@@ -43,7 +43,7 @@ pub const FMCONTROL_POINT_SUCCESS: u8 = 0x80;
  */
 #[repr(u8)]
 pub enum FMControlPointResult {
-    RFU = 0x00,
+    Rfu = 0x00,
     Success = 0x01,
     OpCodeNotSupported = 0x02,
     InvalidParameter = 0x03,

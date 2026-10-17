@@ -23,11 +23,11 @@ use super::uuids::{
 
 #[derive(Clone, Serialize, Debug)]
 pub enum TrainingSessionStatus {
-    RFU = 0,
-    READY,
-    RUNNING,
-    PAUSED,
-    STOPPED,
+    Rfu = 0,
+    Ready,
+    Running,
+    Paused,
+    Stopped,
 }
 
 pub async fn find_fms_in_peripheral(peripheral: &Peripheral) -> Option<FitnessMachineService> {
