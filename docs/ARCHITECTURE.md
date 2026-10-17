@@ -55,7 +55,7 @@ src-tauri/src/
     device_context.rs     DeviceContext: btleplug Manager + Adapter, scanning, central events
     connectivity.rs       ConnectionError, SubscriptionError
     dto.rs                BluetoothDevice (IPC payload)
-    byte_utility.rs       little-endian helpers
+    byte_utility.rs       little-endian helpers, ByteReader (bounds-checked cursor)
     utils.rs              peripheral name helper
     fms/
       fitness_machine_service.rs  FitnessMachineService: GATT connection, subscribe,
@@ -63,7 +63,7 @@ src-tauri/src/
                                   FMS discovery (find_fms_in_peripheral, find_fitness_machine_service)
       fms_provider.rs     FmsProvider: filters central events down to FMS devices
       control_point.rs    op codes, payload encoding, ControlPointError
-      indoor_bike_data.rs Indoor Bike Data parser
+      indoor_bike_data.rs Indoor Bike Data parser, split-record assembler
       uuids.rs, units.rs  UUID constants, unit type aliases (Power, Speed, ...)
   ride/
     trainer.rs            Trainer = FMS + RideDataProvider + RideController
@@ -205,7 +205,7 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 4 | DEVICE_INFO emitter | `setup` (`lib.rs:201`) | `tauri::async_runtime` | app exit | channel never closes |
 | 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:327`) | `tokio::spawn` | next event after cancel | `CancellationToken` (checked per event) |
 | 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:72`) | `tauri::async_runtime` | its channel closes | channel close, then token |
-| 7 | Indoor Bike Data stream | `FitnessMachineService::get_indoor_bike_data` (`fitness_machine_service.rs:333`) | `tokio::spawn` | next notification after cancel | `CancellationToken` (checked per notification) |
+| 7 | Indoor Bike Data stream | `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | cancel or stream end | `CancellationToken` (`select!`) |
 | 8 | Workout ticker | `WorkoutController::start` (`workout_controller.rs:93`) | `tokio::spawn` | all blocks done | `JoinHandle::abort` |
 
 Only task 8 keeps its `JoinHandle`. Tasks 5–7 are detached and stop cooperatively.
@@ -286,9 +286,10 @@ one has FMS and sets the trainer without touching `Slot<ConnectedFmsDevice>`.
 
 `start_emit_ibd` → `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data`
 subscribes to Indoor Bike Data (if needed), takes the peripheral's `notifications()` stream and
-spawns task 7. Each notification is parsed (`parse_indoor_bike_data`), mapped to `RideData` and
-sent to the ride data channel, and task 3 emits it as `indoor_bike_data`. `stop_emit_ibd` cancels
-the token.
+spawns task 7. It skips notifications of other characteristics, parses each one
+(`parse_indoor_bike_data`), merges split records (`IndoorBikeDataAssembler`, §4.19), maps
+complete records to `RideData` and sends them to the ride data channel. Task 3 emits them as
+`indoor_bike_data`. `stop_emit_ibd` cancels the token.
 
 `start_stream` currently always fails with `NotInitialized` (see KNOWN_ISSUES).
 
