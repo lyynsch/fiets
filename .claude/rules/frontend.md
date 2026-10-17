@@ -17,18 +17,16 @@ paths:
 
 ## Chakra UI
 
-- The project is **mid-migration from v2 to v3** (see root CLAUDE.md). Before writing Chakra
-  code, check `package.json` for the installed version and use that version's API. Don't mix
-  v2 props (`colorScheme`, `isDisabled`, `spacing`) with v3 props (`colorPalette`, `disabled`,
-  `gap`) in one change.
+- Chakra UI **v3**. Don't use v2 APIs: `colorPalette` not `colorScheme`, `disabled` not
+  `isDisabled`, `gap` not `spacing`, compound components (`Field.Root`, `Stat.Root`,
+  `NumberInput.Root`) not `FormControl`/`StatLabel`, and `asChild` not `as={RouterLink}`.
 - Use Chakra style props / layout components (`Flex`, `Grid`, `Box`) instead of new CSS files.
-- Reusable Chakra snippets live in `src/components/ui/`.
+- Reusable Chakra snippets live in `src/components/ui/` (import as `@/components/ui/...`).
 
 ## Talking to Rust
 
 - Commands: `invoke` from `@tauri-apps/api/core`. Wrap calls that fetch data in TanStack Query
-  (`@tanstack/react-query`, never the legacy `react-query` package) instead of ad-hoc
-  `useState` + `useEffect`.
+  (`@tanstack/react-query`) instead of ad-hoc `useState` + `useEffect`.
 - Command names are snake_case strings matching the Rust fn. Argument keys are camelCase.
 - Events: `listen` from `@tauri-apps/api/event`. **Always** unlisten on cleanup:
   ```ts
