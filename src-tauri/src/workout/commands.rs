@@ -1,147 +1,131 @@
-use std::{
-    error::Error, 
-    path::Path
-};
+use std::path::Path;
 
-use tauri::{AppHandle, Manager as _};
+use serde::Serialize;
+use tauri::State;
+use thiserror::Error;
 use tokio::sync::Mutex;
 
-use crate::{ride::ride_controller::RideController, workout::{workout_controller::WorkoutController, workout_parser::WorkoutParser}};
+use crate::{
+    error::{AppError, AppResult},
+    ride::trainer::Trainer,
+    state::Slot,
+    workout::{workout_controller::WorkoutController, workout_parser::WorkoutParser},
+    AppErrorChannel,
+};
 
 use super::workout_parser::Block;
 
 const LOGGER_TARGET: &str = "WorkoutCommands";
 
+#[derive(Debug, Clone, Serialize, Error)]
+pub enum WorkoutError {
+    #[error("A workout is already running.")]
+    AlreadyRunning,
+    #[error("No workout is running.")]
+    NotRunning,
+    #[error("No workout selected.")]
+    NoWorkoutSelected,
+}
+
+/**
+ * The selected workout and, while one runs, its controller
+ */
 #[derive(Default)]
 pub struct WorkoutAppStateInner {
     workout_blocks: Vec<Block>,
-    is_running: bool,
+    controller: Option<WorkoutController>,
 }
 
 pub type WorkoutAppState = Mutex<WorkoutAppStateInner>;
-type WorkoutControllerState = Mutex<WorkoutController>;
 
-async fn try_parse(file: &Path) -> Result<Vec<Block>, ()> {
-    let parser = WorkoutParser::new();
-    let workout = parser.parse(file);
-    match workout {
-        Ok(blocks) => {
-            return Ok(blocks);
-        },
-        Err(e) => {
-            log::debug!(target: &LOGGER_TARGET, "Failed to parse workout file {e}");
-            return Err(());
-        }
-    }
-}
-
-/** 
+/**
  * Parse a selected workout file
  */
 #[tauri::command(async)]
 pub async fn parse_workout(
     file: &Path,
-    handle: AppHandle
-) -> Result<Vec<Block>, String> {
-    log::debug!("Selected workout file path {}", file.display());
+    workout_state: State<'_, WorkoutAppState>,
+) -> AppResult<Vec<Block>> {
+    log::debug!(target: &LOGGER_TARGET, "Selected workout file path {}", file.display());
 
-    let current_state = handle.state::<WorkoutAppState>();
-    let mut current_state = current_state.lock().await;
-
-    if current_state.is_running {
-        return Err(String::from("A workout is currently in progress."));
+    let mut current_state = workout_state.lock().await;
+    if current_state.controller.is_some() {
+        return Err(WorkoutError::AlreadyRunning.into());
     }
 
-    let parse_result = try_parse(&file).await;
-    match parse_result {
-        Ok(blocks) => {
-            current_state.workout_blocks = blocks.clone();
-            return Ok(blocks);
-        },
-        Err(_) => {
-            return Err(String::from("Failed to parse workout file."));
-        }
-    }
+    let blocks = WorkoutParser::new().parse(file).inspect_err(|e| {
+        log::debug!(target: &LOGGER_TARGET, "Failed to parse workout file: {e}");
+    })?;
+
+    current_state.workout_blocks = blocks.clone();
+    Ok(blocks)
 }
 
 /**
  * Starts a workout with the previously parsed workout file and the given ftp
  */
 #[tauri::command(async)]
-pub async fn start_workout(base_ftp: u16, handle: AppHandle) -> Result<(), String> {
-    let current_state = handle.state::<WorkoutAppState>();
-    let mut current_state = current_state.lock().await;
-    if current_state.is_running {
-        return Err(String::from("A workout is already running."));
-    } else if current_state.workout_blocks.len() == 0 {
-        return Err(String::from("No workout selected."));
+pub async fn start_workout(
+    base_ftp: u16,
+    workout_state: State<'_, WorkoutAppState>,
+    trainer: State<'_, Slot<Trainer>>,
+    app_errors: State<'_, AppErrorChannel>,
+) -> AppResult<()> {
+    let mut current_state = workout_state.lock().await;
+    if current_state.controller.is_some() {
+        return Err(WorkoutError::AlreadyRunning.into());
+    } else if current_state.workout_blocks.is_empty() {
+        return Err(WorkoutError::NoWorkoutSelected.into());
     }
+
+    let trainer = trainer.get().await.ok_or(AppError::NoTrainer)?;
 
     log::debug!(target: &LOGGER_TARGET, "Starting workout with a starting power of {base_ftp} watts.");
 
-    let x = Box::leak(Box::new(handle.clone()));
-    let ride_controller  = x.state::<Mutex<RideController>>().clone();
-    let mut workout_controller = WorkoutController::new(ride_controller);
-    match workout_controller.start(current_state.workout_blocks.clone()).await {
-        Ok(_) => { 
-            handle.manage(Mutex::new(workout_controller));
-            current_state.is_running = true;
-            return Ok(());
-        },
-        Err(_) => {
-            current_state.is_running = false;
-            return Err(String::from("Failed to start workout."));
-        },
-    };
+    let mut workout_controller =
+        WorkoutController::new(trainer.ride_controller, app_errors.sender.clone());
+    workout_controller
+        .start(current_state.workout_blocks.clone())
+        .await;
+    current_state.controller = Some(workout_controller);
+    Ok(())
 }
 
 /**
  * Stops a workout
  */
 #[tauri::command(async)]
-pub async fn stop_workout(handle: AppHandle) -> Result<(), String> {
-    let current_state = handle.state::<WorkoutAppState>();
-    let mut current_state = current_state.lock().await;
+pub async fn stop_workout(workout_state: State<'_, WorkoutAppState>) -> AppResult<()> {
+    let mut current_state = workout_state.lock().await;
+    let mut controller = current_state
+        .controller
+        .take()
+        .ok_or(WorkoutError::NotRunning)?;
 
-    if !current_state.is_running {
-        return Err(String::from("No workout is running."));
-    } 
-
-    let controller = handle.state::<WorkoutControllerState>();
-    let mut controller = controller.lock().await;
     controller.stop().await;
-
-    current_state.is_running = false;
     Ok(())
 }
 
 #[tauri::command(async)]
-pub async fn pause_workout(handle: AppHandle) -> Result<(), String> {
-    let current_state = handle.state::<WorkoutAppState>();
-    let current_state = current_state.lock().await;
+pub async fn pause_workout(workout_state: State<'_, WorkoutAppState>) -> AppResult<()> {
+    let mut current_state = workout_state.lock().await;
+    let controller = current_state
+        .controller
+        .as_mut()
+        .ok_or(WorkoutError::NotRunning)?;
 
-    if !current_state.is_running {
-        return Err(String::from("No workout is running."));
-    } 
-
-    let controller = handle.state::<WorkoutControllerState>();
-    let mut controller = controller.lock().await;
     controller.pause().await;
-
     Ok(())
 }
 
 #[tauri::command(async)]
-pub async fn resume_workout(handle: AppHandle) -> Result<(), String> {
-    let current_state = handle.state::<WorkoutAppState>();
-    let current_state = current_state.lock().await;
+pub async fn resume_workout(workout_state: State<'_, WorkoutAppState>) -> AppResult<()> {
+    let mut current_state = workout_state.lock().await;
+    let controller = current_state
+        .controller
+        .as_mut()
+        .ok_or(WorkoutError::NotRunning)?;
 
-    if !current_state.is_running {
-        return Err(String::from("No workout is running."));
-    } 
-    let controller = handle.state::<WorkoutControllerState>();
-    let mut controller = controller.lock().await;
     controller.resume().await;
-
     Ok(())
 }

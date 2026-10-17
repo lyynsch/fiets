@@ -43,7 +43,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   Supplement defines s16, so Instantaneous/Average Power are read one byte off whenever a
   trainer includes resistance. Verify against captured bytes from a real trainer.
 - `indoor_bike_data.rs:173`: speed `/ 100` truncates to whole km/h.
-- No bounds checks: a short notification panics on `data[idx]`.
 - Split records (More Data = 1, §4.19) are treated as full records, and missing fields become 0.
 
 ### Control point payloads
@@ -62,22 +61,18 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## App / IPC
 
-- **State type mismatch.** `RideController` is managed as `Mutex<RideController>`
-  (`src-tauri/src/lib.rs:138`, `bluetooth/commands.rs` `create_fms_for_connected_device`), but
-  `set_target_power` (`lib.rs:72`) still reads `State<'_, RideController>`, so it panics when
-  invoked.
-- **Base FTP is ignored.** `start_workout(base_ftp)` (`workout/commands.rs:71`) only logs it.
-  `workout_controller.rs:94` scales every block by the hard-coded `DEFAULT_FTP` (180 W).
-- `workout_parser.rs`: `ms_to_sec` actually converts seconds to milliseconds (`* 1_000`). The
-  result is right, the name is backwards.
-- `workout/commands.rs:82`: `Box::leak` of the `AppHandle` on every workout start.
-- `lib.rs:60,66,72,86`: commands return `Result<(), ()>` and report failures as `Ok(())`, so the
-  frontend never sees errors.
-- `lib.rs:167`, `:253`: `panic!` if Bluetooth init fails, e.g. with no adapter.
-  `lib.rs:197`, `:263`: `emit(...).unwrap()` inside spawned tasks.
+- **Ride data stream can't start.** `RideDataProvider::intialize` (`ride_data_provider.rs:62`)
+  is never called, so `start_stream` always returns `NotInitialized`.
+- **Base FTP is ignored.** `start_workout(base_ftp)` (`workout/commands.rs:69`) only logs it.
+  `workout_controller.rs:99` scales every block by the hard-coded `DEFAULT_FTP` (180 W).
+- `workout_parser.rs`: `ms_to_sec` actually converts seconds to milliseconds
+  (`saturating_mul(1_000)`). The result is right, the name is backwards.
 
 ## Frontend
 
 - `src/device/DevicePage.tsx:66`: `listen(...)` is never unlistened, so listeners pile up on
   every mount (twice in StrictMode).
 - `DevicePage.tsx:74`: list items have no `key`. Same in `workout/WorkoutBlocks.tsx:12`.
+- `APP_ERROR` (`src-tauri/src/events.rs`) isn't listened to yet, so errors from background
+  tasks (failed target power during a workout, Bluetooth unavailable at startup) only reach
+  the log. Payload is an `AppError` (`src/errors.ts`).

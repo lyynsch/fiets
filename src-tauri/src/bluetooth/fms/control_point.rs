@@ -5,14 +5,19 @@ use enum_map::Enum;
 use num_traits::ToBytes;
 use serde::Serialize;
 use serde_json::value::Index;
+use thiserror::Error;
 
 use super::fitness_machine_service::FitnessMachineService;
 
-#[derive(Clone, Serialize, Debug)]
+#[derive(Clone, Serialize, Debug, Error)]
 pub enum ControlPointError {
+    #[error("Trainer control failed: {0}")]
     Unknown(String),
+    #[error("The trainer did not grant control.")]
     NoControl,
+    #[error("Could not connect to the trainer to send a command.")]
     ConnectionError,
+    #[error("Sending the command to the trainer failed.")]
     WriteFailed,
 }
 
@@ -38,7 +43,7 @@ pub const FMCONTROL_POINT_SUCCESS: u8 = 0x80;
  */
 #[repr(u8)]
 pub enum FMControlPointResult {
-    RFU = 0x00,
+    Rfu = 0x00,
     Success = 0x01,
     OpCodeNotSupported = 0x02,
     InvalidParameter = 0x03,

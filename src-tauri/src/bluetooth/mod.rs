@@ -4,5 +4,5 @@ pub mod dto;
 pub mod fms;
 
 mod byte_utility;
-mod connectivity;
+pub mod connectivity;
 mod utils;

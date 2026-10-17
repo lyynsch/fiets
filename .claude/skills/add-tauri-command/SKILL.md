@@ -16,16 +16,19 @@ compile error.
     * <What it does>
     */
    #[tauri::command(async)]
-   pub async fn verb_noun(some_arg: u16, handle: AppHandle) -> Result<ReturnType, String> {
+   pub async fn verb_noun(some_arg: u16, trainer: State<'_, Slot<Trainer>>) -> AppResult<ReturnType> {
        ...
    }
    ```
-   - Return `Result<T, String>` (or a `Serialize` error) with a user-readable message.
-   - If it needs a service, take `State<'_, T>` or use `handle.try_state::<T>()` when `T` is
-     only managed lazily (FMS / RideDataProvider / RideController after `init_fms`).
+   - Return `AppResult<T>` (`error.rs`). Module errors convert into `AppError` with `?`. A new
+     error enum needs a `#[from]` variant + `kind()` arm, and the kind in `src/errors.ts`.
+   - If it needs a service, take `State<'_, T>`. Services that can be missing (Bluetooth,
+     the trainer) are `Slot<T>`s: `slot.get().await.ok_or(AppError::NoTrainer)?`.
 2. **Return types** derive `Serialize` with `#[serde(rename_all = "camelCase")]`.
 3. **Register it** in `generate_handler![...]` in `src-tauri/src/lib.rs`.
-4. **Manage any new state** in `.setup(...)` in `lib.rs` (`app.manage(...)`).
+4. **Manage any new state** in `.setup(...)` in `lib.rs` (`app.manage(...)`), never from a
+   command: a second `manage` for the same type is silently ignored. Use a `Slot<T>` if it can
+   be missing or replaced at runtime.
 5. **Events instead of commands?** For streaming data, add a constant to `events.rs`, push into
    an `mpsc` channel, and emit from a task in `lib.rs` (see `RIDE_DATA`).
 6. **Plugin APIs** (fs, dialog, shell) used from JS need a permission in
@@ -41,7 +44,7 @@ compile error.
    const result = await invoke<ReturnType>('verb_noun', { someArg: 42 });
    ```
    Wrap reads in `useQuery` and writes in `useMutation` (`@tanstack/react-query`). Surface
-   errors in the UI.
+   errors in the UI with `errorMessage(e)` from `@/errors` (rejections are `AppError`s).
 10. For events: `listen<Payload>(EVENT_NAME, ...)` inside `useEffect` and return the unlisten.
 11. `npx tsc --noEmit && npm run lint`
 
