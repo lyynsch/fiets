@@ -58,12 +58,13 @@ emitter task in `lib.rs`, which calls `handle.emit(EVENT, payload)`. The fronten
   writing Chakra code that only works in one version.
 - **Two react-query packages** are installed. Use `@tanstack/react-query` (v5). `react-query`
   (v3) is legacy and should not be imported.
-- **Workout commands are not registered yet.** `workout::commands::*` exist but are not in
-  `generate_handler!`, and `WorkoutAppState` is never `manage`d.
 - Tauri v1 → v2 migration: permissions live in `src-tauri/capabilities/migrated.json`.
 - Error handling is inconsistent (`Result<(), ()>`, `Box<dyn Error>`, `String`). See the TODO in
   `lib.rs`. Don't add more `Result<(), ()>`.
 - No tests exist yet.
+- **Known bugs and spec deviations are tracked in `KNOWN_ISSUES.md`.** Read the relevant section
+  before changing an area (the BLE parsing and control point code have several). Remove an
+  entry in the same commit that fixes it, and add new ones you find but don't fix.
 
 ## Where to find more
 
