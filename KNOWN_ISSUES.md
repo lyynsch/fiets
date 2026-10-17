@@ -17,9 +17,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   bytes from a trainer that sends it.
 - Only the power target is checked against Feature (`0x2ACC`) and clamped to its Supported
   Range. Speed, incline, resistance and cadence targets are sent unchecked (golden rule 7).
-- The FMS discovery filter (`FmsProvider`) still matches on the advertised service UUID only.
-  `DeviceInfo` doesn't carry service data, so it can't use the Indoor Bike bit like
-  `find_fitness_machine_service` does.
 
 ## Async runtime / lifecycle
 
