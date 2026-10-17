@@ -40,9 +40,8 @@ paths:
 
 ## BLE / FMS
 
+- Protocol details (byte order, field layouts, control point) are in `.claude/rules/bluetooth.md`.
 - UUIDs belong in `bluetooth/fms/uuids.rs`. Byte parsing helpers belong in `byte_utility.rs`.
-- FMS data is little-endian with flag-dependent field presence (`IndoorBikeDataFlags`). Parsing
-  code must check flags before reading a field, and it's the best place for unit tests.
 
 ## File layout (top-to-bottom reading order)
 

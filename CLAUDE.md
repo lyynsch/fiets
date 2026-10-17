@@ -68,6 +68,9 @@ emitter task in `lib.rs`, which calls `handle.emit(EVENT, payload)`. The fronten
 ## Where to find more
 
 - `.claude/rules/`: coding conventions, scoped to Rust or frontend files
+- `.claude/rules/bluetooth.md`: FTMS protocol guideline (byte order, Indoor Bike Data layout,
+  control point, status), plus where the current code deviates from the spec
+- `docs/FTMS_v1.0.pdf`: the Fitness Machine Service spec itself
 - `.claude/agents/`: subagents (rust-backend, react-frontend, ipc-reviewer)
 - `.claude/skills/add-tauri-command/`: checklist for adding a command end to end
 - `docs/TAURI_REACT_BEST_PRACTICES.md`: long-form background (large, read sections on demand)
