@@ -25,9 +25,3 @@ Details and suggested fixes in `docs/ARCHITECTURE_REVIEW.md` §3.
 - **Nothing reconnects on its own.** After a link loss the Indoor Bike Data task waits for the
   next `FitnessMachineService::connect`, which only happens on the next control point command
   (e.g. the workout's next target power). Without a running workout ride data stays gone.
-
-## Frontend
-
-- Rejected `invoke`s (failed connect, workout start, ...) are only logged with `console.error`.
-  Show them to the user, e.g. with `toaster` from `@/components/ui/toaster` like `App.tsx` does
-  for `APP_ERROR`.

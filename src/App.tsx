@@ -30,8 +30,7 @@ const App = () => {
       templateAreas={`"header"
                       "main"`}
       gridTemplateRows="50px 1fr"
-      h="100vh"
-    >
+      h="100vh">
       <GridItem area="header" w="100vw" paddingLeft={8} paddingTop={4} paddingBottom={4}>
         <Flex columnGap={8}>
           <Center>
