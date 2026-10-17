@@ -26,9 +26,6 @@ Details and suggested fixes in `docs/ARCHITECTURE_REVIEW.md` §3.
   (`workout_controller.rs:151`), `WorkoutAppState.controller` stays `Some` with state
   `Running`, so `start_workout`/`parse_workout` return `AlreadyRunning` until `stop_workout`.
   The UI is never told the workout ended.
-- **Discovery rescans per event.** The `DEVICE_INFO` emitter (`lib.rs:201`) calls
-  `get_fms_devices` (8 s sleep) for every FMS advertisement. It falls behind, and the
-  `send().await`s back up into the central event loop (`device_context.rs:364`).
 - **Replacing the trainer leaves the old one running.** `connect_to_device` clears
   `Slot<Trainer>` but doesn't stop a running workout (it keeps the old `Arc<RideController>`),
   cancel the old IBD stream, or disconnect the old peripheral.
