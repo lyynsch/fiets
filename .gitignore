@@ -35,3 +35,6 @@ target/
 # Claude Code (personal, not shared)
 .claude/settings.local.json
 CLAUDE.local.md
+
+# Bluetooth SIG spec (proprietary, keep local)
+docs/FTMS_v1.0.pdf

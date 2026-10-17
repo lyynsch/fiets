@@ -71,7 +71,10 @@ emitter task in `lib.rs`, which calls `handle.emit(EVENT, payload)`. The fronten
 - `.claude/rules/`: coding conventions, scoped to Rust or frontend files
 - `.claude/rules/bluetooth.md`: FTMS protocol guideline (byte order, Indoor Bike Data layout,
   control point, status), plus where the current code deviates from the spec
-- `docs/FTMS_v1.0.pdf`: the Fitness Machine Service spec itself
+- `docs/FTMS_v1.0.pdf`: the Fitness Machine Service spec itself. It is Bluetooth SIG
+  proprietary, so it's gitignored and not in the repo. Download "Fitness Machine Service 1.0"
+  from https://www.bluetooth.com/specifications/specs/ and save it at that path. If it's
+  missing, rely on `.claude/rules/bluetooth.md` and say when a detail can't be verified.
 - `.claude/agents/`: subagents (rust-backend, react-frontend, ipc-reviewer)
 - `.claude/skills/add-tauri-command/`: checklist for adding a command end to end
 - `docs/TAURI_REACT_BEST_PRACTICES.md`: long-form background (large, read sections on demand)
