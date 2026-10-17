@@ -28,9 +28,6 @@ Details and suggested fixes in `docs/ARCHITECTURE_REVIEW.md` §3.
 
 ## Frontend
 
-- `src/device/DevicePage.tsx:66`: `listen(...)` is never unlistened, so listeners pile up on
-  every mount (twice in StrictMode).
-- `DevicePage.tsx:74`: list items have no `key`. Same in `workout/WorkoutBlocks.tsx:12`.
-- `APP_ERROR` (`src-tauri/src/events.rs`) isn't listened to yet, so errors from background
-  tasks (failed target power during a workout, Bluetooth unavailable at startup) only reach
-  the log. Payload is an `AppError` (`src/errors.ts`).
+- Rejected `invoke`s (failed connect, workout start, ...) are only logged with `console.error`.
+  Show them to the user, e.g. with `toaster` from `@/components/ui/toaster` like `App.tsx` does
+  for `APP_ERROR`.
