@@ -1,8 +1,11 @@
 use std::sync::Arc;
 
 use tokio::sync::{mpsc::Sender, Mutex};
+use tokio_util::sync::CancellationToken;
 
-use crate::bluetooth::fms::fitness_machine_service::FitnessMachineService;
+use crate::bluetooth::fms::{
+    fitness_machine_service::FitnessMachineService, link_supervisor::supervise_link,
+};
 
 use super::{
     ride_controller::{RideController, RideControllerError},
@@ -21,11 +24,14 @@ pub struct Trainer {
     pub fms: FitnessMachineService,
     pub ride_data_provider: RideDataProvider,
     pub ride_controller: Arc<RideController>,
+    // Stops the task that reconnects after a link loss.
+    link_supervisor: CancellationToken,
 }
 
 impl Trainer {
     /**
-     * Creates the ride services for a fitness machine and requests control over it.
+     * Creates the ride services for a fitness machine, requests control over it, and starts
+     * reconnecting automatically whenever the link drops (until `shutdown`).
      */
     pub async fn setup(
         fms: FitnessMachineService,
@@ -42,11 +48,15 @@ impl Trainer {
             return Err(e);
         }
 
+        let link_supervisor = CancellationToken::new();
+        tauri::async_runtime::spawn(supervise_link(fms.clone(), link_supervisor.clone()));
+
         log::debug!(target: &LOGGER_TARGET, "Trainer set up.");
         Ok(Trainer {
             fms,
             ride_data_provider,
             ride_controller: Arc::new(ride_controller),
+            link_supervisor,
         })
     }
 
@@ -55,6 +65,8 @@ impl Trainer {
      * connected (another trainer uses it now), and only this trainer's tasks stop.
      */
     pub async fn shutdown(&self, disconnect: bool) {
+        // Stopped first, or it would reconnect right after the disconnect.
+        self.link_supervisor.cancel();
         self.ride_data_provider.stop_stream().await;
 
         if !disconnect {
