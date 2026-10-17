@@ -1,6 +1,7 @@
 pub mod advertisement;
 pub mod control_point;
 pub mod control_point_client;
+pub mod feature;
 pub mod fitness_machine_service;
 pub mod fms_provider;
 pub mod indoor_bike_data;
