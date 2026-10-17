@@ -79,12 +79,9 @@ impl WorkoutController {
     }
 
     pub async fn start(&mut self, workout: Vec<Block>) {
-        match self.state {
-            WorkoutState::Running { .. } => {
-                log::trace!(target: &LOGGER_TARGET, "Already running");
-                return;
-            },
-            _ => {}
+        if self.state == WorkoutState::Running {
+            log::trace!(target: &LOGGER_TARGET, "Already running");
+            return;
         }
 
         self.state = WorkoutState::Running;
@@ -117,31 +114,28 @@ impl WorkoutController {
 
                     if power_values.is_empty() {
                         // TODO unset target power
-                    } else {
-                        if let Some(instr) = power_values.get(0).as_mut() {
-                            if is_new_instruction {
-                                log::trace!(target: &LOGGER_TARGET, "Setting power to {}", instr.power);
-                                if let Err(e) = ride_controller.set_target_power(instr.power).await {
-                                    log::warn!(target: &LOGGER_TARGET, "Failed to set target power: {e}");
-                                    if errors.send(e.into()).await.is_err() {
-                                        log::warn!(target: &LOGGER_TARGET, "Could not report the error, error channel closed");
-                                    }
+                    } else if let Some(instr) = power_values.first().as_mut() {
+                        if is_new_instruction {
+                            log::trace!(target: &LOGGER_TARGET, "Setting power to {}", instr.power);
+                            if let Err(e) = ride_controller.set_target_power(instr.power).await {
+                                log::warn!(target: &LOGGER_TARGET, "Failed to set target power: {e}");
+                                if errors.send(e.into()).await.is_err() {
+                                    log::warn!(target: &LOGGER_TARGET, "Could not report the error, error channel closed");
                                 }
-                                is_new_instruction = false;
                             }
-
-                            let mut i2 = instr.clone();
-
-                            if i2.duration < WorkoutController::TICK_INTERVAL_MS {
-                                log::trace!(target: &LOGGER_TARGET, "Power instruction done. Removing instruction from set");
-                                power_values.remove(0);
-                                is_new_instruction = true;
-                            } else {
-                                i2.duration -= WorkoutController::TICK_INTERVAL_MS;
-                                power_values[0] = i2.clone();
-                            }
+                            is_new_instruction = false;
                         }
 
+                        let mut i2 = instr.clone();
+
+                        if i2.duration < WorkoutController::TICK_INTERVAL_MS {
+                            log::trace!(target: &LOGGER_TARGET, "Power instruction done. Removing instruction from set");
+                            power_values.remove(0);
+                            is_new_instruction = true;
+                        } else {
+                            i2.duration -= WorkoutController::TICK_INTERVAL_MS;
+                            power_values[0] = i2.clone();
+                        }
                     }
 
                     if elapsed_ms >= total_duration  {

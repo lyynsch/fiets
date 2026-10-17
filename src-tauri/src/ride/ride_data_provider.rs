@@ -89,7 +89,7 @@ impl RideDataProvider {
         let fms = self.fitness_machine_service.lock().await;
         let sender = self.sender.lock().await;
         let mapper = move |data: IndoorBikeData| {
-            return RideData::from(data);
+            RideData::from(data)
         };
 
         if let Err(e) = fms

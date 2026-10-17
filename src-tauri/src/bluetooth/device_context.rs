@@ -67,9 +67,9 @@ async fn has_service(peripheral: &Peripheral, service_uuid: &Uuid) -> bool {
         Ok(props) => {
             if let Some(p) = props {
                 log::info!(target: &CONTEXT_LOGGER_TARGET, "Device: {:?}", p.local_name.unwrap_or(String::from("unknown")),);
-                return p.services.into_iter().any(|s| s == *service_uuid);
+                p.services.into_iter().any(|s| s == *service_uuid)
             } else {
-                return false;
+                false
             }
         }
         Err(e) => {
@@ -77,9 +77,9 @@ async fn has_service(peripheral: &Peripheral, service_uuid: &Uuid) -> bool {
                 target: &CONTEXT_LOGGER_TARGET,
                 "Failed to get properties for peripheral {}, reason: {}",
                 peripheral.address(),
-                e.to_string()
+                e
             );
-            return false;
+            false
         }
     }
 }
@@ -142,12 +142,12 @@ impl DeviceContext {
                 let mut is_scanning = self.is_scanning.write().await;
                 *is_scanning = true;
                 drop(is_scanning);
-                return Ok(());
+                Ok(())
             }
             Err(e) => {
                 drop(central);
                 log::warn!(target: &CONTEXT_LOGGER_TARGET, "Starting the scan failed: {e}");
-                return Err(ConnectionError::StartScanFailed);
+                Err(ConnectionError::StartScanFailed)
             }
         }
     }
@@ -170,11 +170,11 @@ impl DeviceContext {
                 let mut is_scanning = self.is_scanning.write().await;
                 *is_scanning = false;
                 drop(is_scanning);
-                return Ok(());
+                Ok(())
             }
             Err(e) => {
                 log::warn!(target: &CONTEXT_LOGGER_TARGET, "Stopping the scan failed: {e}");
-                return Err(ConnectionError::StopScanFailed);
+                Err(ConnectionError::StopScanFailed)
             }
         }
     }
@@ -192,15 +192,15 @@ impl DeviceContext {
                 match central.peripherals().await {
                     Ok(peripherals) => {
                         log::info!(target: &CONTEXT_LOGGER_TARGET, "Found peripherals: {:?}", peripherals.len());
-                        return Ok(peripherals);
+                        Ok(peripherals)
                     }
                     Err(_) => {
                         log::warn!(target: &CONTEXT_LOGGER_TARGET, "Getting peripherals failed.");
-                        return Err(ConnectionError::GettingPeripheralsFailed);
+                        Err(ConnectionError::GettingPeripheralsFailed)
                     }
                 }
             }
-            Err(e) => return Err(e),
+            Err(e) => Err(e),
         }
     }
 
@@ -216,18 +216,18 @@ impl DeviceContext {
                 let mut d = vec![];
                 let mut stream = stream::iter(devices.into_iter());
                 while let Some(p) = stream.next().await {
-                    if has_service(&p, &service_uuid).await {
+                    if has_service(&p, service_uuid).await {
                         d.push(p);
                     }
                 }
 
-                return Ok(d);
+                Ok(d)
             }
             Err(e) => {
                 log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to find devices, reason: {:?}", e);
-                return Err(ConnectionError::Unknown(String::from(
+                Err(ConnectionError::Unknown(String::from(
                     "Failed to find devices",
-                )));
+                )))
             }
         }
     }
@@ -273,7 +273,7 @@ impl DeviceContext {
             }
         }
 
-        return Err(ConnectionError::DeviceNotFound);
+        Err(ConnectionError::DeviceNotFound)
     }
 
     /**

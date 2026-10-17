@@ -42,10 +42,10 @@ pub fn convert_to_power_instruction_set(block: &Block, power_step_width: u16, ft
             let step_duration = duration / step_count;
 
             let mut power = actual_power_low;
-            total_duration = duration.clone();
+            total_duration = *duration;
 
             for _ in 0..step_count {
-                power_values.push(PowerSetting { power: power.clone(), duration: step_duration.clone() });
+                power_values.push(PowerSetting { power, duration: step_duration });
                 power = if is_rising {
                     power.saturating_add(power_step_width)
                 } else {
@@ -64,7 +64,7 @@ pub fn convert_to_power_instruction_set(block: &Block, power_step_width: u16, ft
                 power_values.push(PowerSetting { power: actual_power_off, duration: *off_duration });
             }
         },
-        Block::FreeRide { duration_ms: duration } => total_duration = duration.clone(),
+        Block::FreeRide { duration_ms: duration } => total_duration = *duration,
     }       
 
     BlockInstructions {
