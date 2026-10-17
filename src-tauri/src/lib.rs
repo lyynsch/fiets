@@ -15,6 +15,8 @@ use bluetooth::{
         get_fms_devices, start_fms_device_listener, stop_fms_device_listener, ConnectedFmsDevice,
     },
     device_context::{get_or_create_context, DeviceContext, DeviceInfo},
+    device_list::DeviceList,
+    dto::BluetoothDevice,
     fms::{fitness_machine_service::find_fitness_machine_service, fms_provider::FmsProvider},
 };
 use error::{AppError, AppResult};
@@ -27,6 +29,7 @@ use tokio::sync::{
     Mutex,
 };
 
+use btleplug::{api::Peripheral as _, platform::PeripheralId};
 use tauri::{Emitter as _, Manager, State};
 use tauri_plugin_log::{self, Target, TargetKind};
 
@@ -96,6 +99,20 @@ struct DeviceInfoChannel {
  */
 struct AppErrorChannel {
     sender: Sender<AppError>,
+}
+
+/**
+ * Whether the peripheral is the one the trainer is connected to.
+ */
+async fn is_trainer_device(trainer: Option<&Trainer>, id: &PeripheralId) -> bool {
+    let Some(trainer) = trainer else {
+        return false;
+    };
+
+    match trainer.fms.get_connected_device().await {
+        Some(device) => device.id() == *id,
+        None => false,
+    }
 }
 
 /**
@@ -196,18 +213,20 @@ pub fn run() {
                 }
             });
 
-            // spawn thread for sending device infos
+            // Keeps the list of discovered devices and emits it when it changes.
             let device_info_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                while device_info_receiver.recv().await.is_some() {
-                    log::debug!("Received device info");
-                    match get_fms_devices(device_info_handle.clone()).await {
-                        Ok(devices) => {
-                            if let Err(e) = device_info_handle.emit(DEVICE_INFO, &devices) {
-                                log::error!("Failed to emit device info: {e}");
-                            }
-                        }
-                        Err(e) => log::warn!("Failed to list devices: {e}"),
+                let mut devices = DeviceList::new();
+                while let Some(info) = device_info_receiver.recv().await {
+                    let trainer = device_info_handle.state::<Slot<Trainer>>().get().await;
+                    let is_connected = is_trainer_device(trainer.as_ref(), &info.id).await;
+                    let device = BluetoothDevice::new(info.name, is_connected, info.address);
+                    if !devices.update(info.id, device) {
+                        continue;
+                    }
+
+                    if let Err(e) = device_info_handle.emit(DEVICE_INFO, devices.devices()) {
+                        log::error!("Failed to emit device info: {e}");
                     }
                 }
             });

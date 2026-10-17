@@ -82,8 +82,8 @@ impl FmsProvider {
 
                 if advertises_indoor_bike(&device_info.service_data, &device_info.services) {
                     log::info!(target: &FMS_LOGGER_TARGET, "Found FMS device {:?}", device_info.id);
-                    if let Err(e) = device_event_handler.send(device_info).await {
-                        log::warn!(target: &FMS_LOGGER_TARGET, "Failed to send device info for device {:?}", e.0.id);
+                    if let Err(e) = device_event_handler.try_send(device_info) {
+                        log::warn!(target: &FMS_LOGGER_TARGET, "Dropping device info: {e}");
                     }
                 }
             }

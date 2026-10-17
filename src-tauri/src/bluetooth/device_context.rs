@@ -85,70 +85,46 @@ async fn has_service(peripheral: &Peripheral, service_uuid: &Uuid) -> bool {
 }
 
 /**
- * The device info for a discovery event, None for other events.
+ * The device info for a discovery event, None for other events or if the peripheral has no
+ * properties yet. Properties collect everything the peripheral advertised so far.
  */
 async fn device_info(central: &Adapter, event: CentralEvent) -> Option<DeviceInfo> {
-    match event {
-        CentralEvent::DeviceDiscovered(id) => {
-            let peripheral = match central.peripheral(&id).await {
-                Ok(peripheral) => peripheral,
-                Err(e) => {
-                    log::warn!(target: &CONTEXT_LOGGER_TARGET, "Unable to retrieve peripheral data for discovered device: {e}");
-                    return None;
-                }
-            };
+    let (CentralEvent::DeviceDiscovered(id) | CentralEvent::ServicesAdvertisement { id, .. }) =
+        event
+    else {
+        return None;
+    };
 
-            let properties = match peripheral.properties().await {
-                Ok(properties) => properties?,
-                Err(e) => {
-                    log::warn!(target: &CONTEXT_LOGGER_TARGET, "Unable to get properties of peripheral {e}");
-                    return None;
-                }
-            };
-
-            Some(DeviceInfo {
-                id,
-                services: properties.services,
-                service_data: properties.service_data,
-            })
-        }
-        CentralEvent::ServicesAdvertisement { id, services } => {
-            let service_data = advertised_service_data(central, &id).await;
-            Some(DeviceInfo {
-                id,
-                services,
-                service_data,
-            })
-        }
-        _ => None,
-    }
-}
-
-/**
- * The service data a peripheral advertised so far, empty if it can't be read.
- */
-async fn advertised_service_data(central: &Adapter, id: &PeripheralId) -> HashMap<Uuid, Vec<u8>> {
-    let peripheral = match central.peripheral(id).await {
+    let peripheral = match central.peripheral(&id).await {
         Ok(peripheral) => peripheral,
         Err(e) => {
-            log::debug!(target: &CONTEXT_LOGGER_TARGET, "No peripheral for advertisement: {e}");
-            return HashMap::new();
+            log::warn!(target: &CONTEXT_LOGGER_TARGET, "Unable to retrieve peripheral data for discovered device: {e}");
+            return None;
         }
     };
 
-    match peripheral.properties().await {
-        Ok(Some(properties)) => properties.service_data,
-        Ok(None) => HashMap::new(),
+    let properties = match peripheral.properties().await {
+        Ok(properties) => properties?,
         Err(e) => {
-            log::debug!(target: &CONTEXT_LOGGER_TARGET, "No properties for peripheral {id:?}: {e}");
-            HashMap::new()
+            log::warn!(target: &CONTEXT_LOGGER_TARGET, "Unable to get properties of peripheral {id:?}: {e}");
+            return None;
         }
-    }
+    };
+
+    Some(DeviceInfo {
+        id,
+        name: properties.local_name,
+        address: properties.address,
+        services: properties.services,
+        service_data: properties.service_data,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceInfo {
     pub id: PeripheralId,
+    pub name: Option<String>,
+    pub address: BDAddr,
     pub services: Vec<Uuid>,
     pub service_data: HashMap<Uuid, Vec<u8>>,
 }
@@ -374,8 +350,11 @@ impl DeviceContext {
                 let Some(info) = device_info(&central, event).await else {
                     continue;
                 };
+                // Never waits for a slow consumer: that would stall all central events.
                 for c in consumers.iter() {
-                    let _ = c.send(info.clone()).await;
+                    if let Err(e) = c.try_send(info.clone()) {
+                        log::debug!(target: &CONTEXT_LOGGER_TARGET, "Dropping device info: {e}");
+                    }
                 }
             }
             log::debug!(target: &CONTEXT_LOGGER_TARGET, "Stopped listening for events");
