@@ -3,8 +3,7 @@
  * Position is assumed to be rtl.
  */
 pub fn is_flag_set_u8(val: &u8, pos: u8) -> bool {
-    let is_set = (val & (1 << pos % 7)) != 0;
-    is_set
+    (val & (1 << (pos % 7))) != 0
 }
 
 pub fn get_as_u8(byte1_le: u8) -> u8 {

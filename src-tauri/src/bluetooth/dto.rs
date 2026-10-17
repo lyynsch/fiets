@@ -4,8 +4,8 @@ use btleplug::{
 };
 use lazy_static::lazy_static;
 
-const UNKNOWN_DEVICE_NAME: &'static str = "unknown device";
-const UNKNOWN_ADDRESS: &'static str = "unknown address";
+const UNKNOWN_DEVICE_NAME: &str = "unknown device";
+const UNKNOWN_ADDRESS: &str = "unknown address";
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]

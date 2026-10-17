@@ -62,7 +62,7 @@ impl RideController {
 
     async fn is_initialized(&self) -> bool {
         let is_initialized = self.is_initialized.read().await;
-        is_initialized.clone()
+        *is_initialized
     }
 
     async fn send_command<T: ToBytes>(
