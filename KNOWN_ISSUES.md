@@ -26,9 +26,6 @@ Details and suggested fixes in `docs/ARCHITECTURE_REVIEW.md` §3.
   (`workout_controller.rs:151`), `WorkoutAppState.controller` stays `Some` with state
   `Running`, so `start_workout`/`parse_workout` return `AlreadyRunning` until `stop_workout`.
   The UI is never told the workout ended.
-- **Replacing the trainer leaves the old one running.** `connect_to_device` clears
-  `Slot<Trainer>` but doesn't stop a running workout (it keeps the old `Arc<RideController>`),
-  cancel the old IBD stream, or disconnect the old peripheral.
 - **Nothing reconnects on its own.** After a link loss the Indoor Bike Data task waits for the
   next `FitnessMachineService::connect`, which only happens on the next control point command
   (e.g. the workout's next target power). Without a running workout ride data stays gone.

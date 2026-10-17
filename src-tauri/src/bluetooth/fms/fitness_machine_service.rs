@@ -3,7 +3,7 @@ use btleplug::api::Central;
 use btleplug::api::{
     CharPropFlags, Characteristic, Peripheral as _, Service, ValueNotification, WriteType,
 };
-use btleplug::platform::Peripheral;
+use btleplug::platform::{Peripheral, PeripheralId};
 use futures::{Stream, StreamExt};
 use serde::Serialize;
 use std::pin::Pin;
@@ -185,6 +185,18 @@ impl FitnessMachineService {
                 Err(ConnectionError::Unknown(e.to_string()))
             }
         }
+    }
+
+    pub async fn peripheral_id(&self) -> PeripheralId {
+        self.peripheral.lock().await.id()
+    }
+
+    /**
+     * Stops routing control point responses and status to this service, without
+     * disconnecting. For when another service takes over the same peripheral.
+     */
+    pub async fn release(&self) {
+        self.reset_link_state().await;
     }
 
     pub async fn get_connected_device(&self) -> Option<Peripheral> {

@@ -12,7 +12,8 @@ mod workout;
 use bluetooth::{
     commands::{
         connect_to_device, create_fms_for_connected_device, get_connected_fms_device,
-        get_fms_devices, start_fms_device_listener, stop_fms_device_listener, ConnectedFmsDevice,
+        get_fms_devices, replace_trainer, start_fms_device_listener, stop_fms_device_listener,
+        ConnectedFmsDevice,
     },
     device_context::{get_or_create_context, DeviceContext, DeviceInfo},
     device_list::DeviceList,
@@ -34,7 +35,8 @@ use tauri::{Emitter as _, Manager, State};
 use tauri_plugin_log::{self, Target, TargetKind};
 
 use workout::commands::{
-    parse_workout, pause_workout, resume_workout, start_workout, stop_workout, WorkoutAppStateInner,
+    parse_workout, pause_workout, resume_workout, start_workout, stop_running_workout,
+    stop_workout, WorkoutAppState, WorkoutAppStateInner,
 };
 
 /**
@@ -72,13 +74,15 @@ async fn init_fms(
     device_context: State<'_, Slot<DeviceContext>>,
     ride_data: State<'_, RideDataChannel>,
     trainer: State<'_, Slot<Trainer>>,
+    workout_state: State<'_, WorkoutAppState>,
 ) -> AppResult<()> {
     let device_context = get_or_create_context(&device_context).await?;
     let fms = find_fitness_machine_service(&device_context).await?;
 
-    trainer
-        .set(Trainer::setup(fms, ride_data.sender.clone()).await?)
-        .await;
+    // Stopped first, so it doesn't send targets while the new trainer requests control.
+    stop_running_workout(&workout_state).await;
+    let new_trainer = Trainer::setup(fms, ride_data.sender.clone()).await?;
+    replace_trainer(&trainer, &workout_state, Some(new_trainer)).await;
     log::info!("Successfully initialized fms");
     Ok(())
 }
