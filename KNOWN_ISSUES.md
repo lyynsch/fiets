@@ -67,6 +67,36 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   `workout_controller.rs:99` scales every block by the hard-coded `DEFAULT_FTP` (180 W).
 - `workout_parser.rs`: `ms_to_sec` actually converts seconds to milliseconds
   (`saturating_mul(1_000)`). The result is right, the name is backwards.
+- `ride/ride_data.rs:35`: `RideData::from` drops the parsed `distance` (always 0) and sets
+  `timestamp: 0`.
+
+## Async runtime / lifecycle
+
+Details and suggested fixes in `docs/ARCHITECTURE_REVIEW.md` §3.
+
+- **A finished workout blocks the next one.** When the workout task ends
+  (`workout_controller.rs:151`), `WorkoutAppState.controller` stays `Some` with state
+  `Running`, so `start_workout`/`parse_workout` return `AlreadyRunning` until `stop_workout`.
+  The UI is never told the workout ended.
+- **Discovery rescans per event.** The `DEVICE_INFO` emitter (`lib.rs:201`) calls
+  `get_fms_devices` (8 s sleep) for every FMS advertisement. It falls behind, and the
+  `send().await`s back up into the central event loop (`device_context.rs:364`).
+- **Indoor Bike Data task parses every notification.** `get_indoor_bike_data`
+  (`fitness_machine_service.rs:340`) doesn't filter `notification.uuid`. Harmless while only
+  IBD is subscribed, wrong as soon as the control point / status are (needed for the control
+  point fixes above).
+- **Replacing the trainer leaves the old one running.** `connect_to_device` clears
+  `Slot<Trainer>` but doesn't stop a running workout (it keeps the old `Arc<RideController>`),
+  cancel the old IBD stream, or disconnect the old peripheral.
+- **Stream tasks see cancellation only on the next message**
+  (`device_context.rs:329`, `fitness_machine_service.rs:334`). `FmsProvider`'s task
+  (`fms_provider.rs:73`) only checks its token after the channel closes.
+- **Inconsistent lock order in `FitnessMachineService`** (latent deadlock): `send_command`
+  holds `has_control` (read) then locks `control_point`/`peripheral`; `request_control` holds
+  those and then takes `has_control` (write). Masked today by `RideController`'s mutex.
+- `DeviceContext` locks the adapter across `connect()` (`device_context.rs:242`) and
+  `find_fitness_machine_service` across probing every peripheral (`fitness_machine_service.rs:57`).
+  `start_scan`/`start_event_listener` use `try_lock` and fail spuriously while it's held.
 
 ## Frontend
 
