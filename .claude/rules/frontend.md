@@ -35,9 +35,9 @@ paths:
     return () => { unlisten.then((f) => f()); };
   }, []);
   ```
-  (`DevicePage.tsx` currently leaks its listener; don't copy that pattern.)
 - Handle `invoke` rejections and show them to the user. Commands reject with an `AppError`
-  (`{ kind, message }`, `src/errors.ts`). Use `errorMessage(e)` for text and `kind` to branch.
+  (`{ kind, message }`, `src/errors.ts`). `showError(title, e)` logs it and shows a toast. Use
+  `errorMessage(e)` for the text alone and `kind` to branch.
 - Keep payload TS interfaces in sync with the Rust `Serialize` structs (camelCase fields).
 
 ## React

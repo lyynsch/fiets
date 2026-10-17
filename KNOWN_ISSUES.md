@@ -25,12 +25,3 @@ Details and suggested fixes in `docs/ARCHITECTURE_REVIEW.md` §3.
 - **Nothing reconnects on its own.** After a link loss the Indoor Bike Data task waits for the
   next `FitnessMachineService::connect`, which only happens on the next control point command
   (e.g. the workout's next target power). Without a running workout ride data stays gone.
-
-## Frontend
-
-- `src/device/DevicePage.tsx:66`: `listen(...)` is never unlistened, so listeners pile up on
-  every mount (twice in StrictMode).
-- `DevicePage.tsx:74`: list items have no `key`. Same in `workout/WorkoutBlocks.tsx:12`.
-- `APP_ERROR` (`src-tauri/src/events.rs`) isn't listened to yet, so errors from background
-  tasks (failed target power during a workout, Bluetooth unavailable at startup) only reach
-  the log. Payload is an `AppError` (`src/errors.ts`).

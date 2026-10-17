@@ -3,7 +3,7 @@ import { WorkoutSelection } from './WorkoutSelection';
 import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { errorMessage } from '@/errors';
+import { showError } from '@/errors';
 
 type WorkoutSettingsProps = {
   onBaseFtpChange: (ftp: number) => void;
@@ -64,7 +64,7 @@ export const WorkoutPage = () => {
         console.log('Started workout');
       })
       .catch((e) => {
-        console.error(`Failed to start the workout. ${errorMessage(e)}`);
+        showError('Failed to start the workout', e);
       });
   }, [baseFtp, setStatus]);
 
@@ -75,7 +75,7 @@ export const WorkoutPage = () => {
         console.log('Stopped workout');
       })
       .catch((e) => {
-        console.error(`Failed to stop the workout. ${errorMessage(e)}`);
+        showError('Failed to stop the workout', e);
       });
   }, [setStatus]);
 
@@ -86,7 +86,7 @@ export const WorkoutPage = () => {
         console.log('Stopped workout');
       })
       .catch((e) => {
-        console.error(`Failed to pause the workout. ${errorMessage(e)}`);
+        showError('Failed to pause the workout', e);
       });
   }, [setStatus]);
 
@@ -97,7 +97,7 @@ export const WorkoutPage = () => {
         console.log('Stopped workout');
       })
       .catch((e) => {
-        console.error(`Failed to resume the workout. ${errorMessage(e)}`);
+        showError('Failed to resume the workout', e);
       });
   }, [setStatus]);
 
