@@ -137,18 +137,19 @@ the review.
 
 ## App setup
 
-`lib.rs::run()` (`src-tauri/src/lib.rs:118`) runs once on the main thread:
+`lib.rs::run()` (`src-tauri/src/lib.rs:146`) runs once on the main thread:
 
 1. `fix_path_env::fix()`: gives a GUI-launched app the user's shell `PATH` (macOS/Linux).
 2. `install_panic_hook()`: panics are logged through `log` before the default hook runs. A panic
    in a spawned task ends only that task.
-3. Creates three bounded `mpsc` channels (capacity 32): ride data, device info, app errors.
+3. Creates bounded `mpsc` channels: ride data, device info, app errors (capacity 32) and
+   workout finished (capacity 4).
 4. `tauri::Builder`: plugins `fs`, `shell`, `dialog`, `log` (Debug level, webview + stdout).
 5. `.setup(...)` (runs before any command can be invoked):
    - `manage`s all state (see [App state](#app-state)).
    - Spawns a one-shot task that creates the `DeviceContext`. On failure it sends an
      `AppError` to the error channel and the next Bluetooth command retries.
-   - Spawns the three emitter tasks (app error, ride data, device info).
+   - Spawns the four emitter tasks (app error, workout finished, ride data, device info).
 6. `.invoke_handler(generate_handler![...])` registers 15 commands.
 7. `.run(generate_context!())`. An error is logged and the process exits with code 1.
 
@@ -165,11 +166,12 @@ of the same type).
 | `Slot<DeviceContext>` | lazy, retried | `get_or_create_context` (setup task, any BLE command) | BLE commands, `init_fms` |
 | `Slot<FmsProvider>` | lazy, retried | `get_or_create_provider` | `start/stop_fms_device_listener` |
 | `Slot<ConnectedFmsDevice>` | replaced | `connect_to_device` | `create_fms_for_connected_device` |
-| `Slot<Trainer>` | replaced / cleared | `create_fms_for_connected_device`, `init_fms`; cleared by `connect_to_device` | ride and workout commands, `get_fms_devices` |
+| `Slot<Trainer>` | replaced / cleared | `create_fms_for_connected_device`, `init_fms`; cleared by `connect_to_device`, all through `replace_trainer` | ride and workout commands, `get_fms_devices`, device info emitter |
 | `WorkoutAppState` = `Mutex<WorkoutAppStateInner>` | fixed | `parse_workout`, `start_workout`, `stop_workout` | workout commands |
 | `RideDataChannel` | fixed | setup | `init_fms`, `create_fms_for_connected_device` |
 | `DeviceInfoChannel` | fixed | setup | `start_fms_device_listener` |
 | `AppErrorChannel` | fixed | setup | `start_workout` |
+| `WorkoutFinishedChannel` | fixed | setup | `start_workout` |
 
 ### `Slot<T>` (`state.rs`)
 
@@ -193,8 +195,13 @@ Trainer
 ```
 
 `Trainer::setup` creates both services and requests control (`RideController::initialize`). The
-whole bundle is stored in `Slot<Trainer>` in one `set`, so a command never sees a half set up
+whole bundle is stored in `Slot<Trainer>` in one step, so a command never sees a half set up
 trainer.
+
+`replace_trainer` (`bluetooth/commands.rs`) is the only way the slot changes. It stops a running
+workout (its controller holds the old `RideController`), swaps the slot with `Slot::replace` and
+calls `Trainer::shutdown` on the old trainer: stop the ride data stream, then disconnect, or, if
+the new trainer uses the same peripheral, only cancel the old control point listener.
 
 ## Async runtime and tasks
 
@@ -206,14 +213,15 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 
 | # | Task | Spawned in | Spawn API | Lives until | Stopped by |
 |---|---|---|---|---|---|
-| 1 | Bluetooth init | `setup` (`lib.rs:166`) | `tauri::async_runtime` | `DeviceContext` created or failed | finishes |
-| 2 | APP_ERROR emitter | `setup` (`lib.rs:181`) | `tauri::async_runtime` | app exit | channel never closes |
-| 3 | RIDE_DATA emitter | `setup` (`lib.rs:191`) | `tauri::async_runtime` | app exit | channel never closes |
-| 4 | DEVICE_INFO emitter | `setup` (`lib.rs:201`) | `tauri::async_runtime` | app exit | channel never closes |
-| 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:327`) | `tokio::spawn` | next event after cancel | `CancellationToken` (checked per event) |
-| 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:72`) | `tauri::async_runtime` | its channel closes | channel close, then token |
-| 7 | Indoor Bike Data stream | `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | cancel or stream end | `CancellationToken` (`select!`) |
-| 8 | Workout ticker | `WorkoutController::start` (`workout_controller.rs:93`) | `tokio::spawn` | all blocks done | `JoinHandle::abort` |
+| 1 | Bluetooth init | `setup` (`lib.rs:198`) | `tauri::async_runtime` | `DeviceContext` created or failed | finishes |
+| 2 | APP_ERROR emitter | `setup` (`lib.rs:213`) | `tauri::async_runtime` | app exit | channel never closes |
+| 2b | WORKOUT_FINISHED emitter | `setup` (`lib.rs:222`) | `tauri::async_runtime` | app exit | channel never closes |
+| 3 | RIDE_DATA emitter | `setup` (`lib.rs:232`) | `tauri::async_runtime` | app exit | channel never closes |
+| 4 | DEVICE_INFO emitter | `setup` (`lib.rs:242`) | `tauri::async_runtime` | app exit | channel never closes |
+| 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:340`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
+| 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:72`) | `tauri::async_runtime` | cancel or channel close | `CancellationToken` (`select!`) |
+| 7 | Indoor Bike Data stream | `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | cancel. Survives reconnects: subscribes again when the FMS connects | `CancellationToken` (`select!`) |
+| 8 | Workout ticker | `WorkoutController::start` (`workout_controller.rs:118`) | `tokio::spawn` | all blocks done | `JoinHandle::abort` |
 | 9 | Control point listener | `FitnessMachineService::start_control_point_listener` (first control point use, again after reconnect) | `tokio::spawn` | cancel, reconnect/disconnect, or stream end | `CancellationToken` (`select!`) |
 
 Only task 8 keeps its `JoinHandle`. Tasks 5–7 and 9 are detached and stop cooperatively.
@@ -221,12 +229,16 @@ Only task 8 keeps its `JoinHandle`. Tasks 5–7 and 9 are detached and stop coop
 ### Synchronization
 
 - Async state uses `tokio::sync::{Mutex, RwLock}` because guards are held across `.await`.
-- BLE handles are wrapped in `Arc<Mutex<_>>` inside `DeviceContext` (adapter) and
-  `FitnessMachineService` (peripheral, service). The control point is an
+- `DeviceContext` keeps the btleplug `Adapter` without a lock (a cheap `Clone` handle with
+  `&self` methods). `FitnessMachineService` wraps peripheral and service in `Arc<Mutex<_>>`. The control point is an
   `Arc<ControlPointClient>`: its response receiver is a `Mutex` held from write to response, so
   procedures run one at a time, and control is an `AtomicBool`. `RideController` and
   `RideController` / `RideDataProvider` each wrap their own `FitnessMachineService` clone in
   another `Mutex`.
+- `FitnessMachineService.link` is a `watch` channel counting successful connects. Task 7 waits
+  on it to subscribe again after a reconnect.
+- The central event loop and the FMS filter forward with `try_send`: a slow consumer drops an
+  advertisement instead of stalling all central events.
 - Stream lifetimes are controlled with `tokio_util::sync::CancellationToken`s stored in
   `RwLock<Option<CancellationToken>>` (`FmsProvider`, `RideDataProvider`) or
   `RwLock<CancellationToken>` (`DeviceContext`).
@@ -247,19 +259,22 @@ flowchart LR
     FP -- "DeviceInfo (mpsc 32)" --> E4[DEVICE_INFO emitter<br/>task 4]
     IBD -- "RideData (mpsc 32)" --> E3[RIDE_DATA emitter<br/>task 3]
     WT -- "AppError (mpsc 32)" --> E2[APP_ERROR emitter<br/>task 2]
+    WT -- "() (mpsc 4), all blocks done" --> E2b[WORKOUT_FINISHED emitter<br/>task 2b]
     BI -- AppError --> E2
     CMD[pause/resume_workout] -- "bool (mpsc 2)" --> WT
 
     E4 -- "fms_devices_updated<br/>BluetoothDevice[]" --> UI((frontend))
     E3 -- "indoor_bike_data<br/>RideData" --> UI
     E2 -- "app_error<br/>AppError" --> UI
+    E2b -- "workout_finished" --> UI
 ```
 
 | Event (`events.rs`) | Name | Payload | Producer |
 |---|---|---|---|
-| `DEVICE_INFO` | `fms_devices_updated` | `Vec<BluetoothDevice>` | task 4, which calls `get_fms_devices` for every `DeviceInfo` it receives |
+| `DEVICE_INFO` | `fms_devices_updated` | `Vec<BluetoothDevice>` | task 4: keeps a `DeviceList` and emits it when a `DeviceInfo` changes it |
 | `RIDE_DATA` | `indoor_bike_data` | `RideData` | task 3 |
 | `APP_ERROR` | `app_error` | `AppError` (`{ kind, message }`) | task 2 |
+| `WORKOUT_FINISHED` | `workout_finished` | none | task 2b, when a workout ran all its blocks |
 
 ## Data flows
 
@@ -278,18 +293,19 @@ sequenceDiagram
     Cmd->>DC: add_event_listener + start_event_listener (scan, spawn task 5)
     Cmd->>FP: spawn task 6
     DC-->>FP: DeviceInfo (discovered / advertisement)
-    FP-->>E: DeviceInfo with FMS UUID
-    E->>Cmd: get_fms_devices() (scan + 8 s sleep + filter)
-    E-->>UI: fms_devices_updated
+    FP-->>E: DeviceInfo of an FTMS indoor bike
+    E->>E: update DeviceList (name, address, is_connected)
+    E-->>UI: fms_devices_updated (only if the list changed)
     UI->>Cmd: connect_to_device(name)
+    Cmd->>T: replace_trainer(None) (stop workout, shut down + disconnect old trainer)
     Cmd->>DC: try_connect_to_device_by_name
-    Cmd->>T: clear(), Slot<ConnectedFmsDevice>.set(peripheral)
+    Cmd->>Cmd: Slot<ConnectedFmsDevice>.set(peripheral)
     UI->>Cmd: create_fms_for_connected_device
     Cmd->>Cmd: discover services, find FMS + control point
-    Cmd->>T: set(Trainer::setup(fms)) (request control)
+    Cmd->>T: stop workout, Trainer::setup(fms) (request control), replace_trainer(new)
 ```
 
-`init_fms` is an older alternative (`lib.rs:68`): it connects to known peripherals that
+`init_fms` is an older alternative (`lib.rs:73`): it connects to known peripherals that
 advertise an FTMS indoor bike (service data, or the FMS UUID if the platform reports no service
 data) until one has FMS, and sets the trainer without touching `Slot<ConnectedFmsDevice>`.
 
@@ -300,7 +316,9 @@ data) until one has FMS, and sets the trainer without touching `Slot<ConnectedFm
 spawns task 7. It skips notifications of other characteristics, parses each one
 (`parse_indoor_bike_data`), merges split records (`IndoorBikeDataAssembler`, §4.19), maps
 complete records to `RideData` (stamped with the receive time, ms since the Unix epoch) and sends them to the ride data channel. Task 3 emits them as
-`indoor_bike_data`. `stop_emit_ibd` cancels the token.
+`indoor_bike_data`. `stop_emit_ibd` cancels the token. When the FMS reconnects (or its stream
+ends and it reconnects later), task 7 subscribes again and starts over with a new assembler, so
+split records aren't merged across a link loss (§4.18).
 
 ### Control point
 
@@ -317,7 +335,8 @@ control). A `ControlNotPermitted` response re-requests control once and retries.
 ```
 parse_workout(file)   WorkoutParser: XML -> Vec<Block>, stored in WorkoutAppState
 start_workout(ftp)    rejects ftp 0, then
-                      WorkoutController::new(trainer.ride_controller, error sender).start(blocks, ftp)
+                      WorkoutController::new(trainer.ride_controller, error sender,
+                                             finished sender).start(blocks, ftp)
                         └ task 8, per block:
                             convert_to_power_instruction_set(block, step 5 W, ftp)
                             every 1 s tick: apply pause flag (try_recv), set target power when a
@@ -325,6 +344,11 @@ start_workout(ftp)    rejects ftp 0, then
 pause/resume_workout  send bool on the pause channel (task reads it on the next tick)
 stop_workout          take the controller out of state, abort task 8
 ```
+
+When all blocks are done, task 8 sends on the finished channel (→ `workout_finished`, the
+Workout page goes back to idle) and ends. The commands treat a controller whose task has ended
+(`WorkoutController::is_finished`) as no workout, so the next `parse_workout` / `start_workout`
+works without `stop_workout`.
 
 A failed `set_target_power` inside task 8 is logged and sent as `APP_ERROR`. The workout keeps
 running. `WorkoutController` only sees the `PowerTarget` trait (implemented by `RideController`),
