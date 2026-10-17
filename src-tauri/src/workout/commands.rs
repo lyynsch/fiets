@@ -41,6 +41,17 @@ pub struct WorkoutAppStateInner {
 pub type WorkoutAppState = Mutex<WorkoutAppStateInner>;
 
 /**
+ * Stops the running workout, if any. Its controller drives the current trainer, so this has
+ * to happen before the trainer is replaced.
+ */
+pub async fn stop_running_workout(workout_state: &WorkoutAppState) {
+    if let Some(mut controller) = workout_state.lock().await.controller.take() {
+        log::info!(target: &LOGGER_TARGET, "Stopping the workout, the trainer is replaced.");
+        controller.stop().await;
+    }
+}
+
+/**
  * Parse a selected workout file
  */
 #[tauri::command(async)]

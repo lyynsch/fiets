@@ -49,4 +49,19 @@ impl Trainer {
             ride_controller: Arc::new(ride_controller),
         })
     }
+
+    /**
+     * Stops the ride data stream and disconnects. With `disconnect` false the peripheral stays
+     * connected (another trainer uses it now), and only this trainer's tasks stop.
+     */
+    pub async fn shutdown(&self, disconnect: bool) {
+        self.ride_data_provider.stop_stream().await;
+
+        if !disconnect {
+            self.fms.release().await;
+        } else if let Err(e) = self.fms.disconnect().await {
+            log::warn!(target: &LOGGER_TARGET, "Could not disconnect the old trainer: {e}");
+        }
+        log::debug!(target: &LOGGER_TARGET, "Trainer shut down.");
+    }
 }
