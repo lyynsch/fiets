@@ -34,7 +34,8 @@ src-tauri/src/
   lib.rs           app setup: plugins, state init, event emitter tasks, generate_handler! list
   error.rs         AppError: the one error type commands return, serialized as { kind, message }
   state.rs         Slot<T>: app state for services that can be missing or replaced
-  events.rs        event-name constants emitted to the frontend (RIDE_DATA, DEVICE_INFO, APP_ERROR)
+  events.rs        event-name constants emitted to the frontend (RIDE_DATA, DEVICE_INFO,
+                   APP_ERROR, WORKOUT_FINISHED)
   bluetooth/       BLE discovery/connection (DeviceContext), FMS protocol (fms/: control point,
                    indoor bike data parsing, UUIDs), #[tauri::command]s in commands.rs
   ride/            RideDataProvider (streams IndoorBikeData -> RideData via mpsc channel),
