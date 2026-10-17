@@ -3,13 +3,12 @@ use btleplug::platform::{Adapter, Peripheral};
 use futures::{Future, StreamExt};
 use num_traits::ToBytes;
 use serde::Serialize;
-use std::error::Error;
 use std::sync::Arc;
 use tokio::sync::{mpsc::Sender, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::bluetooth::connectivity::{ConnectionFailure, SubscriptionFailure};
+use crate::bluetooth::connectivity::{ConnectionError, SubscriptionError};
 use crate::bluetooth::device_context::DeviceContext;
 use crate::bluetooth::fms::control_point::ControlPointError;
 use crate::bluetooth::utils::get_peripheral_name;
@@ -45,23 +44,23 @@ pub async fn find_fms_in_peripheral(peripheral: &Peripheral) -> Option<FitnessMa
     let service = peripheral
         .services()
         .into_iter()
-        .find(|s| s.uuid == FITNESS_MACHINE_SERVICE_UUID);
+        .find(|s| s.uuid == FITNESS_MACHINE_SERVICE_UUID)?;
 
-    if service.is_some() {
-        log::debug!(target: &FMS_LOGGER_TARGET, "Found FMS service");
-        let fms = service.unwrap();
-        return Some(FitnessMachineService::new(peripheral.to_owned(), fms));
-    } 
-
-    None
+    log::debug!(target: &FMS_LOGGER_TARGET, "Found FMS service");
+    FitnessMachineService::new(peripheral.to_owned(), service)
 }
 
 pub async fn find_fitness_machine_service(
     device_context: &DeviceContext,
-) -> Option<FitnessMachineService> {
+) -> Result<FitnessMachineService, ConnectionError> {
     log::debug!(target: &FMS_LOGGER_TARGET, "Looking for fms...");
     let central = device_context.central.lock().await;
-    for p in central.peripherals().await.unwrap() {
+    let peripherals = central.peripherals().await.map_err(|e| {
+        log::error!(target: &FMS_LOGGER_TARGET, "Could not list peripherals. Error: {e}");
+        ConnectionError::GettingPeripheralsFailed
+    })?;
+
+    for p in peripherals {
         log::debug!(target: &FMS_LOGGER_TARGET, "Connecting to peripheral...");
 
         let Ok(_) = p.connect().await else {
@@ -70,14 +69,16 @@ pub async fn find_fitness_machine_service(
         };
         
         match find_fms_in_peripheral(&p).await {
-            Some(fms) => return Some(fms),
+            Some(fms) => return Ok(fms),
             None => {
-                p.disconnect().await.unwrap();
+                if let Err(e) = p.disconnect().await {
+                    log::warn!(target: &FMS_LOGGER_TARGET, "Could not disconnect from peripheral {}. Error: {e}", p.id());
+                }
             }
         }
     }
 
-    None
+    Err(ConnectionError::DeviceNotFound)
 }
 
 static FMS_LOGGER_TARGET: &str = "FMS";
@@ -92,28 +93,34 @@ pub struct FitnessMachineService {
 }
 
 impl FitnessMachineService {
-    pub fn new(peripheral: Peripheral, service: Service) -> FitnessMachineService {
-        let control_point = service
+    /**
+     * Returns None if the service has no control point, since Velo can't control such a device.
+     */
+    pub fn new(peripheral: Peripheral, service: Service) -> Option<FitnessMachineService> {
+        let Some(control_point) = service
             .characteristics
             .iter()
             .find(|c| c.uuid == FMC_CONTROL_POINT_UUID)
-            .unwrap()
-            .to_owned();
+            .cloned()
+        else {
+            log::info!(target: &FMS_LOGGER_TARGET, "FMS has no control point characteristic");
+            return None;
+        };
 
-        FitnessMachineService {
+        Some(FitnessMachineService {
             peripheral: Arc::new(Mutex::new(peripheral)),
             service: Arc::new(Mutex::new(service)),
             control_point: Arc::new(Mutex::new(control_point)),
             has_control: Arc::new(RwLock::new(false)),
             subscriptions: Arc::new(Mutex::new(Vec::new())),
-        }
+        })
     }
 
-    pub async fn connect(&self) -> Result<(), ConnectionFailure> {
+    pub async fn connect(&self) -> Result<(), ConnectionError> {
         let p = self.peripheral.lock().await;
-        let is_connected = p.is_connected().await;
 
-        if is_connected.ok().unwrap() {
+        // If the state can't be read, try connecting anyway.
+        if p.is_connected().await.unwrap_or(false) {
             log::info!(target: &FMS_LOGGER_TARGET, "Device already connected.");
             return Ok(());
         }
@@ -122,7 +129,7 @@ impl FitnessMachineService {
             Ok(_) => Ok(()),
             Err(e) => {
                 log::error!(target: &FMS_LOGGER_TARGET, "Could not connect to peripheral {}. Error: {e}", p.id());
-                Err(ConnectionFailure::UnkownFailure(e.to_string()))
+                Err(ConnectionError::Unknown(e.to_string()))
             }
         }
     }
@@ -144,10 +151,11 @@ impl FitnessMachineService {
         }
     }
 
-    pub async fn disconnect(&self) -> Result<(), ConnectionFailure> {
+    pub async fn disconnect(&self) -> Result<(), ConnectionError> {
         let p = self.peripheral.lock().await;
-        let is_connected = p.is_connected().await;
-        if !is_connected.ok().unwrap() {
+
+        // If the state can't be read, try disconnecting anyway.
+        if !p.is_connected().await.unwrap_or(true) {
             log::info!(target: &FMS_LOGGER_TARGET, "Device not connected.");
             return Ok(());
         }
@@ -156,33 +164,32 @@ impl FitnessMachineService {
             Ok(_) => Ok(()),
             Err(e) => {
                 log::error!(target: &FMS_LOGGER_TARGET, "Could not disconnect from peripheral {}. Error: {e}", p.id());
-                Err(ConnectionFailure::UnkownFailure(e.to_string()))
+                Err(ConnectionError::Unknown(e.to_string()))
             }
         }
     }
 
-    pub async fn subscribe(&self, uuid: Uuid) -> Result<(), SubscriptionFailure> {
+    pub async fn subscribe(&self, uuid: Uuid) -> Result<(), SubscriptionError> {
         if uuid != FMC_INDOOR_BIKE_DATA_UUID || uuid != FMC_STATUS_UUID {
             log::info!(
                 target: &FMS_LOGGER_TARGET,
                 "Subscriping to unsupported characteristic {} not allowed.", uuid
             );
 
-            return Err(SubscriptionFailure::UnsupportedCharacteristic);
+            return Err(SubscriptionError::UnsupportedCharacteristic);
         }
 
         let service = self.service.lock().await;
-        let characteristic = service
-            .characteristics
-            .iter()
-            .find(|c| c.uuid == uuid)
-            .unwrap();
+        let Some(characteristic) = service.characteristics.iter().find(|c| c.uuid == uuid) else {
+            log::info!(target: &FMS_LOGGER_TARGET, "Characteristic {} not found", uuid);
+            return Err(SubscriptionError::CharacteristicNotFound);
+        };
 
         if !characteristic.properties.contains(CharPropFlags::NOTIFY) {
             log::info!(
                 target: &FMS_LOGGER_TARGET, "Characteristic {} does not support notify", uuid
             );
-            return Err(SubscriptionFailure::NotifyPropMissing);
+            return Err(SubscriptionError::NotifyPropMissing);
         }
 
         let peripheral = self.peripheral.lock().await;
@@ -194,34 +201,35 @@ impl FitnessMachineService {
             }
             Err(e) => {
                 log::error!(target: &FMS_LOGGER_TARGET, "Could not subscribe to {}. Error: {e}", characteristic.uuid);
-                Err(SubscriptionFailure::UnkownFailure(e.to_string()))
+                Err(SubscriptionError::Unknown(e.to_string()))
             }
         }
     }
 
-    pub async fn unsubscribe(&self, uuid: Uuid) -> Result<(), Box<dyn Error>> {
+    pub async fn unsubscribe(&self, uuid: Uuid) -> Result<(), SubscriptionError> {
         let mut subscriptions = self.subscriptions.lock().await;
 
         if subscriptions.contains(&uuid) {
             let s = self.service.lock().await;
-            let characteristic = s.characteristics.iter().find(|c| c.uuid == uuid).unwrap();
+            let characteristic = s
+                .characteristics
+                .iter()
+                .find(|c| c.uuid == uuid)
+                .ok_or(SubscriptionError::CharacteristicNotFound)?;
             self.peripheral
                 .lock()
                 .await
                 .unsubscribe(characteristic)
-                .await?;
+                .await
+                .map_err(|e| SubscriptionError::Unknown(e.to_string()))?;
 
-            let index = subscriptions
-                .iter()
-                .position(|x| *x == characteristic.uuid)
-                .unwrap();
-            subscriptions.remove(index);
+            subscriptions.retain(|x| *x != uuid);
         }
 
         Ok(())
     }
 
-    pub async fn request_control(&self) -> Result<(), ()> {
+    pub async fn request_control(&self) -> Result<(), ControlPointError> {
         let has_control = self.has_control.read().await;
         if *has_control {
             return Ok(());
@@ -232,7 +240,7 @@ impl FitnessMachineService {
             log::info!(target: &FMS_LOGGER_TARGET, "Reconnecting...");
             let Ok(_) = self.connect().await else {
                 log::error!(target: &FMS_LOGGER_TARGET, "Failed to connect, cannot request control");
-                return Err(());
+                return Err(ControlPointError::ConnectionError);
             };
         }
 
@@ -251,7 +259,7 @@ impl FitnessMachineService {
             }
             Err(e) => {
                 log::error!(target: &FMS_LOGGER_TARGET, "Could not request control. Error: {e}");
-                Err(())
+                Err(ControlPointError::NoControl)
             }
         }
     }
@@ -266,10 +274,10 @@ impl FitnessMachineService {
             drop(has_control);
 
             log::debug!(target: &FMS_LOGGER_TARGET,  "Requesting control...");
-            let Ok(_) = self.request_control().await else {
+            if let Err(e) = self.request_control().await {
                 log::error!(target: &FMS_LOGGER_TARGET,  "Failed to request control");
-                return Err(ControlPointError::NoControl);
-            };
+                return Err(e);
+            }
         }
 
         let payload = convert_to_payload(&op_code, value);
@@ -297,25 +305,30 @@ impl FitnessMachineService {
         mapper: F,
         sender: &Sender<T>,
         token: CancellationToken,
-    ) -> Result<(), ()> {
-        let subscriptions = self.subscriptions.lock().await;
-        if !subscriptions.contains(&FMC_INDOOR_BIKE_DATA_UUID) {
+    ) -> Result<(), SubscriptionError> {
+        // Not held across `subscribe`, which locks `subscriptions` itself.
+        let is_subscribed = self
+            .subscriptions
+            .lock()
+            .await
+            .contains(&FMC_INDOOR_BIKE_DATA_UUID);
+        if !is_subscribed {
             match self.subscribe(FMC_INDOOR_BIKE_DATA_UUID).await {
                 Ok(_) => {
                     log::info!(target: &FMS_LOGGER_TARGET, "Successfully subscribed to IBD characteristic.");
                 }
                 Err(e) => {
                     log::error!(target: &FMS_LOGGER_TARGET, "Failed to subscribe to IBD characteristic. Cannot add handler. Error: {:?}", e);
-                    return Err(());
+                    return Err(e);
                 }
             }
         }
 
         let peripheral = self.peripheral.lock().await;
-        let Ok(mut data_stream) = peripheral.notifications().await else {
-            log::error!(target: &FMS_LOGGER_TARGET, "Could not get IBD notifications");
-            return Err(());
-        };
+        let mut data_stream = peripheral.notifications().await.map_err(|e| {
+            log::error!(target: &FMS_LOGGER_TARGET, "Could not get IBD notifications. Error: {e}");
+            SubscriptionError::Unknown(e.to_string())
+        })?;
 
         drop(peripheral);
 
@@ -327,7 +340,14 @@ impl FitnessMachineService {
                     break;
                 }
 
-                let parsed = parse_indoor_bike_data(notification.value);
+                let parsed = match parse_indoor_bike_data(&notification.value) {
+                    Ok(parsed) => parsed,
+                    Err(e) => {
+                        log::warn!(target: &FMS_LOGGER_TARGET, "Skipping indoor bike data: {e}");
+                        continue;
+                    }
+                };
+
                 if let Err(err) = tx.send(mapper(parsed)).await {
                     log::error!(target: &FMS_LOGGER_TARGET, "Error trying to send IBD. Error: {:?}", err);
                 }
