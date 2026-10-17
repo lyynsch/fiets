@@ -295,8 +295,8 @@ data) until one has FMS, and sets the trainer without touching `Slot<ConnectedFm
 
 ### Ride data
 
-`start_emit_ibd` → `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data`
-subscribes to Indoor Bike Data (if needed), takes the peripheral's `notifications()` stream and
+`start_emit_ibd` → `RideDataProvider::start_stream` connects if needed →
+`FitnessMachineService::get_indoor_bike_data` subscribes to Indoor Bike Data (if needed), takes the peripheral's `notifications()` stream and
 spawns task 7. It skips notifications of other characteristics, parses each one
 (`parse_indoor_bike_data`), merges split records (`IndoorBikeDataAssembler`, §4.19), maps
 complete records to `RideData` (stamped with the receive time, ms since the Unix epoch) and sends them to the ride data channel. Task 3 emits them as
@@ -311,8 +311,6 @@ request control unless held, write, wait up to 5 s for the `0x80` response with 
 request op code, and map the result code to `ControlPointError`. Task 9 routes indications to
 `on_indication` and status notifications to `on_status` (Reset / Control Permission Lost clear
 control). A `ControlNotPermitted` response re-requests control once and retries.
-
-`start_stream` currently always fails with `NotInitialized` (see KNOWN_ISSUES).
 
 ### Workout
 
