@@ -18,6 +18,19 @@ pub enum SubscriptionError {
 }
 
 /**
+ * Failure reasons when reading a peripheral's characteristic failed.
+ */
+#[derive(Debug, Clone, Serialize, Error)]
+pub enum ReadError {
+    #[error("Reading the characteristic failed: {0}")]
+    Unknown(String),
+    #[error("The device does not have this characteristic.")]
+    CharacteristicNotFound,
+    #[error("The device sent an invalid characteristic value: {0:02X?}")]
+    Malformed(Vec<u8>),
+}
+
+/**
  * Failure reasons when something related to a peripheral's connection
  * failed.
  */

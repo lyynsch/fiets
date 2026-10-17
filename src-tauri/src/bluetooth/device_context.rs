@@ -84,10 +84,36 @@ async fn has_service(peripheral: &Peripheral, service_uuid: &Uuid) -> bool {
     }
 }
 
-#[derive(Debug, Clone, Hash, Eq, PartialEq)]
+/**
+ * The service data a peripheral advertised so far, empty if it can't be read.
+ */
+async fn advertised_service_data(
+    central: &Mutex<Adapter>,
+    id: &PeripheralId,
+) -> HashMap<Uuid, Vec<u8>> {
+    let peripheral = match central.lock().await.peripheral(id).await {
+        Ok(peripheral) => peripheral,
+        Err(e) => {
+            log::debug!(target: &CONTEXT_LOGGER_TARGET, "No peripheral for advertisement: {e}");
+            return HashMap::new();
+        }
+    };
+
+    match peripheral.properties().await {
+        Ok(Some(properties)) => properties.service_data,
+        Ok(None) => HashMap::new(),
+        Err(e) => {
+            log::debug!(target: &CONTEXT_LOGGER_TARGET, "No properties for peripheral {id:?}: {e}");
+            HashMap::new()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct DeviceInfo {
     pub id: PeripheralId,
     pub services: Vec<Uuid>,
+    pub service_data: HashMap<Uuid, Vec<u8>>,
 }
 
 /**
@@ -360,13 +386,19 @@ impl DeviceContext {
                         let info = DeviceInfo {
                             id,
                             services: properties.services,
+                            service_data: properties.service_data,
                         };
                         for c in consumers.clone() {
                             let _ = c.send(info.clone()).await;
                         }
                     }
                     CentralEvent::ServicesAdvertisement { id, services } => {
-                        let info = DeviceInfo { id, services };
+                        let service_data = advertised_service_data(&central, &id).await;
+                        let info = DeviceInfo {
+                            id,
+                            services,
+                            service_data,
+                        };
                         for c in consumers.clone() {
                             let _ = c.send(info.clone()).await;
                         }

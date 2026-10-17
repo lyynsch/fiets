@@ -16,6 +16,15 @@ pub fn is_flag_set_u16(val: &u16, pos: u8) -> bool {
         .is_some_and(|mask| val & mask != 0)
 }
 
+/**
+ * Checks if the bit on the given position is set.
+ * Position is assumed to be rtl. Positions outside the value are never set.
+ */
+pub fn is_flag_set_u32(val: &u32, pos: u8) -> bool {
+    1u32.checked_shl(u32::from(pos))
+        .is_some_and(|mask| val & mask != 0)
+}
+
 pub fn get_as_u8(byte1_le: u8) -> u8 {
     u8::from_le_bytes([byte1_le])
 }
@@ -76,6 +85,10 @@ impl<'a> ByteReader<'a> {
         Some(get_as_u24(b0, b1, b2))
     }
 
+    pub fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take::<4>()?))
+    }
+
     /**
      * The bytes that haven't been read yet.
      */
@@ -119,6 +132,13 @@ mod tests {
     }
 
     #[test]
+    fn flag_u32_reads_upper_bytes() {
+        assert!(is_flag_set_u32(&0x0001_0000, 16));
+        assert!(!is_flag_set_u32(&0x0001_0000, 0));
+        assert!(!is_flag_set_u32(&u32::MAX, 32));
+    }
+
+    #[test]
     fn flag_u16_reads_second_byte() {
         let flags = u16::from_le_bytes([0x00, 0x02]);
         assert!(is_flag_set_u16(&flags, 9));
@@ -143,6 +163,14 @@ mod tests {
         // A failed read doesn't consume anything.
         assert_eq!(reader.u8(), Some(0x0A));
         assert_eq!(reader.u8(), None);
+    }
+
+    #[test]
+    fn reader_reads_u32_little_endian() {
+        let mut reader = ByteReader::new(&[0x01, 0x02, 0x03, 0x04, 0x05]);
+
+        assert_eq!(reader.u32(), Some(0x0403_0201));
+        assert_eq!(reader.u32(), None);
     }
 
     #[test]

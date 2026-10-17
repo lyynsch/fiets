@@ -1,0 +1,178 @@
+use crate::bluetooth::byte_utility::{is_flag_set_u32, ByteReader};
+
+const POWER_TARGET_SETTING_BIT: u8 = 3;
+
+/**
+ * Fitness Machine Feature (§4.3): what the trainer measures and which targets it accepts.
+ */
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FitnessMachineFeatures {
+    pub machine_features: u32,
+    pub target_setting_features: u32,
+}
+
+impl FitnessMachineFeatures {
+    pub fn supports_power_target(&self) -> bool {
+        is_flag_set_u32(&self.target_setting_features, POWER_TARGET_SETTING_BIT)
+    }
+}
+
+/**
+ * Supported Power Range (§4.14) [GSS]: min (s16), max (s16), minimum increment (u16), in W.
+ * Min and max are the trainer's extremes, independent of the current speed.
+ */
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SupportedPowerRange {
+    pub min: i16,
+    pub max: i16,
+    pub increment: u16,
+}
+
+impl SupportedPowerRange {
+    /**
+     * The supported target closest to `watts`: clamped to min/max and rounded to a multiple
+     * of the increment above min.
+     */
+    pub fn clamp(&self, watts: u16) -> i16 {
+        let (min, max) = (i32::from(self.min), i32::from(self.max));
+        let mut target = i32::from(watts).clamp(min, max);
+
+        let increment = i32::from(self.increment);
+        if increment > 1 {
+            let steps = (target - min + increment / 2) / increment;
+            target = min + steps * increment;
+            if target > max {
+                target -= increment;
+            }
+        }
+
+        // Between min and max, so it fits.
+        i16::try_from(target).unwrap_or(self.max)
+    }
+}
+
+/**
+ * Parses the 8 byte Feature value: machine features (u32), target setting features (u32).
+ */
+pub fn parse_features(data: &[u8]) -> Option<FitnessMachineFeatures> {
+    let mut reader = ByteReader::new(data);
+    Some(FitnessMachineFeatures {
+        machine_features: reader.u32()?,
+        target_setting_features: reader.u32()?,
+    })
+}
+
+/**
+ * Parses the Supported Power Range. Returns None if it's too short or min is above max.
+ */
+pub fn parse_supported_power_range(data: &[u8]) -> Option<SupportedPowerRange> {
+    let mut reader = ByteReader::new(data);
+    let range = SupportedPowerRange {
+        min: reader.i16()?,
+        max: reader.i16()?,
+        increment: reader.u16()?,
+    };
+    (range.min <= range.max).then_some(range)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_features() {
+        // Cadence + power measurement, power target + indoor bike simulation
+        let features = parse_features(&[0x02, 0x40, 0x00, 0x00, 0x08, 0x20, 0x00, 0x00]).unwrap();
+
+        assert_eq!(features.machine_features, 0x0000_4002);
+        assert_eq!(features.target_setting_features, 0x0000_2008);
+        assert!(features.supports_power_target());
+    }
+
+    #[test]
+    fn power_target_bit_is_bit_3() {
+        let features = parse_features(&[0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00]).unwrap();
+
+        assert!(!features.supports_power_target());
+    }
+
+    #[test]
+    fn short_features_are_rejected() {
+        assert_eq!(parse_features(&[0x02, 0x40, 0x00, 0x00, 0x08]), None);
+    }
+
+    #[test]
+    fn parses_supported_power_range() {
+        // 0 W .. 2000 W in 1 W steps
+        let range = parse_supported_power_range(&[0x00, 0x00, 0xD0, 0x07, 0x01, 0x00]).unwrap();
+
+        assert_eq!(
+            range,
+            SupportedPowerRange {
+                min: 0,
+                max: 2000,
+                increment: 1
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_power_ranges() {
+        assert_eq!(parse_supported_power_range(&[0x00, 0x00, 0xD0, 0x07]), None);
+        // min 2000, max 0
+        assert_eq!(
+            parse_supported_power_range(&[0xD0, 0x07, 0x00, 0x00, 0x01, 0x00]),
+            None
+        );
+    }
+
+    #[test]
+    fn clamps_to_min_and_max() {
+        let range = SupportedPowerRange {
+            min: 25,
+            max: 1500,
+            increment: 1,
+        };
+
+        assert_eq!(range.clamp(0), 25);
+        assert_eq!(range.clamp(200), 200);
+        assert_eq!(range.clamp(4000), 1500);
+        assert_eq!(range.clamp(u16::MAX), 1500);
+    }
+
+    #[test]
+    fn rounds_to_the_increment() {
+        let range = SupportedPowerRange {
+            min: 0,
+            max: 1000,
+            increment: 5,
+        };
+
+        assert_eq!(range.clamp(202), 200);
+        assert_eq!(range.clamp(203), 205);
+        assert_eq!(range.clamp(1000), 1000);
+    }
+
+    #[test]
+    fn rounding_stays_below_max() {
+        // Steps from min: 10, 20, ..., 1000. 1005 isn't one, 1003 rounds up past max.
+        let range = SupportedPowerRange {
+            min: 10,
+            max: 1005,
+            increment: 10,
+        };
+
+        assert_eq!(range.clamp(1003), 1000);
+    }
+
+    #[test]
+    fn zero_increment_does_not_round() {
+        let range = SupportedPowerRange {
+            min: 0,
+            max: 1000,
+            increment: 0,
+        };
+
+        assert_eq!(range.clamp(203), 203);
+    }
+}
