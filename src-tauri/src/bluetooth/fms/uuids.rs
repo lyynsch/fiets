@@ -21,6 +21,17 @@ pub const FITNESS_MACHINE_SERVICE_UUID: Uuid = uuid_from_u32(0x1826);
 pub const FMC_FEATURES_UUID: Uuid = uuid_from_u32(0x2acc);
 
 /**
+ * Supported Power Range: the min/max target power and its minimum increment.
+ * Present if the power target setting feature is supported.
+ * Properties: READ
+ * Structure (LSO...MSO):
+ *  - Minimum Power (s16, W)
+ *  - Maximum Power (s16, W)
+ *  - Minimum Increment (u16, W)
+ */
+pub const FMC_SUPPORTED_POWER_RANGE_UUID: Uuid = uuid_from_u32(0x2ad8);
+
+/**
  * Fitness Machine Status: state changes made by the user, the safety key or other clients
  * (e.g. "Control Permission Lost").
  * Properties: NOTIFY

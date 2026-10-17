@@ -9,7 +9,7 @@ use tokio::sync::{mpsc::Sender, Mutex};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::bluetooth::connectivity::{ConnectionError, SubscriptionError};
+use crate::bluetooth::connectivity::{ConnectionError, ReadError, SubscriptionError};
 use crate::bluetooth::device_context::DeviceContext;
 use crate::bluetooth::fms::control_point::ControlPointError;
 use crate::bluetooth::utils::get_peripheral_name;
@@ -17,10 +17,13 @@ use crate::bluetooth::utils::get_peripheral_name;
 use super::advertisement::advertises_indoor_bike;
 use super::control_point::ControlPointCommand;
 use super::control_point_client::{ControlPointClient, ControlPointTransport};
+use super::feature::{
+    parse_features, parse_supported_power_range, FitnessMachineFeatures, SupportedPowerRange,
+};
 use super::indoor_bike_data::{parse_indoor_bike_data, IndoorBikeData, IndoorBikeDataAssembler};
 use super::uuids::{
-    FITNESS_MACHINE_SERVICE_UUID, FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID,
-    FMC_STATUS_UUID,
+    FITNESS_MACHINE_SERVICE_UUID, FMC_CONTROL_POINT_UUID, FMC_FEATURES_UUID,
+    FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID, FMC_SUPPORTED_POWER_RANGE_UUID,
 };
 
 /**
@@ -280,6 +283,23 @@ impl FitnessMachineService {
     }
 
     /**
+     * Reads the Fitness Machine Feature characteristic (§4.3).
+     */
+    pub async fn read_features(&self) -> Result<FitnessMachineFeatures, ReadError> {
+        let data = self.read(FMC_FEATURES_UUID).await?;
+        parse_features(&data).ok_or(ReadError::Malformed(data))
+    }
+
+    /**
+     * Reads the Supported Power Range characteristic (§4.14). Only present if the trainer
+     * supports power targets.
+     */
+    pub async fn read_supported_power_range(&self) -> Result<SupportedPowerRange, ReadError> {
+        let data = self.read(FMC_SUPPORTED_POWER_RANGE_UUID).await?;
+        parse_supported_power_range(&data).ok_or(ReadError::Malformed(data))
+    }
+
+    /**
      * Requests control over the trainer and waits until it is granted.
      */
     pub async fn request_control(&self) -> Result<(), ControlPointError> {
@@ -369,6 +389,28 @@ impl FitnessMachineService {
         });
 
         Ok(())
+    }
+
+    async fn read(&self, uuid: Uuid) -> Result<Vec<u8>, ReadError> {
+        let characteristic = self
+            .service
+            .lock()
+            .await
+            .characteristics
+            .iter()
+            .find(|c| c.uuid == uuid)
+            .cloned()
+            .ok_or(ReadError::CharacteristicNotFound)?;
+
+        self.peripheral
+            .lock()
+            .await
+            .read(&characteristic)
+            .await
+            .map_err(|e| {
+                log::error!(target: &FMS_LOGGER_TARGET, "Could not read {uuid}. Error: {e}");
+                ReadError::Unknown(e.to_string())
+            })
     }
 
     /**

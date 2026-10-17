@@ -218,11 +218,13 @@ reconnecting, expect gaps. Drop a partially received split record on link loss.
   `fms/control_point.rs`. `ControlPointClient` (`fms/control_point_client.rs`) implements the
   "send and await response" pattern and tracks control. `FitnessMachineService` wires it to BLE
   (`BleControlPoint`) and routes indications/status to it.
+- Feature and Supported Power Range: parsed in `fms/feature.rs`, read by `RideController` on
+  `initialize`, which clamps power targets to the range (`PowerLimits`).
 - Tests: `fms/testing.rs::SimulatedTrainer` is a spec-checking control point server behind the
   `ControlPointTransport` trait. Test new control point behaviour against it.
 
 ## Known deviations in the current code
 
-Remaining gaps (Feature / Supported Range characteristics not read, nothing verified on real
-hardware yet, ...) are listed in `KNOWN_ISSUES.md` under "Bluetooth / FTMS spec deviations".
+Remaining gaps (only power targets checked against Feature / Supported Range, nothing verified
+on real hardware yet, ...) are listed in `KNOWN_ISSUES.md` under "Bluetooth / FTMS spec deviations".
 Check that list before changing BLE code, and update it when you fix or find a deviation.
