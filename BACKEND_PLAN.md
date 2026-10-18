@@ -76,8 +76,8 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | ID | Task | Depends on | Status |
 |---|---|---|---|
 | T0.1 | [Docs groundwork: plan entry point, retire the old review](#t01-docs-groundwork) | – | done (c045b19) |
-| T0.2 | [Spawn rule: `tokio::spawn` below the app layer](#t02-spawn-rule) | – | done (uncommitted) |
-| T1.1 | [`WorkoutPlan`: blocks → absolute segments (pure)](#t11-workoutplan) | – | todo |
+| T0.2 | [Spawn rule: `tokio::spawn` below the app layer](#t02-spawn-rule) | – | done (e0de08a) |
+| T1.1 | [`WorkoutPlan`: blocks → absolute segments (pure)](#t11-workoutplan) | – | done (uncommitted) |
 | T1.2 | [`TargetWriter`: non-blocking, retried, re-applied targets](#t12-targetwriter) | T0.2, T1.1, D2 | todo |
 | T1.3 | [Workout runner and handle; rewrite the workout commands](#t13-workout-runner) | T1.2, D1 | todo |
 | T1.4 | [Trainer pause/resume pauses the workout](#t14-trainer-pause-and-resume) | T1.3 | todo |
@@ -120,19 +120,26 @@ power target again. If the user prefers, pause can also hold a fixed low power, 
 `Target::Power(0)`, which the trainer clamps to its minimum. That is a one-line change in
 `runner.rs` (`PAUSE_TARGET`).
 
-### D2: How to leave ERG for FreeRide blocks, stop and finish. **Status: open**
+### D2: How to leave ERG for FreeRide blocks, stop and finish. **Status: decided** (the user, 2026-10-18)
 
 There's no "clear target" here either. The options are the same as in D1.
 
-**Recommendation:** choose by Feature bits.
-1. Flat-road simulation (`0x11`) when bit 13 is set. Use wind 0, grade 0, Crr 0.004 and Cw
-   0.51 kg/m, which is `[0x11, 0x00,0x00, 0x00,0x00, 0x28, 0x33]`.
-2. Otherwise, the minimum resistance level when bit 2 is set.
-3. Otherwise, Reset.
+- **FreeRide, stop and finish** set `Target::Free`, which puts the trainer on a flat road:
+  Set Indoor Bike Simulation Parameters (`0x11`) with wind 0, grade 0, Crr 0.004 and Cw
+  0.51 kg/m, which is `[0x11, 0x00,0x00, 0x00,0x00, 0x28, 0x33]`. Resistance then follows
+  speed and the rider uses gears. Velo keeps control, so the next target needs no new Request
+  Control.
+- **Reset (`0x01`) is sent only on app exit** ([T4.1](#t41-exit-hook)), where giving up control
+  is the point. It is never part of `Target::Free`.
+- Fallbacks when Feature bit 13 (indoor bike simulation) isn't set:
+  1. the minimum resistance level when bit 2 is set;
+  2. otherwise a power target at the minimum of the Supported Power Range (0 W when it is
+     unknown), which the trainer clamps.
+  Unknown features count as bit 13 set, since practically every FTMS smart trainer has it.
 
-All of this lives in one pure function, `release_command(features) -> ControlPointCommand`
-(T1.2), so the policy can change later without touching anything else. Whatever the choice,
-check it on a trainer in [T5.3](#t53-hardware-session).
+All of this lives in one pure function, `release_command(&PowerLimits) -> ControlPointCommand`
+(T1.2), so the policy can change later without touching anything else. Check it on a trainer
+in [T5.3](#t53-hardware-session).
 
 `sample.xml` has `<FreeRide FlatRoad="0">`. In Zwift, `FlatRoad` picks between a flat road and
 following the course. Velo has no course, so it can ignore the attribute.
@@ -409,8 +416,7 @@ Goal: the workout sets a *desired* target and never waits for BLE. One task per 
 the trainer match it. That task retries failures, applies the target again after a reconnect
 or a loss of control, and drops intermediate values, writing only the latest.
 
-**Depends on:** T0.2, T1.1, and **D2** (how `Target::Free` is applied). If D2 is still open,
-ask.
+**Depends on:** T0.2, T1.1, and **D2** (how `Target::Free` is applied).
 
 **Files:**
 - `ride/target.rs`: the writer, next to `Target`.
@@ -419,7 +425,7 @@ ask.
 - `bluetooth/fms/control_point_client.rs`: revocation watch.
 - `bluetooth/fms/fitness_machine_service.rs`: expose the link and revocation watches.
 - `bluetooth/fms/feature.rs`: feature bits 2 and 13.
-- `bluetooth/fms/control_point.rs` and `bluetooth/fms/testing.rs`: op `0x11`, if D2 uses it.
+- `bluetooth/fms/control_point.rs` and `bluetooth/fms/testing.rs`: op `0x11` (D2).
 - `workout/workout_controller.rs`: the temporary adapter below.
 - `workout/commands.rs` (`start_workout`), `lib.rs` (`set_target_power`, `init_fms`),
   `bluetooth/commands.rs` (`create_fms_for_connected_device`): call sites of `Trainer::setup`.
@@ -516,12 +522,12 @@ loop {
   `self.link.subscribe()`, and `pub fn control_revocations()`.
 - **`RideController`** implements `TrainerControl`:
   - `Power(w)` calls `set_target_power(w)`.
-  - `Free` sends `release_command(self.power_limits.features)`.
-  - `release_command` is a pure function implementing D2. It falls back to Reset when the
-    features are unknown.
+  - `Free` sends `release_command(&self.power_limits)`.
+  - `release_command` is a pure function implementing D2. It never returns Reset, and it
+    treats unknown features as simulation supported.
   - Add `RideControllerError::Timeout`. `AppError` needs no change, since the kind stays
     `rideController`.
-  - If D2 uses `0x11`:
+  - For D2's `0x11`:
     - Add `ControlPointCommand::SetIndoorBikeSimulation { wind_speed: i16, grade: i16, crr: u8, cw: u8 }`
       to the payload code. Its units are 0.001 m/s, 0.01 %, 0.0001 and 0.01 kg/m (§4.16.2.18).
     - Teach `SimulatedTrainer` the op and its 6-byte size.
@@ -555,8 +561,8 @@ returns scripted results, and has an optional gate that holds a call until it is
 7. **Hung call**: it times out after `WRITE_TIMEOUT`, counts as a failure, and is retried.
 8. **Cancel during a hung call**: the task ends promptly. Join it inside `timeout`.
 9. `release_command` picks the D2 option for each combination of feature bits, including
-   unknown features.
-10. If `0x11` was added: the payload bytes, and `SimulatedTrainer` accepting the command.
+   unknown features and an unknown power range, and never returns Reset.
+10. `0x11`: the payload bytes, and `SimulatedTrainer` accepting the command.
 
 **Fixes:**
 - Delete "A target is sent once per step and never again".
@@ -1020,7 +1026,8 @@ unused_imports))]` (`lib.rs:3`) hides 40 warnings in debug builds.
    `ControlPointError::NoControl`, …): keep the ones that have tests. Give the rest a targeted
    `#[allow(dead_code)]` with a one-line reason. Never use a crate-wide allow.
 5. **Unused `RideController` methods** (incline, speed, cadence, resistance, start, stop,
-   pause, resume): delete them unless a decided task uses them. D2 may use resistance.
+   pause, resume): delete them unless a decided task uses them. D2 uses resistance as a
+   fallback.
 
 **Tests:** both checks show 0 warnings, and verify passes.
 
@@ -1100,12 +1107,13 @@ Goal: closing the app stops the workout, takes the trainer out of ERG, and disco
    1. Stop the running workout (`handle.stop()`, which sets `Free`).
    2. Take the trainer out of its slot and shut it down with `disconnect = true`.
    3. Stop discovery.
-4. **`Trainer::shutdown`**, before it cancels the writer: if the last applied target was a
-   power target, apply `Free` once directly through `ride_controller.apply(Free)`, limited to
-   2 s. A replaced trainer also leaves ERG this way.
+4. **`Trainer::shutdown`** with `disconnect = true`, after it cancels the writer: send Reset
+   (`0x01`) once directly through the control point, limited to 2 s. Per D2 this is the only
+   place Velo sends Reset. It takes the trainer out of ERG and gives up control, so another
+   app can take over.
 
 **Tests:**
-1. With FakePeripheral, `Trainer::shutdown` writes the release command before `Disconnect`.
+1. With FakePeripheral, `Trainer::shutdown` writes Reset before `Disconnect`.
 2. It still returns within its limit when the trainer doesn't answer.
 3. Manual, in T5.3: close the window during a workout, and the trainer leaves ERG.
 
@@ -1373,3 +1381,13 @@ next session.
   `setup` spawns in `lib.rs` still use `tauri::async_runtime`. D4 is now decided. Updated
   `.claude/rules/rust.md` and the task table and setup notes in `docs/ARCHITECTURE.md`.
   95 tests pass, clippy is clean, `cargo check --release` gives 40 warnings (unchanged).
+- 2026-10-18 — T0.2 committed as `e0de08a`. PR #14 merged the plan, T0.1 and T0.2 into `main`
+  (`e86f2bd`). Later tasks branch from `main`.
+- 2026-10-18 — T1.1, uncommitted, on `refactor/t1-1-workout-plan`. Added `ride/target.rs`
+  (`Target`) and `workout/plan.rs` (`WorkoutPlan`, `Segment`, `POWER_STEP_WIDTH`). 11 tests,
+  106 in total. Deviations: only two of the three `block_instructions.rs` tests are ported.
+  The zero-step-width test is dropped, since the step width is now a non-zero constant and a
+  zero divisor would fail to compile. A private `watts()` replaces `multiply_to_u16`, with its
+  own test. `cargo check --release` gives 46 warnings,
+  40 + 6 dead code, all removed by T1.3: `Target`, `POWER_STEP_WIDTH`, `Segment`,
+  `WorkoutPlan`, its associated items, `watts`. `block_instructions.rs` stays until T1.3.
