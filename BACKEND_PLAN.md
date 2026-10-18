@@ -78,8 +78,8 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T0.1 | [Docs groundwork: plan entry point, retire the old review](#t01-docs-groundwork) | – | done (c045b19) |
 | T0.2 | [Spawn rule: `tokio::spawn` below the app layer](#t02-spawn-rule) | – | done (e0de08a) |
 | T1.1 | [`WorkoutPlan`: blocks → absolute segments (pure)](#t11-workoutplan) | – | done (c1db7c3) |
-| T1.2 | [`TargetWriter`: non-blocking, retried, re-applied targets](#t12-targetwriter) | T0.2, T1.1, D2 | done (uncommitted) |
-| T1.3 | [Workout runner and handle; rewrite the workout commands](#t13-workout-runner) | T1.2, D1 | todo |
+| T1.2 | [`TargetWriter`: non-blocking, retried, re-applied targets](#t12-targetwriter) | T0.2, T1.1, D2 | done (19ac770) |
+| T1.3 | [Workout runner and handle; rewrite the workout commands](#t13-workout-runner) | T1.2, D1 | done (uncommitted) |
 | T1.4 | [Trainer pause/resume pauses the workout](#t14-trainer-pause-and-resume) | T1.3 | todo |
 | T2.1 | [`GattPeripheral` seam, `FakePeripheral`, characterization tests](#t21-gattperipheral-seam) | T0.2 | todo |
 | T2.2 | [Lock-free `FitnessMachineService`, timeouts on every BLE call](#t22-lock-free-fitnessmachineservice) | T2.1 | todo |
@@ -103,7 +103,7 @@ moved just before it is rewritten.
 
 ## Decisions
 
-### D1: What the trainer does while a workout is paused. **Status: open**
+### D1: What the trainer does while a workout is paused. **Status: decided** (the user, 2026-10-18: the recommendation, `PAUSE_TARGET = Target::Free`)
 
 The user asked whether the target can be unset. **Not directly.** FTMS has no op code that
 clears a target (§4.16.1, Table 4.15). These are the ways to get the trainer out of ERG:
@@ -1409,3 +1409,22 @@ next session.
   - Follow-up for T2.4: when `apply` itself reconnects, the link bump makes the writer apply
     the same target once more. That's harmless, one extra write.
   - Frontend: `set_target_power` now resolves before the write. Failures arrive as `APP_ERROR`.
+- 2026-10-18 — T1.2 committed as `19ac770`, merged into `main` with PR #16. D1 decided: the
+  recommendation (`PAUSE_TARGET = Target::Free`).
+- 2026-10-18 — T1.3, uncommitted, on `fix/t1-3-workout-runner`. New `workout/runner.rs`
+  (`WorkoutHandle`, `Clock`, `Phase`, `Command`, `WorkoutStatus`). Deleted
+  `workout_controller.rs` (with the `PowerTarget` adapter, which lived there, not in
+  `target.rs`) and `block_instructions.rs`. Command logic is in plain async fns
+  (`select_blocks`, `start`, `send_command`, `stop`), and `report_finished` is the per-workout
+  task. 128 tests: 13 new, 8 old ones deleted with their files. `cargo check --release`: 38
+  warnings, down from 46. Notes:
+  - `start_workout` no longer takes `AppErrorChannel`: the writer reports target errors.
+  - `Clock::deadline` uses `checked_add`, so a plan with absurd durations from a file can't
+    overflow `Instant`. That has its own test.
+  - The test deadlock guard is 1 h of paused time, not 60 s, since the workouts run on the
+    same clock (IntervalsT takes 450 s).
+  - The "many presses" test goes through `send_command`. 100 presses in a row fill the
+    channel (8), the rest are dropped with a warning, and nothing blocks.
+  - New KNOWN_ISSUES entry: `stop_running_workout` sets `Free` on the old trainer, which can
+    collide with the new trainer's Request Control on the same peripheral. Candidates to fix
+    it: T2.3 or T4.3.

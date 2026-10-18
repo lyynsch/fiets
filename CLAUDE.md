@@ -44,8 +44,9 @@ src-tauri/src/
                    after reconnects by one task per trainer),
                    Trainer (FMS + provider + target writer, set up and replaced together)
   workout/         WorkoutParser (XML -> Vec<Block>), WorkoutPlan (blocks -> target segments at
-                   absolute offsets, unused until T1.3), WorkoutController (drives RideController),
-                   commands.rs (parse/start/stop/pause/resume)
+                   absolute offsets), runner.rs (WorkoutHandle: runner task that sets each
+                   segment's Target on the trainer's TargetWriter), commands.rs
+                   (parse/start/stop/pause/resume)
 src/
   routing.tsx      routes: /device, /workout (children of App.tsx layout)
   device/          scan + connect UI
@@ -72,8 +73,9 @@ emitter task in `lib.rs`, which calls `handle.emit(EVENT, payload)`. The fronten
   into `AppError` with `?`. The frontend reads `errorMessage(e)` from `src/errors.ts`.
   Background tasks report errors as the `APP_ERROR` event. `cargo clippy` denies
   `unwrap`/`expect`/`panic!` outside tests.
-- Unit tests cover error, state, workout parser, block instructions, ride data, the workout
-  ticker (`WorkoutController` against a recording `PowerTarget`, paused tokio time), the link
+- Unit tests cover error, state, workout parser, workout plan, ride data, the workout runner
+  and command logic (against a recording `TargetSink`, paused tokio time), the target writer
+  (against a fake `TrainerControl`), the link
   supervisor (reconnect/backoff against a fake `Link`), and the
   FTMS protocol (`bluetooth/fms/`: Indoor Bike Data, control point payloads/responses, status,
   advertisement, byte helpers). Control point behaviour is tested against
