@@ -1,0 +1,378 @@
+use std::time::Duration;
+
+use crate::ride::target::Target;
+
+use super::workout_parser::Block;
+
+/** W between two steps of a ramp. */
+pub const POWER_STEP_WIDTH: u16 = 5;
+
+/**
+ * One target for a span of the workout. `start` and `end` are offsets from the start of the
+ * workout, `start < end`.
+ */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Segment {
+    pub start: Duration,
+    pub end: Duration,
+    pub target: Target,
+}
+
+/**
+ * What the trainer should do when, on one clock. Segments are contiguous from zero and never
+ * empty. Back-to-back segments with the same target stay separate; the writer coalesces them.
+ */
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WorkoutPlan {
+    segments: Vec<Segment>,
+}
+
+impl WorkoutPlan {
+    /**
+     * Lays the blocks out back to back. Durations come from a file, so all sums saturate and
+     * zero-length segments are skipped.
+     */
+    pub fn new(blocks: &[Block], ftp: u16) -> WorkoutPlan {
+        let mut plan = WorkoutPlan::default();
+        for block in blocks {
+            match block {
+                Block::SteadyState { duration_ms, power } => {
+                    plan.push(*duration_ms, Target::Power(watts(ftp, *power)));
+                }
+                Block::Ramp {
+                    duration_ms,
+                    power_low,
+                    power_high,
+                } => {
+                    plan.push_ramp(
+                        *duration_ms,
+                        watts(ftp, *power_low),
+                        watts(ftp, *power_high),
+                    );
+                }
+                Block::Interval {
+                    repeat,
+                    on_power,
+                    on_duration_ms,
+                    off_power,
+                    off_duration_ms,
+                } => {
+                    let on = Target::Power(watts(ftp, *on_power));
+                    let off = Target::Power(watts(ftp, *off_power));
+                    for _ in 0..*repeat {
+                        plan.push(*on_duration_ms, on);
+                        plan.push(*off_duration_ms, off);
+                    }
+                }
+                Block::FreeRide { duration_ms } => plan.push(*duration_ms, Target::Free),
+            }
+        }
+        plan
+    }
+
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
+    }
+
+    /** End of the last segment, zero for an empty plan. */
+    pub fn total(&self) -> Duration {
+        self.segments.last().map_or(Duration::ZERO, |s| s.end)
+    }
+
+    /** The segment with `start <= elapsed < end`, and its index. None at or after the end. */
+    pub fn segment_at(&self, elapsed: Duration) -> Option<(usize, &Segment)> {
+        let index = self.segments.partition_point(|s| s.end <= elapsed);
+        self.segments
+            .get(index)
+            .filter(|s| s.start <= elapsed)
+            .map(|s| (index, s))
+    }
+
+    /**
+     * A ramp has `1 + |high - low| / POWER_STEP_WIDTH` steps. It starts at `low` and moves
+     * `POWER_STEP_WIDTH` W per step toward `high`, in both directions (a cooldown ramps down).
+     * Step `k` of `n` covers `[d·k/n, d·(k+1)/n)`, so the steps add up to exactly `d`.
+     */
+    fn push_ramp(&mut self, duration_ms: u64, low: u16, high: u16) {
+        let step_count = 1 + u64::from(low.abs_diff(high) / POWER_STEP_WIDTH);
+        let offset = |k: u64| {
+            // offset(k) <= duration_ms, so the cast back to u64 is lossless.
+            (u128::from(duration_ms) * u128::from(k) / u128::from(step_count)) as u64
+        };
+
+        let mut power = low;
+        for k in 0..step_count {
+            self.push(offset(k + 1) - offset(k), Target::Power(power));
+            power = if high >= low {
+                power.saturating_add(POWER_STEP_WIDTH)
+            } else {
+                power.saturating_sub(POWER_STEP_WIDTH)
+            };
+        }
+    }
+
+    fn push(&mut self, duration_ms: u64, target: Target) {
+        let start = self.total();
+        let end = start.saturating_add(Duration::from_millis(duration_ms));
+        if end > start {
+            self.segments.push(Segment { start, end, target });
+        }
+    }
+}
+
+/**
+ * `floor(ftp × fraction)`. The `as` cast saturates: negative fractions and NaN give 0, huge
+ * ones give `u16::MAX`.
+ */
+fn watts(ftp: u16, fraction: f64) -> u16 {
+    (f64::from(ftp) * fraction).floor() as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::workout::workout_parser::WorkoutParser;
+
+    #[test]
+    fn intervals_alternate_on_and_off_on_one_clock() {
+        let block = Block::Interval {
+            repeat: 3,
+            on_power: 1.0,
+            on_duration_ms: 30_000,
+            off_power: 0.5,
+            off_duration_ms: 120_000,
+        };
+
+        let plan = WorkoutPlan::new(&[block], 250);
+
+        assert_eq!(
+            spans(&plan),
+            vec![
+                (0, 30, Target::Power(250)),
+                (30, 150, Target::Power(125)),
+                (150, 180, Target::Power(250)),
+                (180, 300, Target::Power(125)),
+                (300, 330, Target::Power(250)),
+                (330, 450, Target::Power(125)),
+            ]
+        );
+    }
+
+    #[test]
+    fn tabata_efforts_start_every_30_seconds() {
+        let block = Block::Interval {
+            repeat: 8,
+            on_power: 1.7,
+            on_duration_ms: 20_000,
+            off_power: 0.5,
+            off_duration_ms: 10_000,
+        };
+
+        let plan = WorkoutPlan::new(&[block], 200);
+        let segments = plan.segments();
+
+        assert_eq!(segments.len(), 16);
+        for k in 0..8 {
+            assert_eq!(segments[2 * k].start, secs(30 * k as u64));
+        }
+        assert_eq!(segments[14].start, secs(210));
+        assert_eq!(
+            (segments[15].start, segments[15].end),
+            (secs(230), secs(240))
+        );
+    }
+
+    #[test]
+    fn rising_ramp_steps_up() {
+        let block = Block::Ramp {
+            duration_ms: 300_000,
+            power_low: 0.25,
+            power_high: 0.75,
+        };
+
+        let plan = WorkoutPlan::new(&[block], 180);
+
+        assert_eq!(powers(&plan), (45..=135).step_by(5).collect::<Vec<_>>());
+        assert_ramp_timing(&plan, 300_000);
+    }
+
+    #[test]
+    fn falling_ramp_steps_down() {
+        let block = Block::Ramp {
+            duration_ms: 300_000,
+            power_low: 0.75,
+            power_high: 0.25,
+        };
+
+        let plan = WorkoutPlan::new(&[block], 180);
+
+        assert_eq!(
+            powers(&plan),
+            (45..=135).rev().step_by(5).collect::<Vec<_>>()
+        );
+        assert_ramp_timing(&plan, 300_000);
+    }
+
+    #[test]
+    fn sample_workout_is_contiguous() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/workouts/sample.xml");
+        let blocks = WorkoutParser::new().parse(&path).unwrap();
+
+        let plan = WorkoutPlan::new(&blocks, 250);
+        let segments = plan.segments();
+
+        assert_eq!(segments[0].start, Duration::ZERO);
+        for pair in segments.windows(2) {
+            assert_eq!(pair[0].end, pair[1].start);
+        }
+        assert_eq!(plan.total(), secs(3150));
+        let free: Vec<_> = segments
+            .iter()
+            .filter(|s| s.target == Target::Free)
+            .collect();
+        assert_eq!(free.len(), 1);
+        assert_eq!((free[0].start, free[0].end), (secs(1350), secs(1950)));
+    }
+
+    #[test]
+    fn segment_at_finds_the_segment_containing_elapsed() {
+        let block = Block::Interval {
+            repeat: 1,
+            on_power: 1.0,
+            on_duration_ms: 30_000,
+            off_power: 0.5,
+            off_duration_ms: 30_000,
+        };
+        let plan = WorkoutPlan::new(&[block], 200);
+
+        assert_eq!(plan.segment_at(Duration::ZERO).map(|(i, _)| i), Some(0));
+        assert_eq!(
+            plan.segment_at(Duration::from_millis(29_999))
+                .map(|(i, _)| i),
+            Some(0)
+        );
+        assert_eq!(plan.segment_at(secs(30)).map(|(i, _)| i), Some(1));
+        assert_eq!(plan.segment_at(plan.total()), None);
+    }
+
+    #[test]
+    fn empty_plan_has_no_segment_and_zero_total() {
+        let plan = WorkoutPlan::new(&[], 200);
+
+        assert_eq!(plan.segment_at(Duration::ZERO), None);
+        assert_eq!(plan.total(), Duration::ZERO);
+    }
+
+    #[test]
+    fn zero_repeats_and_zero_length_blocks_give_no_segments() {
+        let blocks = [
+            Block::Interval {
+                repeat: 0,
+                on_power: 1.0,
+                on_duration_ms: 30_000,
+                off_power: 0.5,
+                off_duration_ms: 30_000,
+            },
+            Block::SteadyState {
+                duration_ms: 0,
+                power: 0.5,
+            },
+            Block::Ramp {
+                duration_ms: 0,
+                power_low: 0.25,
+                power_high: 0.75,
+            },
+            Block::FreeRide { duration_ms: 0 },
+        ];
+
+        let plan = WorkoutPlan::new(&blocks, 200);
+
+        assert!(plan.segments().is_empty());
+    }
+
+    #[test]
+    fn flat_ramp_has_one_step() {
+        let block = Block::Ramp {
+            duration_ms: 60_000,
+            power_low: 0.5,
+            power_high: 0.5,
+        };
+
+        let plan = WorkoutPlan::new(&[block], 200);
+
+        assert_eq!(spans(&plan), vec![(0, 60, Target::Power(100))]);
+    }
+
+    #[test]
+    fn hostile_values_do_not_panic() {
+        let blocks = [
+            Block::SteadyState {
+                duration_ms: u64::MAX,
+                power: f64::NAN,
+            },
+            Block::Ramp {
+                duration_ms: u64::MAX,
+                power_low: -1.0,
+                power_high: 1e300,
+            },
+            Block::Interval {
+                repeat: u8::MAX,
+                on_power: f64::INFINITY,
+                on_duration_ms: u64::MAX,
+                off_power: f64::NEG_INFINITY,
+                off_duration_ms: u64::MAX,
+            },
+            Block::FreeRide {
+                duration_ms: u64::MAX,
+            },
+        ];
+
+        let plan = WorkoutPlan::new(&blocks, u16::MAX);
+
+        assert_eq!(plan.segments()[0].target, Target::Power(0));
+        assert!(plan.segment_at(Duration::MAX).is_none());
+    }
+
+    #[test]
+    fn watts_saturate() {
+        assert_eq!(watts(200, f64::NAN), 0);
+        assert_eq!(watts(200, -0.5), 0);
+        assert_eq!(watts(200, 1e9), u16::MAX);
+        assert_eq!(watts(250, 0.605), 151);
+    }
+
+    fn assert_ramp_timing(plan: &WorkoutPlan, duration_ms: u64) {
+        let segments = plan.segments();
+        let n = segments.len() as u64;
+        for (k, segment) in segments.iter().enumerate() {
+            assert_eq!(
+                segment.start,
+                Duration::from_millis(duration_ms * k as u64 / n)
+            );
+        }
+        assert_eq!(plan.total(), Duration::from_millis(duration_ms));
+    }
+
+    fn spans(plan: &WorkoutPlan) -> Vec<(u64, u64, Target)> {
+        plan.segments()
+            .iter()
+            .map(|s| (s.start.as_secs(), s.end.as_secs(), s.target))
+            .collect()
+    }
+
+    fn powers(plan: &WorkoutPlan) -> Vec<u16> {
+        plan.segments()
+            .iter()
+            .filter_map(|s| match s.target {
+                Target::Power(w) => Some(w),
+                Target::Free => None,
+            })
+            .collect()
+    }
+
+    fn secs(s: u64) -> Duration {
+        Duration::from_secs(s)
+    }
+}
