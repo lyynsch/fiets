@@ -89,7 +89,8 @@ async fn init_fms(
     let device_context = get_or_create_context(&device_context).await?;
     let fms = find_fitness_machine_service(&device_context).await?;
 
-    // Stopped first, so it doesn't send targets while the new trainer requests control.
+    // Stopped first, so the workout doesn't set targets while the new trainer requests control.
+    // Its final Free target can still overlap the setup (KNOWN_ISSUES).
     stop_running_workout(&workout_state).await;
     let new_trainer = Trainer::setup(
         fms,

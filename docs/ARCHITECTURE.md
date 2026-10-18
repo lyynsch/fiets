@@ -80,13 +80,13 @@ src-tauri/src/
     ride_data.rs          RideData (IPC payload of RIDE_DATA)
     ride_session.rs       Ride / SectionTargets (unused)
     target.rs             Target: Power(W) or Free; TargetWriter: desired target, applied by
-                          a task that retries and re-applies (Free unused until T1.3)
+                          a task that retries and re-applies
   workout/
     commands.rs           parse/start/stop/pause/resume, WorkoutAppState
     workout_parser.rs     .zwo-style XML -> Vec<Block>
-    block_instructions.rs Block -> timed power steps
-    plan.rs               WorkoutPlan: blocks -> segments at absolute offsets (unused until T1.3)
-    workout_controller.rs WorkoutController: tick task that sets target power
+    plan.rs               WorkoutPlan: blocks -> segments at absolute offsets
+    runner.rs             WorkoutHandle + runner task: state machine on one clock, sets each
+                          segment's Target on the trainer's TargetWriter
 ```
 
 ### Dependencies between modules
@@ -101,7 +101,7 @@ graph TD
     fms[bluetooth::fms]
     ride[ride]
     wo_cmd[workout::commands]
-    wo[workout controller/parser]
+    wo[workout parser/plan/runner]
 
     lib --> bt_cmd
     lib --> wo_cmd
@@ -111,8 +111,8 @@ graph TD
     bt_cmd --> dc
     bt_cmd --> fms
     bt_cmd --> ride
-    bt_cmd -. "DeviceInfoChannel,<br/>RideDataChannel" .-> lib
-    wo_cmd -. AppErrorChannel .-> lib
+    bt_cmd -. "AppErrorChannel, DeviceInfoChannel,<br/>RideDataChannel" .-> lib
+    wo_cmd -. WorkoutFinishedChannel .-> lib
     wo_cmd --> wo
     wo_cmd --> ride
     wo --> ride
@@ -176,7 +176,7 @@ of the same type).
 | `WorkoutAppState` = `Mutex<WorkoutAppStateInner>` | fixed | `parse_workout`, `start_workout`, `stop_workout` | workout commands |
 | `RideDataChannel` | fixed | setup | `init_fms`, `create_fms_for_connected_device` |
 | `DeviceInfoChannel` | fixed | setup | `start_fms_device_listener` |
-| `AppErrorChannel` | fixed | setup | `start_workout` |
+| `AppErrorChannel` | fixed | setup | `init_fms`, `create_fms_for_connected_device` (the trainer's `ErrorSink`) |
 | `WorkoutFinishedChannel` | fixed | setup | `start_workout` |
 
 ### `Slot<T>` (`state.rs`)
@@ -232,12 +232,14 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:340`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
 | 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:72`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
 | 7 | Indoor Bike Data stream | `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | cancel. Survives link loss: subscribes again after every reconnect (by task 10 or a control point command) | `CancellationToken` (`select!`) |
-| 8 | Workout ticker | `WorkoutController::start` (`workout_controller.rs:118`) | `tokio::spawn` | all blocks done | `JoinHandle::abort` |
+| 8 | Workout runner | `WorkoutHandle::start` (`workout/runner.rs`) | `tokio::spawn` | all segments done, or Stop | `Command::Stop`, then `JoinHandle::abort` after 1 s (`WorkoutHandle::stop`); abort on drop |
+| 8b | Workout finished reporter | `start_workout` → `report_finished` (`workout/commands.rs`) | `tokio::spawn` | a terminal phase, or the runner is gone | ends by itself |
 | 9 | Control point listener | `FitnessMachineService::start_control_point_listener` (first control point use, again after reconnect) | `tokio::spawn` | cancel, reconnect/disconnect, or stream end | `CancellationToken` (`select!`) |
 | 10 | Link supervisor | `Trainer::setup` → `link_supervisor::supervise_link` | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`) |
 | 11 | Target writer | `Trainer::setup` → `TargetWriter::start` (`ride/target.rs`) | `tokio::spawn` | `Trainer::shutdown`, or the `TargetWriter` is dropped | `CancellationToken` (`select!`, also during a write) |
 
-Only task 8 keeps its `JoinHandle`. Tasks 5–7 and 9–11 are detached and stop cooperatively.
+Only task 8 keeps its `JoinHandle`. Tasks 5–7, 8b and 9–11 are detached and stop
+cooperatively.
 
 ### Synchronization
 
@@ -267,16 +269,20 @@ flowchart LR
         FP[FMS filter<br/>task 6]
         IBD[IBD stream<br/>task 7]
     end
-    WT[workout ticker<br/>task 8]
+    WT[workout runner<br/>task 8]
+    WF[finished reporter<br/>task 8b]
+    TW[target writer<br/>task 11]
     BI[bluetooth init<br/>task 1]
 
     CE -- "DeviceInfo (mpsc 32,<br/>per subscriber)" --> FP
     FP -- "DeviceInfo (mpsc 32)" --> E4[DEVICE_INFO emitter<br/>task 4]
     IBD -- "RideData (mpsc 32)" --> E3[RIDE_DATA emitter<br/>task 3]
-    WT -- "AppError (mpsc 32)" --> E2[APP_ERROR emitter<br/>task 2]
-    WT -- "() (mpsc 4), all blocks done" --> E2b[WORKOUT_FINISHED emitter<br/>task 2b]
+    WT -- "Target (watch)" --> TW
+    TW -- "AppError (mpsc 32, try_send)" --> E2[APP_ERROR emitter<br/>task 2]
+    WT -- "WorkoutStatus (watch)" --> WF
+    WF -- "() (mpsc 4), all segments done" --> E2b[WORKOUT_FINISHED emitter<br/>task 2b]
     BI -- AppError --> E2
-    CMD[pause/resume_workout] -- "bool (mpsc 2)" --> WT
+    CMD[pause/resume/stop_workout] -- "Command (mpsc 8, try_send)" --> WT
 
     E4 -- "fms_devices_updated<br/>BluetoothDevice[]" --> UI((frontend))
     E3 -- "indoor_bike_data<br/>RideData" --> UI
@@ -370,27 +376,32 @@ Velo keeps control.
 ### Workout
 
 ```
-parse_workout(file)   WorkoutParser: XML -> Vec<Block>, stored in WorkoutAppState
+parse_workout(file)   WorkoutParser: XML -> Vec<Block> (before taking the lock), stored in
+                      WorkoutAppState unless a workout is active
 start_workout(ftp)    rejects ftp 0, then
-                      WorkoutController::new(trainer.targets, error sender,
-                                             finished sender).start(blocks, ftp)
-                        └ task 8, per block:
-                            convert_to_power_instruction_set(block, step 5 W, ftp)
-                            every 1 s tick: apply pause flag (try_recv), set target power when a
-                            new instruction starts, count down its duration, next block when done
-pause/resume_workout  send bool on the pause channel (task reads it on the next tick)
-stop_workout          take the controller out of state, abort task 8
+                      WorkoutHandle::start(WorkoutPlan::new(blocks, ftp), trainer.targets)
+                        └ task 8: segment_at(clock.elapsed()) -> set the segment's Target
+                          (PAUSE_TARGET = Free while paused), sleep until the segment ends
+                          (or 1 s for progress), handle Pause/Resume/Stop in between
+                      spawns task 8b, which watches the WorkoutStatus
+pause/resume_workout  clone the command sender under the lock, try_send after releasing it
+stop_workout          take the handle out under the lock, then WorkoutHandle::stop: Stop,
+                      wait up to 1 s, abort, and set Free either way
 ```
 
-When all blocks are done, task 8 sends on the finished channel (→ `workout_finished`, the
-Workout page goes back to idle) and ends. The commands treat a controller whose task has ended
-(`WorkoutController::is_finished`) as no workout, so the next `parse_workout` / `start_workout`
-works without `stop_workout`.
+The runner has one clock (`Clock`: time banked before the last pause plus time since the
+resume, on tokio's `Instant`). Targets change exactly at segment boundaries, which are
+absolute offsets from `WorkoutPlan`. When the workout ends, task 8 sets `Target::Free` (a flat
+road, see [Control point](#control-point)) and publishes the terminal phase. Task 8b then
+sends on the finished channel (→ `workout_finished`, the Workout page goes back to idle). The
+status is terminal before that, so `WorkoutHandle::is_active` is already false when the
+frontend hears it, and the next `parse_workout` / `start_workout` works without
+`stop_workout`.
 
-Task 8 hands each target to the trainer's `TargetWriter` through the `PowerTarget` trait (a
-temporary adapter until T1.3), which returns at once. Retries and errors are task 11's job
-(see [Control point](#control-point)). Tests drive task 8 with a recording `PowerTarget` under
-paused tokio time.
+The runner only calls `TargetSink::set`, which never blocks. Retries and errors are task 11's
+job. The command logic lives in plain async fns over `WorkoutAppState` (`select_blocks`,
+`start`, `send_command`, `stop`), so tests drive it without Tauri. Runner tests use a
+recording sink under paused tokio time.
 
 ## Error handling
 
