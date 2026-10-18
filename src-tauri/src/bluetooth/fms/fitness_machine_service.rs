@@ -333,6 +333,21 @@ impl FitnessMachineService {
     }
 
     /**
+     * Changes on every successful connect. Control and subscriptions don't survive the link,
+     * so whatever was set on the trainer has to be set again.
+     */
+    pub fn link_changes(&self) -> watch::Receiver<u64> {
+        self.link.subscribe()
+    }
+
+    /**
+     * Changes whenever a Fitness Machine Status revokes control (see `ControlPointClient`).
+     */
+    pub fn control_revocations(&self) -> watch::Receiver<u64> {
+        self.control_point.revocations()
+    }
+
+    /**
      * Requests control over the trainer and waits until it is granted.
      */
     pub async fn request_control(&self) -> Result<(), ControlPointError> {

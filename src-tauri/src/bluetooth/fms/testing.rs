@@ -210,6 +210,7 @@ fn parameter_size(op_code: u8) -> Option<usize> {
         0x00 | 0x01 | 0x07 => Some(0),
         0x04 | 0x08 | 0x13 => Some(1),
         0x02 | 0x03 | 0x05 | 0x14 => Some(2),
+        0x11 => Some(6),
         _ => None,
     }
 }
@@ -253,6 +254,18 @@ mod tests {
             server.handle(0x13, &[0x01]),
             (0x01, vec![0xD0, 0x07, 0xB8, 0x0B])
         );
+    }
+
+    #[test]
+    fn accepts_indoor_bike_simulation_with_six_bytes() {
+        let mut server = server();
+        server.controlling_client = true;
+
+        assert_eq!(
+            server.handle(0x11, &[0x00, 0x00, 0x00, 0x00, 0x28, 0x33]).0,
+            0x01
+        );
+        assert_eq!(server.handle(0x11, &[0x00, 0x00, 0x00, 0x28, 0x33]).0, 0x03);
     }
 
     #[test]

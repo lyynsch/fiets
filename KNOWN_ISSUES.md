@@ -17,13 +17,12 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   bytes from a trainer that sends it.
 - Only the power target is checked against Feature (`0x2ACC`) and clamped to its Supported
   Range. Speed, incline, resistance and cadence targets are sent unchecked (golden rule 7).
+  That includes `release_command` (`ride_controller.rs`): on a trainer without simulation
+  support, it sends resistance level 0 without reading the Supported Resistance Level Range
+  (`0x2AD6`). If the trainer rejects it, the target writer retries every 30 s.
 
 ## Workout
 
-- **A target is sent once per step and never again.** `workout_controller.rs:151` sets
-  `is_new_instruction = false` whether `set_target_power` succeeded or not, so a failed write
-  isn't retried. After a reconnect, control is gone (§4.16.2.1) and nothing sends the target
-  again until the next step. In a 5 min SteadyState, one timeout means 5 min at the wrong load.
 - **Each step inside a block lasts one tick too long, and the block cuts off the last one.**
   The step countdown (`i2.duration < TICK_INTERVAL_MS`, `:156`) and the block countdown
   (`elapsed_ms >= total_duration`, `:166`) are two separate clocks. IntervalsT 3×(30 s/120 s)
@@ -33,11 +32,9 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 - **FreeRide, stop and finish leave the trainer in ERG at the last target.** FreeRide sends
   nothing (`// TODO unset target power`, `:141`). In `assets/workouts/sample.xml`, the 600 s
   FreeRide runs at 50 % FTP. Pause also keeps the target.
-- **The tick loop waits for the BLE write.** The clock stops while `set_target_power` is
-  pending: up to 4 × 5 s for the control point, and with no limit when it has to reconnect
-  (`ensure_control_point_ready` → `connect()` has no timeout). `interval`'s default `Burst`
-  then fires the missed ticks back to back. Pause/resume messages wait in a channel with
-  capacity 2.
+- **The tick loop can still fall behind.** It no longer waits for BLE (targets go to the
+  `TargetWriter`), but `interval`'s default `Burst` would fire missed ticks back to back, and
+  pause/resume messages wait in a channel with capacity 2. Both go away with the runner (T1.3).
 - **`pause_workout`/`resume_workout` hold `WorkoutAppState` across `send().await`**
   (`commands.rs:153`, `:164`). If the ticker is stuck in a BLE call and the channel is full
   (3 presses), `stop_workout` and `connect_to_device` (via `stop_running_workout`) wait for the

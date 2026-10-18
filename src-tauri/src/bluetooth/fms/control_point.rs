@@ -45,6 +45,7 @@ pub enum FMControlPointOpCode {
     TargetPower = 0x05,
     StartOrResume = 0x07,
     StopOrPause = 0x08,
+    IndoorBikeSimulation = 0x11,
     SpinDown = 0x13,
     TargetCadence = 0x14,
 }
@@ -68,6 +69,17 @@ pub enum ControlPointCommand {
     SetTargetPower(i16),
     StartOrResume,
     StopOrPause(StopOrPause),
+    /**
+     * Indoor bike simulation parameters (§4.16.2.18): wind speed in 0.001 m/s, grade in
+     * 0.01 %, rolling resistance coefficient (Crr) in 0.0001, wind resistance coefficient (Cw)
+     * in 0.01 kg/m
+     */
+    SetIndoorBikeSimulation {
+        wind_speed: i16,
+        grade: i16,
+        crr: u8,
+        cw: u8,
+    },
     SpinDown(SpinDownControl),
     /** 0.5 rpm */
     SetTargetCadence(u16),
@@ -121,6 +133,9 @@ impl ControlPointCommand {
             ControlPointCommand::SetTargetPower(_) => FMControlPointOpCode::TargetPower,
             ControlPointCommand::StartOrResume => FMControlPointOpCode::StartOrResume,
             ControlPointCommand::StopOrPause(_) => FMControlPointOpCode::StopOrPause,
+            ControlPointCommand::SetIndoorBikeSimulation { .. } => {
+                FMControlPointOpCode::IndoorBikeSimulation
+            }
             ControlPointCommand::SpinDown(_) => FMControlPointOpCode::SpinDown,
             ControlPointCommand::SetTargetCadence(_) => FMControlPointOpCode::TargetCadence,
         }
@@ -143,6 +158,16 @@ impl ControlPointCommand {
             }
             ControlPointCommand::SetTargetResistance(v) => payload.push(v),
             ControlPointCommand::StopOrPause(v) => payload.push(v as u8),
+            ControlPointCommand::SetIndoorBikeSimulation {
+                wind_speed,
+                grade,
+                crr,
+                cw,
+            } => {
+                payload.extend_from_slice(&wind_speed.to_le_bytes());
+                payload.extend_from_slice(&grade.to_le_bytes());
+                payload.extend_from_slice(&[crr, cw]);
+            }
             ControlPointCommand::SpinDown(v) => payload.push(v as u8),
         }
         payload
@@ -206,7 +231,7 @@ mod tests {
 
     #[test]
     fn payloads_match_the_spec() {
-        let cases: [(ControlPointCommand, &[u8]); 11] = [
+        let cases: [(ControlPointCommand, &[u8]); 13] = [
             (ControlPointCommand::RequestControl, &[0x00]),
             (ControlPointCommand::Reset, &[0x01]),
             (
@@ -230,6 +255,26 @@ mod tests {
             (
                 ControlPointCommand::StopOrPause(StopOrPause::Pause),
                 &[0x08, 0x02],
+            ),
+            (
+                // A flat road: no wind, 0 % grade, Crr 0.004, Cw 0.51 kg/m
+                ControlPointCommand::SetIndoorBikeSimulation {
+                    wind_speed: 0,
+                    grade: 0,
+                    crr: 40,
+                    cw: 51,
+                },
+                &[0x11, 0x00, 0x00, 0x00, 0x00, 0x28, 0x33],
+            ),
+            (
+                // 2.5 m/s headwind, -1.5 % grade
+                ControlPointCommand::SetIndoorBikeSimulation {
+                    wind_speed: 2500,
+                    grade: -150,
+                    crr: 40,
+                    cw: 51,
+                },
+                &[0x11, 0xC4, 0x09, 0x6A, 0xFF, 0x28, 0x33],
             ),
             (
                 ControlPointCommand::SpinDown(SpinDownControl::Start),

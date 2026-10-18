@@ -1,7 +1,10 @@
 use super::workout_parser::{Block, WorkoutParser};
 use crate::{
     error::AppError,
-    ride::ride_controller::{RideController, RideControllerError},
+    ride::{
+        ride_controller::RideControllerError,
+        target::{Target, TargetSink, TargetWriter},
+    },
     workout::block_instructions::{convert_to_power_instruction_set, BlockInstructions}
 };
 
@@ -51,17 +54,23 @@ enum WorkoutState {
 }
 
 /**
- * Where a workout sends its target power: the `RideController` in the app, a recorder in tests.
+ * Where a workout sends its target power: the trainer's `TargetWriter` in the app, a recorder
+ * in tests.
  */
 #[async_trait]
 pub trait PowerTarget: Send + Sync + std::fmt::Debug {
     async fn set_target_power(&self, power: u16) -> Result<(), RideControllerError>;
 }
 
+/**
+ * Temporary adapter until the workout runner (T1.3) sets targets on a `TargetSink` directly.
+ * Returns at once, the writer retries failures and reports them itself.
+ */
 #[async_trait]
-impl PowerTarget for RideController {
+impl PowerTarget for TargetWriter {
     async fn set_target_power(&self, power: u16) -> Result<(), RideControllerError> {
-        RideController::set_target_power(self, power).await
+        self.set(Target::Power(power));
+        Ok(())
     }
 }
 
