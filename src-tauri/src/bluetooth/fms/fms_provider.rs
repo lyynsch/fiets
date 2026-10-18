@@ -69,7 +69,7 @@ impl FmsProvider {
         }
 
         let t = token.child_token();
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             loop {
                 let device_info = tokio::select! {
                     _ = t.cancelled() => break,
