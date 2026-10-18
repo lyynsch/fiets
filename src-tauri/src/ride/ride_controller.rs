@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use thiserror::Error;
 use tokio::sync::{Mutex, RwLock};
 
@@ -13,7 +14,19 @@ use crate::bluetooth::{
     },
 };
 
+use super::target::{Target, TrainerControl};
+
 const LOGGER_TARGET: &str = "RideController";
+
+/**
+ * A flat road (D2 in BACKEND_PLAN.md): no wind, 0 % grade, Crr 0.004, Cw 0.51 kg/m.
+ */
+const FLAT_ROAD: ControlPointCommand = ControlPointCommand::SetIndoorBikeSimulation {
+    wind_speed: 0,
+    grade: 0,
+    crr: 40,
+    cw: 51,
+};
 
 #[derive(Debug, Error)]
 pub enum RideControllerError {
@@ -27,6 +40,8 @@ pub enum RideControllerError {
     PowerOutOfRange(u16),
     #[error("The trainer does not support target power (ERG mode).")]
     PowerTargetUnsupported,
+    #[error("The trainer did not respond in time.")]
+    Timeout,
     #[error(transparent)]
     Connection(#[from] ConnectionError),
     #[error(transparent)]
@@ -147,6 +162,43 @@ impl RideController {
     }
 }
 
+/**
+ * Sets targets for the target writer. `Free` takes the trainer out of ERG without giving up
+ * control (see `release_command`).
+ */
+#[async_trait]
+impl TrainerControl for RideController {
+    async fn apply(&self, target: Target) -> Result<(), RideControllerError> {
+        match target {
+            Target::Power(watts) => self.set_target_power(watts).await,
+            Target::Free => {
+                let command = release_command(&*self.power_limits.read().await);
+                log::debug!(target: &LOGGER_TARGET, "Releasing the power target with {command:?}");
+                self.send_command(command).await
+            }
+        }
+    }
+}
+
+/**
+ * The command that takes the trainer out of ERG (D2 in BACKEND_PLAN.md). FTMS has no op code
+ * that clears a target, and Reset would revoke control, so in this order:
+ * 1. a flat road in simulation mode, also when the features are unknown, since practically
+ *    every FTMS smart trainer supports it;
+ * 2. the lowest resistance level the parameter can express;
+ * 3. a power target at the minimum of the supported range (0 W if unknown).
+ */
+fn release_command(limits: &PowerLimits) -> ControlPointCommand {
+    match limits.features {
+        None => FLAT_ROAD,
+        Some(features) if features.supports_simulation() => FLAT_ROAD,
+        Some(features) if features.supports_resistance_target() => {
+            ControlPointCommand::SetTargetResistance(0)
+        }
+        Some(_) => ControlPointCommand::SetTargetPower(limits.range.map_or(0, |range| range.min)),
+    }
+}
+
 impl PowerLimits {
     /**
      * The power to send for a target of `watts`.
@@ -214,6 +266,9 @@ mod tests {
         machine_features: 0,
         target_setting_features: 0x04,
     };
+    const RESISTANCE: u32 = 1 << 2;
+    const POWER: u32 = 1 << 3;
+    const SIMULATION: u32 = 1 << 13;
     const RANGE: SupportedPowerRange = SupportedPowerRange {
         min: 25,
         max: 1000,
@@ -257,6 +312,74 @@ mod tests {
     }
 
     #[test]
+    fn release_prefers_a_flat_road() {
+        let limits = PowerLimits {
+            features: Some(features(SIMULATION | RESISTANCE | POWER)),
+            range: Some(RANGE),
+        };
+
+        assert_eq!(release_command(&limits), FLAT_ROAD);
+    }
+
+    #[test]
+    fn release_assumes_simulation_when_features_are_unknown() {
+        assert_eq!(release_command(&PowerLimits::default()), FLAT_ROAD);
+    }
+
+    #[test]
+    fn release_falls_back_to_the_lowest_resistance() {
+        let limits = PowerLimits {
+            features: Some(features(RESISTANCE | POWER)),
+            range: Some(RANGE),
+        };
+
+        assert_eq!(
+            release_command(&limits),
+            ControlPointCommand::SetTargetResistance(0)
+        );
+    }
+
+    #[test]
+    fn release_falls_back_to_the_minimum_power() {
+        let with_range = PowerLimits {
+            features: Some(features(POWER)),
+            range: Some(RANGE),
+        };
+        let without_range = PowerLimits {
+            features: Some(features(0)),
+            range: None,
+        };
+
+        assert_eq!(
+            release_command(&with_range),
+            ControlPointCommand::SetTargetPower(25)
+        );
+        assert_eq!(
+            release_command(&without_range),
+            ControlPointCommand::SetTargetPower(0)
+        );
+    }
+
+    #[test]
+    fn release_never_resets() {
+        for bits in 0..8 {
+            let target_setting_features = [RESISTANCE, POWER, SIMULATION]
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| bits & (1 << i) != 0)
+                .fold(0, |acc, (_, bit)| acc | bit);
+            for features in [None, Some(features(target_setting_features))] {
+                for range in [None, Some(RANGE)] {
+                    let command = release_command(&PowerLimits { features, range });
+
+                    assert_ne!(command, ControlPointCommand::Reset);
+                    assert_ne!(command, ControlPointCommand::RequestControl);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn unknown_features_still_use_the_range() {
         let limits = PowerLimits {
             features: None,
@@ -264,5 +387,12 @@ mod tests {
         };
 
         assert_eq!(limits.target(1500).unwrap(), 1000);
+    }
+
+    fn features(target_setting_features: u32) -> FitnessMachineFeatures {
+        FitnessMachineFeatures {
+            machine_features: 0,
+            target_setting_features,
+        }
     }
 }

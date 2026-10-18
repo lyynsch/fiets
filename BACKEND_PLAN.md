@@ -77,8 +77,8 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 |---|---|---|---|
 | T0.1 | [Docs groundwork: plan entry point, retire the old review](#t01-docs-groundwork) | – | done (c045b19) |
 | T0.2 | [Spawn rule: `tokio::spawn` below the app layer](#t02-spawn-rule) | – | done (e0de08a) |
-| T1.1 | [`WorkoutPlan`: blocks → absolute segments (pure)](#t11-workoutplan) | – | done (uncommitted) |
-| T1.2 | [`TargetWriter`: non-blocking, retried, re-applied targets](#t12-targetwriter) | T0.2, T1.1, D2 | todo |
+| T1.1 | [`WorkoutPlan`: blocks → absolute segments (pure)](#t11-workoutplan) | – | done (c1db7c3) |
+| T1.2 | [`TargetWriter`: non-blocking, retried, re-applied targets](#t12-targetwriter) | T0.2, T1.1, D2 | done (uncommitted) |
 | T1.3 | [Workout runner and handle; rewrite the workout commands](#t13-workout-runner) | T1.2, D1 | todo |
 | T1.4 | [Trainer pause/resume pauses the workout](#t14-trainer-pause-and-resume) | T1.3 | todo |
 | T2.1 | [`GattPeripheral` seam, `FakePeripheral`, characterization tests](#t21-gattperipheral-seam) | T0.2 | todo |
@@ -1391,3 +1391,21 @@ next session.
   own test. `cargo check --release` gives 46 warnings,
   40 + 6 dead code, all removed by T1.3: `Target`, `POWER_STEP_WIDTH`, `Segment`,
   `WorkoutPlan`, its associated items, `watts`. `block_instructions.rs` stays until T1.3.
+- 2026-10-18 — T1.1 committed as `c1db7c3`, merged into `main` with PR #15.
+- 2026-10-18 — T1.2, uncommitted, on `fix/t1-2-target-writer`. `TargetWriter`, `TargetSink`,
+  `TrainerControl`, `ErrorSink` in `ride/target.rs`; `release_command` and `FLAT_ROAD` in
+  `ride_controller.rs`; op `0x11`; feature bits 2 and 13; `ControlPointClient::revocations`;
+  `FitnessMachineService::link_changes` / `control_revocations`. 123 tests (17 new).
+  `cargo check --release`: 46 warnings, as before. `Target` is used now, and `Target::Free`
+  is never constructed until T1.3. Deviations:
+  - Removed `Trainer.ride_controller`. Nothing read it once `set_target_power` and the
+    workout went through the writer. The writer's task holds the controller.
+  - The writer skips a write while backing off. Only a new desired target or a link change
+    clears the backoff. A revocation doesn't, so a trainer that keeps reporting revocations
+    can't make the writer spin.
+  - `release_command` sends resistance level 0 as the "minimum", without reading `0x2AD6`.
+    Added to the KNOWN_ISSUES entry on unchecked targets.
+  - `RideControllerError::Timeout` needs no new `AppErrorKind`: it maps to `rideController`.
+  - Follow-up for T2.4: when `apply` itself reconnects, the link bump makes the writer apply
+    the same target once more. That's harmless, one extra write.
+  - Frontend: `set_target_power` now resolves before the write. Failures arrive as `APP_ERROR`.

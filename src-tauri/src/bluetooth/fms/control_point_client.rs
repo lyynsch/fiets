@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::sync::mpsc::{channel, error::TrySendError, Receiver, Sender};
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 use tokio::time::timeout;
 
 use super::control_point::{
@@ -51,6 +51,8 @@ pub struct ControlPointClient<T> {
     // Locked for a whole procedure, from write until the response: one procedure at a time.
     responses_rx: Mutex<Receiver<ControlPointResponse>>,
     response_timeout: Duration,
+    // Counts statuses that revoked control, so target writers know to apply targets again.
+    revocations: watch::Sender<u64>,
 }
 
 impl<T: ControlPointTransport> ControlPointClient<T> {
@@ -66,11 +68,20 @@ impl<T: ControlPointTransport> ControlPointClient<T> {
             responses_tx,
             responses_rx: Mutex::new(responses_rx),
             response_timeout,
+            revocations: watch::channel(0).0,
         }
     }
 
     pub fn has_control(&self) -> bool {
         self.has_control.load(Ordering::SeqCst)
+    }
+
+    /**
+     * Changes whenever a Fitness Machine Status revokes control (Reset, Control Permission
+     * Lost). Control is requested again on the next command, but targets set before are gone.
+     */
+    pub fn revocations(&self) -> watch::Receiver<u64> {
+        self.revocations.subscribe()
     }
 
     /**
@@ -137,6 +148,8 @@ impl<T: ControlPointTransport> ControlPointClient<T> {
         if status.revokes_control() {
             log::info!(target: LOGGER_TARGET, "Control lost ({status:?})");
             self.has_control.store(false, Ordering::SeqCst);
+            self.revocations
+                .send_modify(|count| *count = count.wrapping_add(1));
         }
     }
 
@@ -295,6 +308,12 @@ mod tests {
             ControlPointCommand::StopOrPause(StopOrPause::Pause),
             ControlPointCommand::StartOrResume,
             ControlPointCommand::StopOrPause(StopOrPause::Stop),
+            ControlPointCommand::SetIndoorBikeSimulation {
+                wind_speed: 0,
+                grade: 0,
+                crr: 40,
+                cw: 51,
+            },
             ControlPointCommand::SpinDown(SpinDownControl::Ignore),
         ] {
             assert!(trainer.client.send(&command).await.is_ok(), "{command:?}");
@@ -329,10 +348,12 @@ mod tests {
     async fn control_permission_lost_status_revokes_control() {
         let trainer = SimulatedTrainer::start();
         trainer.client.request_control().await.unwrap();
+        let revocations = trainer.client.revocations();
 
         trainer.take_control_away().await;
 
         assert!(!trainer.client.has_control());
+        assert!(revocations.has_changed().unwrap());
         // The next command requests control again.
         trainer
             .client
@@ -360,6 +381,17 @@ mod tests {
             trainer.writes().await[1..],
             [vec![0x05, 0x96, 0x00], vec![0x00], vec![0x05, 0x96, 0x00]]
         );
+    }
+
+    #[tokio::test]
+    async fn other_statuses_are_not_revocations() {
+        let trainer = SimulatedTrainer::start();
+        let revocations = trainer.client.revocations();
+
+        // Started or Resumed by the User
+        trainer.client.on_status(&[0x04]);
+
+        assert!(!revocations.has_changed().unwrap());
     }
 
     #[tokio::test]
