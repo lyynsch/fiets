@@ -1,8 +1,8 @@
 # Backend architecture
 
 How the Rust backend in `src-tauri/` is put together: modules, app state, the async runtime and
-its tasks, and the main data flows. This describes the code as it is. The assessment (what's
-wrong with it and what to change) is in [`ARCHITECTURE_REVIEW.md`](ARCHITECTURE_REVIEW.md).
+its tasks, and the main data flows. This describes the code as it is. What's wrong with it and
+the work plan to change it are in [`../BACKEND_PLAN.md`](../BACKEND_PLAN.md).
 
 Known bugs are tracked in [`../KNOWN_ISSUES.md`](../KNOWN_ISSUES.md). BLE protocol details are in
 [`../.claude/rules/bluetooth.md`](../.claude/rules/bluetooth.md).
@@ -123,8 +123,8 @@ graph TD
 ```
 
 The dotted edges point back at the crate root, and `bluetooth::commands → ride` closes a
-`bluetooth ↔ ride` cycle. See [Module separation](ARCHITECTURE_REVIEW.md#1-module-separation) in
-the review.
+`bluetooth ↔ ride` cycle. See [Ground rules](../BACKEND_PLAN.md#ground-rules) in
+the backend plan.
 
 ### Layers (intended)
 

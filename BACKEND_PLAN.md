@@ -3,7 +3,7 @@
 The work plan for the Rust backend (`src-tauri/`). It comes from an architecture review on
 2026-10-17 of `fix/trainer-reconnect` at `315c628`. At that commit, 95 tests pass, `cargo clippy`
 is clean, and `cargo check --release` gives 40 warnings. The plan replaces
-`docs/ARCHITECTURE_REVIEW.md`, which is out of date: most of its findings are fixed.
+`docs/ARCHITECTURE_REVIEW.md`, which was out of date and is deleted (T0.1).
 
 **Scope:** backend only. The frontend (`src/`) is a proof of concept, so this plan doesn't
 update it. A task may change what a command or event does. If the PoC breaks because of that,
@@ -75,7 +75,7 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 
 | ID | Task | Depends on | Status |
 |---|---|---|---|
-| T0.1 | [Docs groundwork: plan entry point, retire the old review](#t01-docs-groundwork) | – | todo |
+| T0.1 | [Docs groundwork: plan entry point, retire the old review](#t01-docs-groundwork) | – | done (uncommitted) |
 | T0.2 | [Spawn rule: `tokio::spawn` below the app layer](#t02-spawn-rule) | – | todo |
 | T1.1 | [`WorkoutPlan`: blocks → absolute segments (pure)](#t11-workoutplan) | – | todo |
 | T1.2 | [`TargetWriter`: non-blocking, retried, re-applied targets](#t12-targetwriter) | T0.2, T1.1, D2 | todo |
@@ -1361,3 +1361,9 @@ next session.
 - 2026-10-17 — Review and plan written (this file). `KNOWN_ISSUES.md` got the "Workout" and
   "Async / lifecycle" sections and the Warmup/Cooldown entry. Uncommitted. The next step is
   T0.1.
+- 2026-10-18 — T0.1, uncommitted, on `chore/update-backend-plan`. Steps 3 and 4 were already
+  done by the user: `ee98ce8` committed this file and `KNOWN_ISSUES.md`, and `input.txt` was
+  gone. Deleted `docs/ARCHITECTURE_REVIEW.md` and repointed `docs/ARCHITECTURE.md` and
+  `CLAUDE.md`. The link check still matches this file, which names the deleted review in its
+  intro and in T0.1; nothing else does. `315c628` is merged into `main` (`d9b55a4`), so base
+  later tasks on `main`.

@@ -83,8 +83,8 @@ emitter task in `lib.rs`, which calls `handle.emit(EVENT, payload)`. The fronten
 ## Where to find more
 
 - `docs/ARCHITECTURE.md`: backend modules, app state, async tasks and channels, data flows
-- `docs/ARCHITECTURE_REVIEW.md`: backend architecture assessment (module separation, setup,
-  async runtime) with a suggested target structure. Read before restructuring the backend.
+- `BACKEND_PLAN.md`: backend work plan with status, decisions, ground rules and tasks. Read
+  it before restructuring the backend, and follow its session steps when working on a task.
 - `.claude/rules/`: coding conventions, scoped to Rust or frontend files
 - `.claude/rules/bluetooth.md`: FTMS protocol guideline (byte order, Indoor Bike Data layout,
   control point, status), plus where the current code deviates from the spec
