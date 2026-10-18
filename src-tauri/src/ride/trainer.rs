@@ -49,7 +49,7 @@ impl Trainer {
         }
 
         let link_supervisor = CancellationToken::new();
-        tauri::async_runtime::spawn(supervise_link(fms.clone(), link_supervisor.clone()));
+        tokio::spawn(supervise_link(fms.clone(), link_supervisor.clone()));
 
         log::debug!(target: &LOGGER_TARGET, "Trainer set up.");
         Ok(Trainer {
