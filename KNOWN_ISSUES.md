@@ -23,31 +23,21 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## Workout
 
-- **Each step inside a block lasts one tick too long, and the block cuts off the last one.**
-  The step countdown (`i2.duration < TICK_INTERVAL_MS`, `:156`) and the block countdown
-  (`elapsed_ms >= total_duration`, `:166`) are two separate clocks. IntervalsT 3×(30 s/120 s)
-  runs 31 s/121 s, and the last recovery gets 115 s. Tabata 8×(20 s/10 s): the 8th effort starts
-  14 s late and lasts 16 s, and the final recovery is never sent. Ramp steps run 16 s instead of
-  15.8 s. Block boundaries themselves are on time.
-- **FreeRide, stop and finish leave the trainer in ERG at the last target.** FreeRide sends
-  nothing (`// TODO unset target power`, `:141`). In `assets/workouts/sample.xml`, the 600 s
-  FreeRide runs at 50 % FTP. Pause also keeps the target.
-- **The tick loop can still fall behind.** It no longer waits for BLE (targets go to the
-  `TargetWriter`), but `interval`'s default `Burst` would fire missed ticks back to back, and
-  pause/resume messages wait in a channel with capacity 2. Both go away with the runner (T1.3).
-- **`pause_workout`/`resume_workout` hold `WorkoutAppState` across `send().await`**
-  (`commands.rs:153`, `:164`). If the ticker is stuck in a BLE call and the channel is full
-  (3 presses), `stop_workout` and `connect_to_device` (via `stop_running_workout`) wait for the
-  lock too. Stop is what would abort the stuck ticker. On macOS a connect to a switched-off
-  trainer doesn't time out, so this lasts until the trainer is back.
-- `WORKOUT_FINISHED` is sent before the task ends, so `is_finished()` can still be false when
-  the frontend reacts. The test `reports_when_all_blocks_are_done` sleeps 1 ms to work around it.
 - **`<Warmup>` and `<Cooldown>` blocks are skipped.** `workout_parser.rs` only knows
   SteadyState, Ramp, IntervalsT and FreeRide (`:68-124`) and logs other elements as unknown.
   Zwift `.zwo` files usually start with a Warmup and end with a Cooldown (both ramps from
   PowerLow to PowerHigh), so those workouts lose their first and last blocks.
 
 ## Async / lifecycle
+
+- **Stopping a workout for a trainer change can overlap the new trainer's setup.**
+  `create_fms_for_connected_device` and `init_fms` call `stop_running_workout` and then
+  `Trainer::setup`. `WorkoutHandle::stop` sets `Target::Free` on the *old* trainer's writer,
+  whose task runs until `replace_trainer` shuts the old trainer down. On the same peripheral,
+  the old and new `ControlPointClient` can then write to the control point at the same time.
+  The trainer answers one of them with "Procedure Already In Progress". If that is the new
+  trainer's Request Control, setup fails. The old writer only retries. Before T1.3, stop
+  aborted the ticker and sent nothing.
 
 - **Lock order inversion in `FitnessMachineService`.** `subscribe` takes `service` →
   `peripheral` → `subscriptions` (`fitness_machine_service.rs:265-285`). `unsubscribe` takes

@@ -163,7 +163,8 @@ pub async fn create_fms_for_connected_device(
         return Err(AppError::UnsupportedDevice);
     };
 
-    // Stopped first, so it doesn't send targets while the new trainer requests control.
+    // Stopped first, so the workout doesn't set targets while the new trainer requests control.
+    // Its final Free target can still overlap the setup (KNOWN_ISSUES).
     stop_running_workout(&workout_state).await;
     let new_trainer = Trainer::setup(
         fms,
