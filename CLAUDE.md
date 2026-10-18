@@ -41,7 +41,8 @@ src-tauri/src/
   ride/            RideDataProvider (streams IndoorBikeData -> RideData via mpsc channel),
                    RideController (sets target power through the FMS control point),
                    Trainer (FMS + provider + controller, set up and replaced together)
-  workout/         WorkoutParser (XML -> Vec<Block>), WorkoutController (drives RideController),
+  workout/         WorkoutParser (XML -> Vec<Block>), WorkoutPlan (blocks -> target segments at
+                   absolute offsets, unused until T1.3), WorkoutController (drives RideController),
                    commands.rs (parse/start/stop/pause/resume)
 src/
   routing.tsx      routes: /device, /workout (children of App.tsx layout)

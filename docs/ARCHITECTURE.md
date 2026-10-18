@@ -78,10 +78,12 @@ src-tauri/src/
     ride_data_provider.rs RideDataProvider: start/stop the Indoor Bike Data stream
     ride_data.rs          RideData (IPC payload of RIDE_DATA)
     ride_session.rs       Ride / SectionTargets (unused)
+    target.rs             Target: Power(W) or Free (unused until T1.3)
   workout/
     commands.rs           parse/start/stop/pause/resume, WorkoutAppState
     workout_parser.rs     .zwo-style XML -> Vec<Block>
     block_instructions.rs Block -> timed power steps
+    plan.rs               WorkoutPlan: blocks -> segments at absolute offsets (unused until T1.3)
     workout_controller.rs WorkoutController: tick task that sets target power
 ```
 
