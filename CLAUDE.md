@@ -40,7 +40,9 @@ src-tauri/src/
                    indoor bike data parsing, UUIDs), #[tauri::command]s in commands.rs
   ride/            RideDataProvider (streams IndoorBikeData -> RideData via mpsc channel),
                    RideController (sets target power through the FMS control point),
-                   Trainer (FMS + provider + controller, set up and replaced together)
+                   TargetWriter (target.rs: desired Target, applied, retried and re-applied
+                   after reconnects by one task per trainer),
+                   Trainer (FMS + provider + target writer, set up and replaced together)
   workout/         WorkoutParser (XML -> Vec<Block>), WorkoutPlan (blocks -> target segments at
                    absolute offsets, unused until T1.3), WorkoutController (drives RideController),
                    commands.rs (parse/start/stop/pause/resume)

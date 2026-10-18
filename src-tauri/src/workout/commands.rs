@@ -115,7 +115,7 @@ pub async fn start_workout(
     log::debug!(target: &LOGGER_TARGET, "Starting workout with an FTP of {base_ftp} W.");
 
     let mut workout_controller = WorkoutController::new(
-        trainer.ride_controller,
+        trainer.targets,
         app_errors.sender.clone(),
         workout_finished.sender.clone(),
     );

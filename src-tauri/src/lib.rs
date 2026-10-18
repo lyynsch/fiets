@@ -9,6 +9,8 @@ mod ride;
 mod state;
 mod workout;
 
+use std::sync::Arc;
+
 use bluetooth::{
     commands::{
         connect_to_device, create_fms_for_connected_device, get_connected_fms_device,
@@ -23,7 +25,11 @@ use bluetooth::{
 use error::{AppError, AppResult};
 use events::{APP_ERROR, DEVICE_INFO, RIDE_DATA, WORKOUT_FINISHED};
 use log::LevelFilter;
-use ride::{ride_data::RideData, trainer::Trainer};
+use ride::{
+    ride_data::RideData,
+    target::{ErrorSink, TargetSink as _},
+    trainer::Trainer,
+};
 use state::Slot;
 use tokio::sync::{
     mpsc::{channel, Sender},
@@ -58,11 +64,14 @@ async fn stop_emit_ibd(trainer: State<'_, Slot<Trainer>>) -> AppResult<()> {
     Ok(())
 }
 
+/**
+ * Sets the target power and returns at once. The trainer's target writer applies it, and
+ * failures arrive as APP_ERROR.
+ */
 #[tauri::command(async)]
 async fn set_target_power(power: u16, trainer: State<'_, Slot<Trainer>>) -> AppResult<()> {
     let trainer = trainer.get().await.ok_or(AppError::NoTrainer)?;
-    trainer.ride_controller.set_target_power(power).await?;
-    log::info!("Successfully set target power");
+    trainer.targets.set(ride::target::Target::Power(power));
     Ok(())
 }
 
@@ -73,6 +82,7 @@ async fn set_target_power(power: u16, trainer: State<'_, Slot<Trainer>>) -> AppR
 async fn init_fms(
     device_context: State<'_, Slot<DeviceContext>>,
     ride_data: State<'_, RideDataChannel>,
+    app_errors: State<'_, AppErrorChannel>,
     trainer: State<'_, Slot<Trainer>>,
     workout_state: State<'_, WorkoutAppState>,
 ) -> AppResult<()> {
@@ -81,7 +91,12 @@ async fn init_fms(
 
     // Stopped first, so it doesn't send targets while the new trainer requests control.
     stop_running_workout(&workout_state).await;
-    let new_trainer = Trainer::setup(fms, ride_data.sender.clone()).await?;
+    let new_trainer = Trainer::setup(
+        fms,
+        ride_data.sender.clone(),
+        app_errors.trainer_errors(),
+    )
+    .await?;
     replace_trainer(&trainer, &workout_state, Some(new_trainer)).await;
     log::info!("Successfully initialized fms");
     Ok(())
@@ -103,6 +118,20 @@ struct DeviceInfoChannel {
  */
 struct AppErrorChannel {
     sender: Sender<AppError>,
+}
+
+impl AppErrorChannel {
+    /**
+     * Reports a trainer's background errors (the target writer's) as APP_ERROR.
+     */
+    fn trainer_errors(&self) -> ErrorSink {
+        let sender = self.sender.clone();
+        Arc::new(move |e| {
+            if let Err(e) = sender.try_send(AppError::from(e)) {
+                log::warn!("Could not report a trainer error: {e}");
+            }
+        })
+    }
 }
 
 /**
