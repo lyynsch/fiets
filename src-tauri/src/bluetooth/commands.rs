@@ -7,7 +7,7 @@ use crate::{
     ride::trainer::Trainer,
     state::Slot,
     workout::commands::{stop_running_workout, WorkoutAppState},
-    DeviceInfoChannel, RideDataChannel,
+    AppErrorChannel, DeviceInfoChannel, RideDataChannel,
 };
 
 use super::{
@@ -148,6 +148,7 @@ pub async fn connect_to_device(
 #[tauri::command(async)]
 pub async fn create_fms_for_connected_device(
     ride_data: State<'_, RideDataChannel>,
+    app_errors: State<'_, AppErrorChannel>,
     connected_device: State<'_, Slot<ConnectedFmsDevice>>,
     trainer: State<'_, Slot<Trainer>>,
     workout_state: State<'_, WorkoutAppState>,
@@ -164,7 +165,12 @@ pub async fn create_fms_for_connected_device(
 
     // Stopped first, so it doesn't send targets while the new trainer requests control.
     stop_running_workout(&workout_state).await;
-    let new_trainer = Trainer::setup(fms, ride_data.sender.clone()).await?;
+    let new_trainer = Trainer::setup(
+        fms,
+        ride_data.sender.clone(),
+        app_errors.trainer_errors(),
+    )
+    .await?;
     replace_trainer(&trainer, &workout_state, Some(new_trainer)).await;
     log::debug!(target: &LOGGER_TARGET, "Trainer added to app state.");
     Ok(())

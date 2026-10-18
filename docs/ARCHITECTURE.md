@@ -73,12 +73,14 @@ src-tauri/src/
       testing.rs          (tests only) SimulatedTrainer: control point server double
       uuids.rs, units.rs  UUID constants, unit type aliases (Power, Speed, ...)
   ride/
-    trainer.rs            Trainer = FMS + RideDataProvider + RideController
-    ride_controller.rs    RideController: target power/speed/... via the control point
+    trainer.rs            Trainer = FMS + RideDataProvider + TargetWriter (over RideController)
+    ride_controller.rs    RideController: target power/speed/... via the control point,
+                          TrainerControl impl, release_command (leaving ERG, D2)
     ride_data_provider.rs RideDataProvider: start/stop the Indoor Bike Data stream
     ride_data.rs          RideData (IPC payload of RIDE_DATA)
     ride_session.rs       Ride / SectionTargets (unused)
-    target.rs             Target: Power(W) or Free (unused until T1.3)
+    target.rs             Target: Power(W) or Free; TargetWriter: desired target, applied by
+                          a task that retries and re-applies (Free unused until T1.3)
   workout/
     commands.rs           parse/start/stop/pause/resume, WorkoutAppState
     workout_parser.rs     .zwo-style XML -> Vec<Block>
@@ -195,17 +197,20 @@ A `Trainer` bundles the services for one connected fitness machine:
 Trainer
   fms: FitnessMachineService           ─┐ clones share the same Arc'd
   ride_data_provider: RideDataProvider  ├─ peripheral, characteristic
-  ride_controller: Arc<RideController> ─┘ and control state
+  targets: Arc<TargetWriter>           ─┘ and control state (the writer's task owns the
+                                          RideController)
+  tasks: CancellationToken                parent of the tokens of tasks 10 and 11
 ```
 
-`Trainer::setup` creates both services, requests control (`RideController::initialize`) and
-starts the link supervisor (task 10), which reconnects whenever the link drops. The
+`Trainer::setup` creates the services, requests control (`RideController::initialize`), and
+starts the link supervisor (task 10), which reconnects whenever the link drops, and the target
+writer (task 11). The
 whole bundle is stored in `Slot<Trainer>` in one step, so a command never sees a half set up
 trainer.
 
 `replace_trainer` (`bluetooth/commands.rs`) is the only way the slot changes. It stops a running
-workout (its controller holds the old `RideController`), swaps the slot with `Slot::replace` and
-calls `Trainer::shutdown` on the old trainer: stop the link supervisor (first, or it would
+workout (its controller holds the old `TargetWriter`), swaps the slot with `Slot::replace` and
+calls `Trainer::shutdown` on the old trainer: cancel tasks 10 and 11 (first, or they would
 reconnect after the disconnect), stop the ride data stream, then disconnect, or, if
 the new trainer uses the same peripheral, only cancel the old control point listener.
 
@@ -230,8 +235,9 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 8 | Workout ticker | `WorkoutController::start` (`workout_controller.rs:118`) | `tokio::spawn` | all blocks done | `JoinHandle::abort` |
 | 9 | Control point listener | `FitnessMachineService::start_control_point_listener` (first control point use, again after reconnect) | `tokio::spawn` | cancel, reconnect/disconnect, or stream end | `CancellationToken` (`select!`) |
 | 10 | Link supervisor | `Trainer::setup` → `link_supervisor::supervise_link` | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`) |
+| 11 | Target writer | `Trainer::setup` → `TargetWriter::start` (`ride/target.rs`) | `tokio::spawn` | `Trainer::shutdown`, or the `TargetWriter` is dropped | `CancellationToken` (`select!`, also during a write) |
 
-Only task 8 keeps its `JoinHandle`. Tasks 5–7, 9 and 10 are detached and stop cooperatively.
+Only task 8 keeps its `JoinHandle`. Tasks 5–7 and 9–11 are detached and stop cooperatively.
 
 ### Synchronization
 
@@ -347,14 +353,26 @@ and Fitness Machine Status and start task 9 if not done yet, then `ControlPointC
 request control unless held, write, wait up to 5 s for the `0x80` response with the same
 request op code, and map the result code to `ControlPointError`. Task 9 routes indications to
 `on_indication` and status notifications to `on_status` (Reset / Control Permission Lost clear
-control). A `ControlNotPermitted` response re-requests control once and retries.
+control and bump `ControlPointClient::revocations`). A `ControlNotPermitted` response
+re-requests control once and retries.
+
+Targets go through the target writer (task 11), not straight to `RideController`. Callers
+(`set_target_power`, the workout) call `TargetWriter::set`, which only updates a `watch` of the
+desired `Target` and never waits for BLE. Task 11 calls `RideController::apply` with the latest
+desired target (intermediate ones are dropped), with a 20 s timeout. It retries a failure after
+1 s, doubling up to 30 s, and reports only the first error of a streak through the `ErrorSink`
+(`AppErrorChannel::trainer_errors`, `lib.rs`) as `APP_ERROR`. It applies the target again when
+`FitnessMachineService::link_changes` changes (every connect) and, for a power target, when
+`control_revocations` changes. `Target::Free` sends `release_command`: a flat road in
+simulation mode (`0x11`), else resistance level 0, else the minimum power. Never Reset, so
+Velo keeps control.
 
 ### Workout
 
 ```
 parse_workout(file)   WorkoutParser: XML -> Vec<Block>, stored in WorkoutAppState
 start_workout(ftp)    rejects ftp 0, then
-                      WorkoutController::new(trainer.ride_controller, error sender,
+                      WorkoutController::new(trainer.targets, error sender,
                                              finished sender).start(blocks, ftp)
                         └ task 8, per block:
                             convert_to_power_instruction_set(block, step 5 W, ftp)
@@ -369,9 +387,10 @@ Workout page goes back to idle) and ends. The commands treat a controller whose 
 (`WorkoutController::is_finished`) as no workout, so the next `parse_workout` / `start_workout`
 works without `stop_workout`.
 
-A failed `set_target_power` inside task 8 is logged and sent as `APP_ERROR`. The workout keeps
-running. `WorkoutController` only sees the `PowerTarget` trait (implemented by `RideController`),
-so tests drive task 8 with a recording target under paused tokio time.
+Task 8 hands each target to the trainer's `TargetWriter` through the `PowerTarget` trait (a
+temporary adapter until T1.3), which returns at once. Retries and errors are task 11's job
+(see [Control point](#control-point)). Tests drive task 8 with a recording `PowerTarget` under
+paused tokio time.
 
 ## Error handling
 
@@ -397,7 +416,7 @@ so tests drive task 8 with a recording target under paused tokio time.
 | `get_connected_fms_device` | bluetooth | – | `BluetoothDevice` | no |
 | `init_fms` | lib.rs (POC) | – | – | no |
 | `start_emit_ibd` / `stop_emit_ibd` | lib.rs (POC) | – | – | no |
-| `set_target_power` | lib.rs (POC) | `power` | – | no |
+| `set_target_power` | lib.rs (POC) | `power` (returns at once, failures as `APP_ERROR`) | – | no |
 | `parse_workout` | workout | `file` | `Block[]` | yes |
 | `start_workout` | workout | `baseFtp` | – | yes |
 | `stop_workout` / `pause_workout` / `resume_workout` | workout | – | – | yes |

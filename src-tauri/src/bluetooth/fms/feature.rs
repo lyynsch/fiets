@@ -1,6 +1,8 @@
 use crate::bluetooth::byte_utility::{is_flag_set_u32, ByteReader};
 
+const RESISTANCE_TARGET_SETTING_BIT: u8 = 2;
 const POWER_TARGET_SETTING_BIT: u8 = 3;
+const INDOOR_BIKE_SIMULATION_SETTING_BIT: u8 = 13;
 
 /**
  * Fitness Machine Feature (§4.3): what the trainer measures and which targets it accepts.
@@ -14,6 +16,17 @@ pub struct FitnessMachineFeatures {
 impl FitnessMachineFeatures {
     pub fn supports_power_target(&self) -> bool {
         is_flag_set_u32(&self.target_setting_features, POWER_TARGET_SETTING_BIT)
+    }
+
+    pub fn supports_resistance_target(&self) -> bool {
+        is_flag_set_u32(&self.target_setting_features, RESISTANCE_TARGET_SETTING_BIT)
+    }
+
+    pub fn supports_simulation(&self) -> bool {
+        is_flag_set_u32(
+            &self.target_setting_features,
+            INDOOR_BIKE_SIMULATION_SETTING_BIT,
+        )
     }
 }
 
@@ -87,6 +100,8 @@ mod tests {
         assert_eq!(features.machine_features, 0x0000_4002);
         assert_eq!(features.target_setting_features, 0x0000_2008);
         assert!(features.supports_power_target());
+        assert!(features.supports_simulation());
+        assert!(!features.supports_resistance_target());
     }
 
     #[test]
@@ -94,6 +109,14 @@ mod tests {
         let features = parse_features(&[0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00]).unwrap();
 
         assert!(!features.supports_power_target());
+    }
+
+    #[test]
+    fn resistance_target_bit_is_bit_2() {
+        let features = parse_features(&[0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00]).unwrap();
+
+        assert!(features.supports_resistance_target());
+        assert!(!features.supports_simulation());
     }
 
     #[test]
