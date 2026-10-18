@@ -154,7 +154,9 @@ the backend plan.
 7. `.run(generate_context!())`. An error is logged and the process exits with code 1.
 
 Tasks spawned in `setup` use `tauri::async_runtime::spawn`. `setup` runs on the main thread
-outside a tokio context, so `tokio::spawn` would panic there.
+outside a tokio context, so `tokio::spawn` would panic there. Everywhere else (commands and the
+services and tasks they start) uses `tokio::spawn`, which spawns on the caller's runtime: Tauri's
+in the app, the test's own runtime in a `#[tokio::test]`, so paused-time tests control it.
 
 ## App state
 
@@ -221,11 +223,11 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 3 | RIDE_DATA emitter | `setup` (`lib.rs:232`) | `tauri::async_runtime` | app exit | channel never closes |
 | 4 | DEVICE_INFO emitter | `setup` (`lib.rs:242`) | `tauri::async_runtime` | app exit | channel never closes |
 | 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:340`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
-| 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:72`) | `tauri::async_runtime` | cancel or channel close | `CancellationToken` (`select!`) |
+| 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:72`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
 | 7 | Indoor Bike Data stream | `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | cancel. Survives link loss: subscribes again after every reconnect (by task 10 or a control point command) | `CancellationToken` (`select!`) |
 | 8 | Workout ticker | `WorkoutController::start` (`workout_controller.rs:118`) | `tokio::spawn` | all blocks done | `JoinHandle::abort` |
 | 9 | Control point listener | `FitnessMachineService::start_control_point_listener` (first control point use, again after reconnect) | `tokio::spawn` | cancel, reconnect/disconnect, or stream end | `CancellationToken` (`select!`) |
-| 10 | Link supervisor | `Trainer::setup` → `link_supervisor::supervise_link` | `tauri::async_runtime` | `Trainer::shutdown` | `CancellationToken` (`select!`) |
+| 10 | Link supervisor | `Trainer::setup` → `link_supervisor::supervise_link` | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`) |
 
 Only task 8 keeps its `JoinHandle`. Tasks 5–7, 9 and 10 are detached and stop cooperatively.
 

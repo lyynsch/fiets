@@ -44,8 +44,10 @@ paths:
 
 ## Async, state & concurrency
 
-- Async runtime is tokio via `tauri::async_runtime::spawn`. Use `tokio::sync::{Mutex, RwLock}`
-  (not `std::sync`) for anything held across `.await`.
+- Async runtime is tokio. Spawn with `tokio::spawn` in commands, services and tasks. Use
+  `tauri::async_runtime::spawn` only where no runtime context exists: `setup` and sync callbacks
+  in `lib.rs`. Only `tokio::spawn` runs on a test's runtime, so paused-time tests can drive the
+  task. Use `tokio::sync::{Mutex, RwLock}` (not `std::sync`) for anything held across `.await`.
 - Manage all state in `setup`. `handle.manage` silently ignores a second call for the same
   type, so never call it from a command. A service that can be missing or replaced goes in a
   `Slot<T>` (`state.rs`). Commands take `State<'_, Slot<T>>` and turn an empty slot into an

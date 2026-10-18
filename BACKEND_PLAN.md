@@ -75,8 +75,8 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 
 | ID | Task | Depends on | Status |
 |---|---|---|---|
-| T0.1 | [Docs groundwork: plan entry point, retire the old review](#t01-docs-groundwork) | – | done (uncommitted) |
-| T0.2 | [Spawn rule: `tokio::spawn` below the app layer](#t02-spawn-rule) | – | todo |
+| T0.1 | [Docs groundwork: plan entry point, retire the old review](#t01-docs-groundwork) | – | done (c045b19) |
+| T0.2 | [Spawn rule: `tokio::spawn` below the app layer](#t02-spawn-rule) | – | done (uncommitted) |
 | T1.1 | [`WorkoutPlan`: blocks → absolute segments (pure)](#t11-workoutplan) | – | todo |
 | T1.2 | [`TargetWriter`: non-blocking, retried, re-applied targets](#t12-targetwriter) | T0.2, T1.1, D2 | todo |
 | T1.3 | [Workout runner and handle; rewrite the workout commands](#t13-workout-runner) | T1.2, D1 | todo |
@@ -150,7 +150,7 @@ following the course. Velo has no course, so it can ignore the attribute.
 - Default for an unclear case: there is one paused state. A resume from the trainer also ends
   a pause started in the app. Ask the user if that's not wanted.
 
-### D4: Spawn API. **Status: proposed, applied by T0.2**
+### D4: Spawn API. **Status: decided, applied by T0.2**
 
 Use `tokio::spawn` everywhere except the app layer. The reason is in [T0.2](#t02-spawn-rule).
 Asking for T0.2 counts as approving it.
@@ -1367,3 +1367,9 @@ next session.
   `CLAUDE.md`. The link check still matches this file, which names the deleted review in its
   intro and in T0.1; nothing else does. `315c628` is merged into `main` (`d9b55a4`), so base
   later tasks on `main`.
+- 2026-10-18 — T0.1 committed as `c045b19`.
+- 2026-10-18 — T0.2, uncommitted. `ride/trainer.rs` and `fms_provider.rs` now use
+  `tokio::spawn`. Both run inside async commands, so a runtime context exists. Only the five
+  `setup` spawns in `lib.rs` still use `tauri::async_runtime`. D4 is now decided. Updated
+  `.claude/rules/rust.md` and the task table and setup notes in `docs/ARCHITECTURE.md`.
+  95 tests pass, clippy is clean, `cargo check --release` gives 40 warnings (unchanged).
