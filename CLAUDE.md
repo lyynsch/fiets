@@ -31,13 +31,19 @@ manual flow is in `how-to-connect.md`.
 
 ```
 src-tauri/src/
-  lib.rs           app setup: plugins, state init, event emitter tasks, generate_handler! list
-  error.rs         AppError: the one error type commands return, serialized as { kind, message }
-  state.rs         Slot<T>: app state for services that can be missing or replaced
-  events.rs        event-name constants emitted to the frontend (RIDE_DATA, DEVICE_INFO,
-                   APP_ERROR, WORKOUT_FINISHED)
+  lib.rs           composition root: plugins, manage(), spawn_emitters, generate_handler! list
+  app/             the app layer, with commands/ the only code that uses Tauri:
+                   channels.rs (mpsc channel structs managed as state), emitters.rs (tasks that
+                   emit channel messages as events), session.rs (get_or_create_context/
+                   _provider, set_up_trainer, replace_trainer, stop_running_workout),
+                   error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>),
+                   events.rs (event-name constants: RIDE_DATA, DEVICE_INFO, APP_ERROR,
+                   WORKOUT_FINISHED)
+  commands/        #[tauri::command]s: device.rs (scan, connect), trainer.rs (set up the
+                   trainer, POC ride data/power), workout.rs (parse/start/stop/pause/resume,
+                   WorkoutAppState)
   bluetooth/       BLE discovery/connection (DeviceContext), FMS protocol (fms/: control point,
-                   indoor bike data parsing, UUIDs), #[tauri::command]s in commands.rs
+                   indoor bike data parsing, UUIDs)
   ride/            RideDataProvider (streams IndoorBikeData -> RideData via mpsc channel),
                    RideController (sets target power through the FMS control point),
                    TargetWriter (target.rs: desired Target, applied, retried and re-applied
@@ -47,8 +53,7 @@ src-tauri/src/
                    awaits its tasks and closes the FMS, so stale clones can't reconnect)
   workout/         WorkoutParser (XML -> Vec<Block>), WorkoutPlan (blocks -> target segments at
                    absolute offsets), runner.rs (WorkoutHandle: runner task that sets each
-                   segment's Target on the trainer's TargetWriter), commands.rs
-                   (parse/start/stop/pause/resume)
+                   segment's Target on the trainer's TargetWriter)
 src/
   routing.tsx      routes: /device, /workout (children of App.tsx layout)
   device/          scan + connect UI
@@ -57,12 +62,15 @@ src/
   errors.ts        AppError type + errorMessage() for rejected invokes
 ```
 
-Data flow: frontend `invoke`s a command, which reads services from `tauri::State`. Everything is
-managed once in `setup`. Services that may be missing or replaced live in a `Slot<T>`:
+Data flow: frontend `invoke`s a command (`commands/`), which reads services from `tauri::State`
+and leaves orchestration across services (setting up or replacing the trainer) to
+`app/session.rs`. Everything is managed once in `setup`. Services that may be missing or replaced live in a `Slot<T>`:
 `DeviceContext` and `FmsProvider` (created on first use, retried if Bluetooth is unavailable),
 `ConnectedFmsDevice`, and `Trainer` (set by `create_fms_for_connected_device`).
 Streaming data goes through tokio `mpsc` channels to an
-emitter task in `lib.rs`, which calls `handle.emit(EVENT, payload)`. The frontend `listen`s.
+emitter task (`app/emitters.rs`), which calls `handle.emit(EVENT, payload)`. The frontend
+`listen`s. Only `lib.rs`, `app/` and `commands/` may use Tauri or `AppError`;
+`devtools/verify_backend.sh` checks that `bluetooth/`, `ride/` and `workout/` don't.
 
 ## Current state / gotchas
 
@@ -71,7 +79,7 @@ emitter task in `lib.rs`, which calls `handle.emit(EVENT, payload)`. The fronten
   `asChild`). Color mode comes from `next-themes` via `src/components/ui/color-mode.tsx`.
 - TanStack Query is `@tanstack/react-query` (v5). The legacy v3 `react-query` package is gone.
 - Tauri v1 → v2 migration: permissions live in `src-tauri/capabilities/migrated.json`.
-- Commands return `AppResult<T>` (`error.rs`). Module errors are `thiserror` enums that convert
+- Commands return `AppResult<T>` (`app/error.rs`). Module errors are `thiserror` enums that convert
   into `AppError` with `?`. The frontend reads `errorMessage(e)` from `src/errors.ts`.
   Background tasks report errors as the `APP_ERROR` event. `cargo clippy` denies
   `unwrap`/`expect`/`panic!` outside tests.

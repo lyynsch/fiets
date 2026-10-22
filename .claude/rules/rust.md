@@ -23,9 +23,18 @@ paths:
 - Never `println!`/`eprintln!` outside tests. Use `log::{debug,info,warn,error}!`. Modules define
   a `LOGGER_TARGET` constant; pass it as `target:` when the module has one.
 
+## Layers
+
+- Only `lib.rs`, `app/` and `commands/` use `tauri`, `AppError`, `Slot` and the channel
+  structs. `bluetooth/`, `ride/` and `workout/` never import from `app/` or `commands/`; they
+  return their own `{Thing}Error` and take callbacks such as `ErrorSink`. The "layering" step of
+  `devtools/verify_backend.sh` checks this. See "Ground rules" in `BACKEND_PLAN.md`.
+- Commands go in `commands/<area>.rs` and stay thin. Logic that combines several services
+  (setting up or replacing the trainer) goes in `app/session.rs`.
+
 ## Errors
 
-- Commands return `AppResult<T>` (`error.rs`). The frontend receives `{ kind, message }`.
+- Commands return `AppResult<T>` (`app/error.rs`). The frontend receives `{ kind, message }`.
   Don't return `String`, `()`, or `Box<dyn Error>` errors, and don't swallow errors as `Ok(())`.
 - Module error enums are named `{Thing}Error` (e.g. `RideControllerError`, `ControlPointError`),
   derive `thiserror::Error` with a user-readable `#[error(...)]` message, and wrap the error
@@ -37,20 +46,21 @@ paths:
   `.get()` instead of indexing untrusted data, and checked/saturating arithmetic on values from
   files or BLE packets.
 - A spawned task has no caller to return an error to. Log it, and if the user should know,
-  send an `AppError` to `AppErrorChannel` (emitted as `APP_ERROR`, see `WorkoutController`).
-  Log `emit` failures instead of unwrapping them.
+  send an `AppError` to `AppErrorChannel` (emitted as `APP_ERROR`). A task below the app layer
+  gets an `ErrorSink` callback instead (see `AppErrorChannel::trainer_errors`). Log `emit`
+  failures instead of unwrapping them.
 - A panic that slips through ends only its task (the app keeps running). The panic hook in
   `lib.rs` logs it. That is a last resort, not error handling.
 
 ## Async, state & concurrency
 
 - Async runtime is tokio. Spawn with `tokio::spawn` in commands, services and tasks. Use
-  `tauri::async_runtime::spawn` only where no runtime context exists: `setup` and sync callbacks
-  in `lib.rs`. Only `tokio::spawn` runs on a test's runtime, so paused-time tests can drive the
+  `tauri::async_runtime::spawn` only where no runtime context exists: `setup` in `lib.rs`, what
+  it calls (`spawn_emitters` in `app/emitters.rs`), and sync callbacks. Only `tokio::spawn` runs on a test's runtime, so paused-time tests can drive the
   task. Use `tokio::sync::{Mutex, RwLock}` (not `std::sync`) for anything held across `.await`.
 - Manage all state in `setup`. `handle.manage` silently ignores a second call for the same
   type, so never call it from a command. A service that can be missing or replaced goes in a
-  `Slot<T>` (`state.rs`). Commands take `State<'_, Slot<T>>` and turn an empty slot into an
+  `Slot<T>` (`app/state.rs`). Commands take `State<'_, Slot<T>>` and turn an empty slot into an
   `AppError` (`slot.get().await.ok_or(AppError::NoTrainer)?`).
 - `handle.state::<T>()` panics when `T` isn't managed. Prefer `State<'_, T>` command arguments.
 - Don't hold a state lock across long BLE operations if other commands need the same lock.
@@ -61,7 +71,7 @@ paths:
 - Structs sent to the frontend derive `Serialize` with `#[serde(rename_all = "camelCase")]`
   (see `bluetooth/dto.rs`). Command arguments arrive camelCase from JS and Tauri maps them to
   snake_case parameter names automatically.
-- Event names live as constants in `events.rs`. Never inline event-name strings.
+- Event names live as constants in `app/events.rs`. Never inline event-name strings.
 
 ## BLE / FMS
 

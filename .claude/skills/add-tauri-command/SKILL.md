@@ -10,7 +10,9 @@ compile error.
 
 ## Rust
 
-1. **Write the command** in the feature's `src-tauri/src/<feature>/commands.rs`:
+1. **Write the command** in `src-tauri/src/commands/<area>.rs` (`device`, `trainer`, `workout`,
+   or a new file listed in `commands/mod.rs`). Commands are the app layer: `bluetooth/`,
+   `ride/` and `workout/` must not use Tauri (`devtools/verify_backend.sh` checks it):
    ```rust
    /**
     * <What it does>
@@ -20,17 +22,20 @@ compile error.
        ...
    }
    ```
-   - Return `AppResult<T>` (`error.rs`). Module errors convert into `AppError` with `?`. A new
+   - Return `AppResult<T>` (`app/error.rs`). Module errors convert into `AppError` with `?`. A new
      error enum needs a `#[from]` variant + `kind()` arm, and the kind in `src/errors.ts`.
    - If it needs a service, take `State<'_, T>`. Services that can be missing (Bluetooth,
-     the trainer) are `Slot<T>`s: `slot.get().await.ok_or(AppError::NoTrainer)?`.
+     the trainer) are `Slot<T>`s (`app/state.rs`): `slot.get().await.ok_or(AppError::NoTrainer)?`.
+   - Keep it thin. Logic that combines several services (setting up or replacing the trainer)
+     goes in `app/session.rs`.
 2. **Return types** derive `Serialize` with `#[serde(rename_all = "camelCase")]`.
 3. **Register it** in `generate_handler![...]` in `src-tauri/src/lib.rs`.
 4. **Manage any new state** in `.setup(...)` in `lib.rs` (`app.manage(...)`), never from a
    command: a second `manage` for the same type is silently ignored. Use a `Slot<T>` if it can
    be missing or replaced at runtime.
-5. **Events instead of commands?** For streaming data, add a constant to `events.rs`, push into
-   an `mpsc` channel, and emit from a task in `lib.rs` (see `RIDE_DATA`).
+5. **Events instead of commands?** For streaming data, add a constant to `app/events.rs`, a
+   channel struct and its receiver to `app/channels.rs` (`manage_channels`), and an emitter
+   task to `spawn_emitters` in `app/emitters.rs` (see `RIDE_DATA`).
 6. **Plugin APIs** (fs, dialog, shell) used from JS need a permission in
    `src-tauri/capabilities/migrated.json`. Plain custom commands don't.
 7. `cargo check && cargo clippy`

@@ -1,7 +1,5 @@
 use crate::bluetooth::connectivity::ConnectionError;
-use crate::bluetooth::device_context::{get_or_create_context, DeviceContext, DeviceInfo};
-use crate::error::{AppError, AppResult};
-use crate::state::Slot;
+use crate::bluetooth::device_context::{DeviceContext, DeviceInfo};
 use std::sync::Arc;
 use tokio::sync::mpsc::{channel, Sender};
 use tokio::sync::{Mutex, RwLock};
@@ -10,20 +8,6 @@ use tokio_util::sync::CancellationToken;
 use super::advertisement::advertises_indoor_bike;
 
 static FMS_LOGGER_TARGET: &str = "FMS PROVIDER";
-
-/**
- * Returns the FMS provider, creating it (and the device context it needs) on first use.
- */
-pub async fn get_or_create_provider(
-    slot: &Slot<FmsProvider>,
-    device_context: &Slot<DeviceContext>,
-) -> AppResult<FmsProvider> {
-    slot.get_or_try_init(|| async {
-        let device_context = get_or_create_context(device_context).await?;
-        Ok::<_, AppError>(FmsProvider::new(device_context))
-    })
-    .await
-}
 
 #[derive(Debug, Clone)]
 pub struct FmsProvider {

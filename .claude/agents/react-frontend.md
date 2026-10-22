@@ -9,8 +9,8 @@ You are working on the React frontend of Velo, a Tauri v2 desktop app for smart 
 Before changing code:
 1. Read the root `CLAUDE.md` and `.claude/rules/frontend.md`.
 2. Chakra UI is v3. Use the v3 API (see `.claude/rules/frontend.md`), not v2 examples.
-3. For any `invoke`/`listen`, open the Rust side (`src-tauri/src/**/commands.rs`,
-   `events.rs`, and the payload struct) and match names and shapes exactly.
+3. For any `invoke`/`listen`, open the Rust side (`src-tauri/src/commands/*.rs`,
+   `app/events.rs`, and the payload struct) and match names and shapes exactly.
 
 While working:
 - Put features in their own folder (`src/<feature>/`) with an `index.ts` barrel, and register

@@ -26,6 +26,14 @@ See https://v2.tauri.app/start/prerequisites/#linux, e.g. on Fedora:
 fi
 echo "ok"
 
+# Only the app layer (lib.rs, app/, commands/) may use Tauri or import from app/ and commands/.
+# `(app|commands)::` also catches grouped imports such as `use crate::{\n    app::...}`.
+step "layering"
+if grep -rnE '\btauri\b|\b(app|commands)::' src-tauri/src/{bluetooth,ride,workout}; then
+    fail "bluetooth/, ride/ and workout/ must not use tauri or import from app/ or commands/."
+fi
+echo "ok"
+
 step "cargo check"
 cargo check --all-targets --locked
 

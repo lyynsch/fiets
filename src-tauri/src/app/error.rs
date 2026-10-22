@@ -6,8 +6,9 @@ use crate::{
         connectivity::{ConnectionError, SubscriptionError},
         fms::control_point::ControlPointError,
     },
+    commands::workout::WorkoutError,
     ride::{ride_controller::RideControllerError, ride_data_provider::RideDataProviderError},
-    workout::{commands::WorkoutError, workout_parser::WorkoutParserError},
+    workout::workout_parser::WorkoutParserError,
 };
 
 pub type AppResult<T> = Result<T, AppError>;
