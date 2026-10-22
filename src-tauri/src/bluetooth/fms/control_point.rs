@@ -2,6 +2,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::bluetooth::byte_utility::ByteReader;
+use crate::bluetooth::connectivity::ConnectionError;
 
 /**
  * First byte of every control point indication (§4.16.2.22).
@@ -14,8 +15,8 @@ pub enum ControlPointError {
     Unknown(String),
     #[error("The trainer did not grant control.")]
     NoControl,
-    #[error("Could not connect to the trainer to send a command.")]
-    ConnectionError,
+    #[error("Could not connect to the trainer to send a command: {0}")]
+    Connection(#[from] ConnectionError),
     #[error("Sending the command to the trainer failed: {0}")]
     WriteFailed(String),
     #[error("Could not enable control point responses: {0}")]

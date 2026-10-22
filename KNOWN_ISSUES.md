@@ -44,14 +44,12 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   trainer's Request Control, setup fails. The old writer only retries. Before T1.3, stop
   aborted the ticker and sent nothing.
 
-- **A trainer that was shut down can reconnect.** A command that cloned the `Trainer` before
-  `replace_trainer` (`set_target_power`, `start_emit_ibd`) still calls `connect()` after
-  `shutdown`. That revives the connection, or starts a stream into the shared ride data channel,
-  with no supervisor and nothing that stops it. Also, dropping btleplug's `connect` future
-  (supervisor cancel, timeout) doesn't abort the OS connect on every platform. After its own
-  `CONNECT_TIMEOUT`, `FitnessMachineService::connect` calls `disconnect()` as a best effort,
-  which should cancel it. Not verified on hardware yet, and a supervisor cancel still drops
-  the future without that.
+- **A connect that `shutdown` cancels may still complete in the OS.** `Trainer::shutdown`
+  cancels the link supervisor, which drops a running `connect`. Dropping btleplug's connect
+  future doesn't cancel the OS connect on every platform, and `disconnect()` returns early
+  while the link is down. So the link can come up after the shutdown, with nothing owning it.
+  `FitnessMachineService::connect` calls `disconnect()` after its own `CONNECT_TIMEOUT`, which
+  should cancel the OS connect there. Neither case is verified on hardware.
 - `link` only counts connects made through `FitnessMachineService::connect`. If the link comes
   back another way (OS reconnect, or a race with `is_connected` at `:181`), the
   subscription/control state isn't reset and the Indoor Bike Data task isn't told to subscribe
