@@ -28,11 +28,16 @@ const RECONNECT_DELAY_MAX: Duration = Duration::from_secs(30);
 pub trait Link: Send + Sync {
     async fn is_connected(&self) -> bool;
     async fn connect(&self) -> Result<(), ConnectionError>;
+    /** A check found the link up. It may have come back without `connect`. */
+    async fn on_connected(&self);
+    /** A check found the link down, before reconnecting. */
+    async fn on_disconnected(&self);
 }
 
 /**
  * Checks the link every `LINK_CHECK_INTERVAL` and reconnects with backoff when it is down,
- * until `token` is cancelled. Cancel the token before disconnecting on purpose, or the
+ * until `token` is cancelled. Tells the link about every check, so it can adopt a link that
+ * came back without `connect`. Cancel the token before disconnecting on purpose, or the
  * supervisor connects again.
  */
 pub async fn supervise_link(link: impl Link, token: CancellationToken) {
@@ -45,10 +50,18 @@ pub async fn supervise_link(link: impl Link, token: CancellationToken) {
             _ = check.tick() => {}
         }
         if link.is_connected().await {
+            tokio::select! {
+                _ = token.cancelled() => break,
+                _ = link.on_connected() => {}
+            }
             continue;
         }
 
         log::info!(target: &LOGGER_TARGET, "Link to the trainer is down, reconnecting");
+        tokio::select! {
+            _ = token.cancelled() => break,
+            _ = link.on_disconnected() => {}
+        }
         let mut retry_delay = RECONNECT_DELAY_MIN;
         loop {
             let result = tokio::select! {
@@ -105,6 +118,26 @@ mod tests {
 
         assert_eq!(link.attempts().await, 1);
         assert!(link.is_connected().await);
+        token.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tells_the_link_about_every_check() {
+        let link = FakeLink::connected();
+        let token = CancellationToken::new();
+        let task = tokio::spawn(supervise_link(link.clone(), token.clone()));
+
+        // The first tick is immediate, then one every interval.
+        time::sleep(LINK_CHECK_INTERVAL * 2 + Duration::from_millis(1)).await;
+        assert_eq!(link.ups.load(Ordering::SeqCst), 3);
+        assert_eq!(link.downs.load(Ordering::SeqCst), 0);
+
+        link.drop_link();
+        time::sleep(LINK_CHECK_INTERVAL).await;
+
+        assert_eq!(link.downs.load(Ordering::SeqCst), 1);
+        assert_eq!(link.attempts().await, 1);
         token.cancel();
         task.await.unwrap();
     }
@@ -180,6 +213,9 @@ mod tests {
         failures: AtomicUsize,
         hang: AtomicBool,
         attempts: Mutex<Vec<Instant>>,
+        // Checks that found the link up and down.
+        ups: AtomicUsize,
+        downs: AtomicUsize,
     }
 
     impl FakeLink {
@@ -224,6 +260,14 @@ mod tests {
             }
             self.connected.store(true, Ordering::SeqCst);
             Ok(())
+        }
+
+        async fn on_connected(&self) {
+            self.ups.fetch_add(1, Ordering::SeqCst);
+        }
+
+        async fn on_disconnected(&self) {
+            self.downs.fetch_add(1, Ordering::SeqCst);
         }
     }
 }
