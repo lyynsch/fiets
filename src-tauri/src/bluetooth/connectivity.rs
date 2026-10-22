@@ -38,7 +38,7 @@ pub enum ReadError {
  * Failure reasons when something related to a peripheral's connection
  * failed.
  */
-#[derive(Debug, Clone, Serialize, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Error)]
 pub enum ConnectionError {
     #[error("Bluetooth error: {0}")]
     Unknown(String),
@@ -58,4 +58,6 @@ pub enum ConnectionError {
     DeviceConnectionFailed,
     #[error("The device did not respond in time.")]
     Timeout,
+    #[error("The trainer was shut down.")]
+    Closed,
 }
