@@ -50,10 +50,13 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   while the link is down. So the link can come up after the shutdown, with nothing owning it.
   `FitnessMachineService::connect` calls `disconnect()` after its own `CONNECT_TIMEOUT`, which
   should cancel the OS connect there. Neither case is verified on hardware.
-- `link` only counts connects made through `FitnessMachineService::connect`. If the link comes
-  back another way (OS reconnect, or a race with `is_connected` at `:181`), the
-  subscription/control state isn't reset and the Indoor Bike Data task isn't told to subscribe
-  again.
+- **A link that drops and comes back within one supervisor check can go unnoticed.** The
+  supervisor polls `is_connected` every 2 s. If btleplug's notification stream doesn't end on
+  link loss (it doesn't on every platform), the session survives, and a link the OS restores
+  before the next check is taken for the old one. Subscriptions and control are then stale:
+  Indoor Bike Data stops until the next link change, and the next command gets Control Not
+  Permitted and requests control again. The adapter's `DeviceDisconnected`/`DeviceConnected`
+  events (central event loop, task 5) would catch it. Candidate: T4.2.
 - `FmsProvider::start_fms_discovery` releases the token lock before the listener is started
   (`fms_provider.rs:56`). A `stop` in that window is lost: scanning stays on with a central
   event task whose consumer is gone.

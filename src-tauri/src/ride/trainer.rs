@@ -209,7 +209,9 @@ mod tests {
         ControlPointCommand, ControlPointError, StopOrPause,
     };
     use crate::bluetooth::fms::testing::{fitness_machine_service, Call, FakePeripheral};
+    use crate::bluetooth::fms::uuids::{FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID};
     use crate::ride::ride_data_provider::RideDataProviderError;
+    use crate::ride::target::{Target, TargetSink};
 
     #[test]
     fn pause_stop_and_safety_key_pause_and_start_resumes() {
@@ -318,6 +320,45 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_supervisor_adopts_a_link_restored_by_the_os() {
+        guard(async {
+            let (trainer, peripheral) = set_up().await;
+            trainer.targets.set(Target::Power(200));
+            let set_power = Call::Write(FMC_CONTROL_POINT_UUID, vec![0x05, 0xC8, 0x00]);
+            until(|| peripheral.count(&set_power) == 1).await;
+
+            peripheral.drop_link();
+            sleep(Duration::from_millis(10)).await;
+            peripheral.restore_link_silently();
+            until(|| peripheral.count(&set_power) == 2).await;
+
+            assert_eq!(peripheral.count(&Call::Connect), 1);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_link_restored_by_the_os_gets_the_target_and_data_again() {
+        guard(async {
+            let (trainer, peripheral) = set_up().await;
+            trainer.ride_data_provider.start_stream().await.unwrap();
+            trainer.targets.set(Target::Power(200));
+            let set_power = Call::Write(FMC_CONTROL_POINT_UUID, vec![0x05, 0xC8, 0x00]);
+            until(|| peripheral.count(&set_power) == 1).await;
+
+            peripheral.drop_link();
+            sleep(Duration::from_millis(10)).await;
+            peripheral.restore_link_silently();
+            // The supervisor's next check adopts the link.
+            until(|| peripheral.count(&set_power) == 2).await;
+            until(|| peripheral.count(&Call::Subscribe(FMC_INDOOR_BIKE_DATA_UUID)) == 2).await;
+
+            assert_eq!(peripheral.count(&Call::Connect), 1);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn shutdown_aborts_a_task_that_does_not_stop() {
         guard(async {
             let (trainer, _peripheral) = set_up().await;
@@ -355,6 +396,12 @@ mod tests {
             .collect();
         handles.extend(trainer.ride_data_provider.stream_task().await);
         handles
+    }
+
+    async fn until(condition: impl Fn() -> bool) {
+        while !condition() {
+            sleep(Duration::from_millis(10)).await;
+        }
     }
 
     async fn guard(test: impl std::future::Future<Output = ()>) {

@@ -246,10 +246,10 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 4 | DEVICE_INFO emitter | `setup` (`lib.rs:242`) | `tauri::async_runtime` | app exit | channel never closes |
 | 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:340`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
 | 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:72`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
-| 7 | Indoor Bike Data stream | `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | `stop_stream` or `Trainer::shutdown`. Survives link loss: subscribes again after every reconnect (by task 10 or a control point command) | `CancellationToken` (child of the trainer token, `select!`); the provider keeps the `JoinHandle` |
+| 7 | Indoor Bike Data stream | `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | `stop_stream` or `Trainer::shutdown`. Survives link loss: takes the next session's channel and subscribes again after every new link | `CancellationToken` (child of the trainer token, `select!`); the provider keeps the `JoinHandle` |
 | 8 | Workout runner | `WorkoutHandle::start` (`workout/runner.rs`) | `tokio::spawn` | all segments done, or Stop | `Command::Stop`, then `JoinHandle::abort` after 1 s (`WorkoutHandle::stop`); abort on drop |
 | 8b | Per-workout task | `start_workout` → `follow_workout` (`workout/commands.rs`) | `tokio::spawn` | a terminal phase, or the runner is gone | ends by itself |
-| 9 | Control point listener | `FitnessMachineService::start_control_point_listener` (first control point use, again after reconnect) | `tokio::spawn` | cancel, reconnect/disconnect, or stream end | `CancellationToken` (`select!`) |
+| 9 | Notification session (one per link) | `FitnessMachineService::adopt_link` (on connect, or when a link without a session is found) | `tokio::spawn` | reset (connect, disconnect, link down, close), or stream end | `CancellationToken` in `LinkState` (`select!`) |
 | 10 | Link supervisor | `Trainer::setup` → `link_supervisor::supervise_link` | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
 | 11 | Target writer | `Trainer::setup` → `TargetWriter::start` (`ride/target.rs`) | `tokio::spawn` | `Trainer::shutdown`, or the `TargetWriter` is dropped | `CancellationToken` (`select!`, also during a write); `shutdown` awaits it, aborts after 2 s |
 | 12 | Trainer event mapper | `Trainer::setup` → `forward_events` (`ride/trainer.rs`) | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
@@ -268,20 +268,19 @@ Tasks 7, 8 and 10–12 keep their `JoinHandle`s: `Trainer::shutdown` awaits 7 an
   procedures run one at a time, and control is an `AtomicBool`. `RideController` and
   `RideDataProvider` hold their own `FitnessMachineService` clone without a lock.
 - `FitnessMachineService` has two locks. **Lock order: `connecting`, then `link_state`.**
-  - `connecting` (tokio `Mutex`) serializes `connect` and `disconnect` and is held across their
-    BLE calls, so task 10 and a control point command reconnecting at the same time don't reset
-    each other's link state. Nothing else takes it, so `is_connected`, `subscribe`, `read` and
-    commands don't wait for a connect.
+  - `connecting` (tokio `Mutex`) serializes `connect`, `disconnect` and adopting a link, and is
+    held across their BLE calls, so task 10, task 7 and a control point command adopting or
+    reconnecting at the same time don't reset each other's link state. `is_connected`,
+    `subscribe` and `read` never take it.
   - `link_state` (`std::sync::Mutex`, never held across an await) holds what doesn't survive the
-    link: the subscribed characteristics, the running control point listener (task 9) with its
-    id, and a generation that every reset bumps, so a subscribe that finishes after a reset
-    doesn't record a subscription for the new link. When task 9's stream ends, it clears its
-    own entry (not a newer listener's), so the next command starts a new one.
+    link: the subscribed characteristics, the session (task 9) with its id, token and task 7's
+    Indoor Bike Data sender, and a generation that every reset bumps, so a subscribe that
+    finishes after a reset doesn't record a subscription for the new link.
 - Every BLE call has a timeout: connect 10 s (`CONNECT_TIMEOUT`, then a best-effort
   `disconnect`), `discover_services` 10 s, subscribe, read, control point write, disconnect
   and getting the notification stream 5 s (`GATT_TIMEOUT`), `is_connected` 2 s (then `false`).
-- `FitnessMachineService.link` is a `watch` channel counting successful connects. Task 7 waits
-  on it to subscribe again after a reconnect.
+- `FitnessMachineService.link` is a `watch` channel counting new links (connects and adopted
+  links). Task 7 waits on it to subscribe again, task 11 to apply the target again.
 - The central event loop and the FMS filter forward with `try_send`: a slow consumer drops an
   advertisement instead of stalling all central events.
 - Stream lifetimes are controlled with `tokio_util::sync::CancellationToken`s stored in
@@ -364,21 +363,29 @@ data) until one has FMS, and sets the trainer without touching `Slot<ConnectedFm
 ### Ride data
 
 `start_emit_ibd` → `RideDataProvider::start_stream` connects if needed →
-`FitnessMachineService::get_indoor_bike_data` subscribes to Indoor Bike Data (if needed), takes the peripheral's `notifications()` stream and
-spawns task 7. It skips notifications of other characteristics, parses each one
+`FitnessMachineService::get_indoor_bike_data` asks the link's session (task 9) for an Indoor
+Bike Data channel (bounded, 32; the session drops records with a warning when it is full),
+subscribes to Indoor Bike Data (if needed) and spawns task 7. Task 7 parses each value
 (`parse_indoor_bike_data`), merges split records (`IndoorBikeDataAssembler`, §4.19), maps
 complete records to `RideData` (stamped with the receive time, ms since the Unix epoch) and sends them to the ride data channel. Task 3 emits them as
-`indoor_bike_data`. `stop_emit_ibd` cancels the token. When the FMS reconnects, task 7 subscribes
+`indoor_bike_data`. `stop_emit_ibd` cancels the token. The channel ends with the session. Then
+task 7 waits for the next `link` change (or 2 s), asks the new session for a channel, subscribes
 again and starts over with a new assembler, so split records aren't merged across a link loss
-(§4.18). If its stream ends while the link stays up, it subscribes again after 2 s.
+(§4.18).
 
 ### Reconnecting
 
 Task 10 runs for as long as the trainer is in the slot, with or without a ride data stream or
 workout. It polls `is_connected` every 2 s (btleplug's notification stream doesn't end on link loss
-on every platform). When the link is down it calls `FitnessMachineService::connect` (which bumps
-`link`, so task 7 resubscribes) with a 10 s timeout per attempt, since a connect to a switched-off
-trainer can hang. `connect` itself has the same bound (`CONNECT_TIMEOUT`), and this one is a
+on every platform) and reports each result to the `Link`:
+- **Up:** `on_connected`. Without a session (the link came back without `connect`, e.g.
+  restored by the OS, or the old stream ended), the FMS adopts the link: reset the link state,
+  start a session, bump `link`. Task 7 then subscribes again and task 11 applies the target
+  again (A6).
+- **Down:** `on_disconnected` resets the link state (ending the session) unless the link is up
+  again by the time it holds `connecting`. Then it calls `FitnessMachineService::connect` (which
+  adopts the new link and bumps `link`) with a 10 s timeout per attempt, since a connect to a
+  switched-off trainer can hang. `connect` itself has the same bound (`CONNECT_TIMEOUT`), and this one is a
 second bound for any `Link`. Failed attempts are retried after 1 s, doubling up to 30 s. Control isn't
 requested again here: the next control point command does that. The connection is behind the
 `Link` trait, so the loop is tested against a fake with paused tokio time.
@@ -386,12 +393,17 @@ requested again here: the next control point command does that. The connection i
 ### Control point
 
 `RideController` → `FitnessMachineService::send_command(ControlPointCommand)`: reconnect if the
-link is down (which clears control and subscriptions), subscribe to control point indications
-and Fitness Machine Status and start task 9 if not done yet, then `ControlPointClient::send`:
-request control unless held, write, wait up to 5 s for the `0x80` response with the same
-request op code, and map the result code to `ControlPointError`. Task 9 routes indications to
-`on_indication` and status notifications to `on_status` (Reset / Control Permission Lost clear
-control and bump `ControlPointClient::revocations`). A `ControlNotPermitted` response
+link is down (which clears control and subscriptions), adopt the link if it has no session,
+subscribe to control point indications and Fitness Machine Status if not done yet on this link,
+then `ControlPointClient::send`: request control unless held, write, wait up to 5 s for the
+`0x80` response with the same request op code, and map the result code to `ControlPointError`.
+
+Task 9, the link's notification session, reads the peripheral's one `notifications()` stream
+and routes by UUID: indications (`0x2AD9`) to `on_indication`, status (`0x2ADA`) to `on_status`
+(Reset / Control Permission Lost clear control and bump `ControlPointClient::revocations`), and
+Indoor Bike Data (`0x2AD2`) to task 7's channel. Every new link (a connect, or an adopted link)
+starts one session, and every reset ends it. When its stream ends, it clears its own session
+(not a newer one) and the subscriptions, and control counts as lost. A `ControlNotPermitted` response
 re-requests control once and retries.
 
 Targets go through the target writer (task 11), not straight to `RideController`. Callers

@@ -17,6 +17,8 @@ pub enum SubscriptionError {
     CharacteristicNotFound,
     #[error("Subscribing to the characteristic timed out.")]
     Timeout,
+    #[error(transparent)]
+    Connection(#[from] ConnectionError),
 }
 
 /**
