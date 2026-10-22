@@ -79,8 +79,8 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T0.2 | [Spawn rule: `tokio::spawn` below the app layer](#t02-spawn-rule) | – | done (e0de08a) |
 | T1.1 | [`WorkoutPlan`: blocks → absolute segments (pure)](#t11-workoutplan) | – | done (c1db7c3) |
 | T1.2 | [`TargetWriter`: non-blocking, retried, re-applied targets](#t12-targetwriter) | T0.2, T1.1, D2 | done (19ac770) |
-| T1.3 | [Workout runner and handle; rewrite the workout commands](#t13-workout-runner) | T1.2, D1 | done (uncommitted) |
-| T1.4 | [Trainer pause/resume pauses the workout](#t14-trainer-pause-and-resume) | T1.3 | todo |
+| T1.3 | [Workout runner and handle; rewrite the workout commands](#t13-workout-runner) | T1.2, D1 | done (c948151) |
+| T1.4 | [Trainer pause/resume pauses the workout](#t14-trainer-pause-and-resume) | T1.3 | done (uncommitted) |
 | T2.1 | [`GattPeripheral` seam, `FakePeripheral`, characterization tests](#t21-gattperipheral-seam) | T0.2 | todo |
 | T2.2 | [Lock-free `FitnessMachineService`, timeouts on every BLE call](#t22-lock-free-fitnessmachineservice) | T2.1 | todo |
 | T2.3 | [A shut-down trainer stays down](#t23-trainer-lifetime) | T1.2, T2.2 | todo |
@@ -1428,3 +1428,15 @@ next session.
   - New KNOWN_ISSUES entry: `stop_running_workout` sets `Free` on the old trainer, which can
     collide with the new trainer's Request Control on the same peripheral. Candidates to fix
     it: T2.3 or T4.3.
+- 2026-10-18 — T1.3 committed as `c948151`, merged into `main` with PR #17.
+- 2026-10-18 — T1.4, uncommitted, on `feat/t1-4-trainer-pause`. Phase 1 is complete with it.
+  `FitnessMachineStatus::StoppedOrPausedByUser(Option<StopOrPause>)`,
+  `ControlPointClient::statuses()` (broadcast, 16), `FitnessMachineService::statuses()`,
+  `TrainerEvent` and `Trainer::events()`. The mapping runs in a small task on the trainer
+  token (`forward_events`), since `events()` has to return a plain `broadcast::Receiver`.
+  `report_finished` became `follow_workout`, which also forwards trainer events with
+  `try_send`. `RecordingSink` moved to `workout/testing.rs`, now that the runner and the
+  command tests both use it. 135 tests (7 new). `cargo check --release`: 37 warnings, down
+  from 38. Not checked on a trainer: whether it sends `0x02` when the rider stops pedalling
+  (T5.3 note). New KNOWN_ISSUES entry: the PoC frontend doesn't see pauses made on the
+  trainer, since no event carries the workout status.

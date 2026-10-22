@@ -199,18 +199,19 @@ Trainer
   ride_data_provider: RideDataProvider  ├─ peripheral, characteristic
   targets: Arc<TargetWriter>           ─┘ and control state (the writer's task owns the
                                           RideController)
-  tasks: CancellationToken                parent of the tokens of tasks 10 and 11
+  events: broadcast::Sender<TrainerEvent> pauses/resumes on the trainer (task 12)
+  tasks: CancellationToken                parent of the tokens of tasks 10–12
 ```
 
 `Trainer::setup` creates the services, requests control (`RideController::initialize`), and
-starts the link supervisor (task 10), which reconnects whenever the link drops, and the target
-writer (task 11). The
+starts the link supervisor (task 10), which reconnects whenever the link drops, the target
+writer (task 11) and the event mapper (task 12). The
 whole bundle is stored in `Slot<Trainer>` in one step, so a command never sees a half set up
 trainer.
 
 `replace_trainer` (`bluetooth/commands.rs`) is the only way the slot changes. It stops a running
 workout (its controller holds the old `TargetWriter`), swaps the slot with `Slot::replace` and
-calls `Trainer::shutdown` on the old trainer: cancel tasks 10 and 11 (first, or they would
+calls `Trainer::shutdown` on the old trainer: cancel tasks 10–12 (first, or they would
 reconnect after the disconnect), stop the ride data stream, then disconnect, or, if
 the new trainer uses the same peripheral, only cancel the old control point listener.
 
@@ -233,12 +234,13 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:72`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
 | 7 | Indoor Bike Data stream | `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | cancel. Survives link loss: subscribes again after every reconnect (by task 10 or a control point command) | `CancellationToken` (`select!`) |
 | 8 | Workout runner | `WorkoutHandle::start` (`workout/runner.rs`) | `tokio::spawn` | all segments done, or Stop | `Command::Stop`, then `JoinHandle::abort` after 1 s (`WorkoutHandle::stop`); abort on drop |
-| 8b | Workout finished reporter | `start_workout` → `report_finished` (`workout/commands.rs`) | `tokio::spawn` | a terminal phase, or the runner is gone | ends by itself |
+| 8b | Per-workout task | `start_workout` → `follow_workout` (`workout/commands.rs`) | `tokio::spawn` | a terminal phase, or the runner is gone | ends by itself |
 | 9 | Control point listener | `FitnessMachineService::start_control_point_listener` (first control point use, again after reconnect) | `tokio::spawn` | cancel, reconnect/disconnect, or stream end | `CancellationToken` (`select!`) |
 | 10 | Link supervisor | `Trainer::setup` → `link_supervisor::supervise_link` | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`) |
 | 11 | Target writer | `Trainer::setup` → `TargetWriter::start` (`ride/target.rs`) | `tokio::spawn` | `Trainer::shutdown`, or the `TargetWriter` is dropped | `CancellationToken` (`select!`, also during a write) |
+| 12 | Trainer event mapper | `Trainer::setup` → `forward_events` (`ride/trainer.rs`) | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`) |
 
-Only task 8 keeps its `JoinHandle`. Tasks 5–7, 8b and 9–11 are detached and stop
+Only task 8 keeps its `JoinHandle`. Tasks 5–7, 8b and 9–12 are detached and stop
 cooperatively.
 
 ### Synchronization
@@ -270,7 +272,8 @@ flowchart LR
         IBD[IBD stream<br/>task 7]
     end
     WT[workout runner<br/>task 8]
-    WF[finished reporter<br/>task 8b]
+    WF[per-workout task<br/>task 8b]
+    TE[trainer event mapper<br/>task 12]
     TW[target writer<br/>task 11]
     BI[bluetooth init<br/>task 1]
 
@@ -280,6 +283,8 @@ flowchart LR
     WT -- "Target (watch)" --> TW
     TW -- "AppError (mpsc 32, try_send)" --> E2[APP_ERROR emitter<br/>task 2]
     WT -- "WorkoutStatus (watch)" --> WF
+    TE -- "TrainerEvent (broadcast 16)" --> WF
+    WF -- "Pause/Resume (try_send)" --> WT
     WF -- "() (mpsc 4), all segments done" --> E2b[WORKOUT_FINISHED emitter<br/>task 2b]
     BI -- AppError --> E2
     CMD[pause/resume/stop_workout] -- "Command (mpsc 8, try_send)" --> WT
@@ -383,7 +388,8 @@ start_workout(ftp)    rejects ftp 0, then
                         └ task 8: segment_at(clock.elapsed()) -> set the segment's Target
                           (PAUSE_TARGET = Free while paused), sleep until the segment ends
                           (or 1 s for progress), handle Pause/Resume/Stop in between
-                      spawns task 8b, which watches the WorkoutStatus
+                      spawns task 8b, which watches the WorkoutStatus and the
+                      trainer's events
 pause/resume_workout  clone the command sender under the lock, try_send after releasing it
 stop_workout          take the handle out under the lock, then WorkoutHandle::stop: Stop,
                       wait up to 1 s, abort, and set Free either way
@@ -392,11 +398,20 @@ stop_workout          take the handle out under the lock, then WorkoutHandle::st
 The runner has one clock (`Clock`: time banked before the last pause plus time since the
 resume, on tokio's `Instant`). Targets change exactly at segment boundaries, which are
 absolute offsets from `WorkoutPlan`. When the workout ends, task 8 sets `Target::Free` (a flat
-road, see [Control point](#control-point)) and publishes the terminal phase. Task 8b then
-sends on the finished channel (→ `workout_finished`, the Workout page goes back to idle). The
-status is terminal before that, so `WorkoutHandle::is_active` is already false when the
-frontend hears it, and the next `parse_workout` / `start_workout` works without
-`stop_workout`.
+road, see [Control point](#control-point)) and publishes the terminal phase.
+
+Pausing on the trainer pauses the workout (D3). Task 9 passes every Fitness Machine Status to
+`ControlPointClient::on_status`, which publishes it on a `broadcast` (`statuses()`, capacity
+16). Task 12 maps them to `TrainerEvent`s: Stopped or Paused by the User (`0x02`) and Stopped
+by Safety Key (`0x03`) give `PausedByUser`, Started or Resumed by the User (`0x04`) gives
+`ResumedByUser`. Task 8b forwards those as `Command::Pause` / `Resume` with `try_send`. There
+is one paused state, so a resume on the trainer also ends a pause started in the app. Velo's
+own writes aren't notified back to it (§4.17.1), so this can't loop.
+
+When the workout has finished, task 8b sends on the finished channel (→ `workout_finished`,
+the Workout page goes back to idle). The status is terminal before that, so
+`WorkoutHandle::is_active` is already false when the frontend hears it, and the next
+`parse_workout` / `start_workout` works without `stop_workout`.
 
 The runner only calls `TargetSink::set`, which never blocks. Retries and errors are task 11's
 job. The command logic lives in plain async fns over `WorkoutAppState` (`select_blocks`,
