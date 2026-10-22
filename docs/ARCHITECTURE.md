@@ -58,10 +58,13 @@ src-tauri/src/
     byte_utility.rs       little-endian helpers, ByteReader (bounds-checked cursor)
     utils.rs              peripheral name helper
     fms/
-      fitness_machine_service.rs  FitnessMachineService: GATT connection, subscribe,
-                                  control point/status listener task, Indoor Bike Data stream
-                                  task, BLE control point transport; FMS discovery
-                                  (find_fms_in_peripheral, find_fitness_machine_service)
+      fitness_machine_service.rs  FitnessMachineService<P: GattPeripheral = Peripheral>: GATT
+                                  connection, subscribe, control point/status listener task,
+                                  Indoor Bike Data stream task, BLE control point transport;
+                                  FMS discovery (find_fms_in_peripheral,
+                                  find_fitness_machine_service, btleplug only)
+      gatt.rs             GattPeripheral trait: the GATT calls the FMS makes, implemented
+                          for btleplug's Peripheral (and FakePeripheral in tests)
       fms_provider.rs     FmsProvider: filters central events down to FMS devices
       advertisement.rs    FTMS service data (§3.1): indoor bike filter before connecting
       control_point.rs    ControlPointCommand (op code + typed parameter), response parsing,
@@ -70,7 +73,9 @@ src-tauri/src/
                           the 0x80 response, tracks control; ControlPointTransport trait
       machine_status.rs   Fitness Machine Status parser (control lost / reset)
       indoor_bike_data.rs Indoor Bike Data parser, split-record assembler
-      testing.rs          (tests only) SimulatedTrainer: control point server double
+      testing.rs          (tests only) SimulatedTrainer: control point server double;
+                          FakePeripheral: scripted GATT peripheral (link, call log, reads,
+                          notifications, control point responder) for FitnessMachineService
       uuids.rs, units.rs  UUID constants, unit type aliases (Power, Speed, ...)
   ride/
     trainer.rs            Trainer = FMS + RideDataProvider + TargetWriter (over RideController)
