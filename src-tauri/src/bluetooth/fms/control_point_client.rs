@@ -4,14 +4,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::sync::mpsc::{channel, error::TrySendError, Receiver, Sender};
-use tokio::sync::{watch, Mutex};
+use tokio::sync::{broadcast, watch, Mutex};
 use tokio::time::timeout;
 
 use super::control_point::{
     parse_response, ControlPointCommand, ControlPointError, ControlPointResponse,
     FMControlPointOpCode,
 };
-use super::machine_status::parse_status;
+use super::machine_status::{parse_status, FitnessMachineStatus};
 
 const LOGGER_TARGET: &str = "ControlPoint";
 
@@ -26,6 +26,10 @@ pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
  * here and dropped before the next write.
  */
 const RESPONSE_BUFFER: usize = 8;
+/**
+ * Statuses a slow subscriber can fall behind by before it misses some (`Lagged`).
+ */
+const STATUS_BUFFER: usize = 16;
 
 /**
  * Writes to the control point characteristic. The BLE implementation lives in
@@ -53,6 +57,7 @@ pub struct ControlPointClient<T> {
     response_timeout: Duration,
     // Counts statuses that revoked control, so target writers know to apply targets again.
     revocations: watch::Sender<u64>,
+    statuses: broadcast::Sender<FitnessMachineStatus>,
 }
 
 impl<T: ControlPointTransport> ControlPointClient<T> {
@@ -69,6 +74,7 @@ impl<T: ControlPointTransport> ControlPointClient<T> {
             responses_rx: Mutex::new(responses_rx),
             response_timeout,
             revocations: watch::channel(0).0,
+            statuses: broadcast::channel(STATUS_BUFFER).0,
         }
     }
 
@@ -116,6 +122,13 @@ impl<T: ControlPointTransport> ControlPointClient<T> {
     }
 
     /**
+     * Every Fitness Machine Status the trainer notifies, e.g. a pause by the user (§4.17).
+     */
+    pub fn statuses(&self) -> broadcast::Receiver<FitnessMachineStatus> {
+        self.statuses.subscribe()
+    }
+
+    /**
      * Handles an indication of the control point characteristic.
      */
     pub fn on_indication(&self, data: &[u8]) {
@@ -151,6 +164,8 @@ impl<T: ControlPointTransport> ControlPointClient<T> {
             self.revocations
                 .send_modify(|count| *count = count.wrapping_add(1));
         }
+        // Fails only without subscribers.
+        let _ = self.statuses.send(status);
     }
 
     /**
@@ -392,6 +407,26 @@ mod tests {
         trainer.client.on_status(&[0x04]);
 
         assert!(!revocations.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn statuses_are_published() {
+        let trainer = SimulatedTrainer::start();
+        let mut statuses = trainer.client.statuses();
+
+        trainer.client.on_status(&[0x02, 0x02]);
+        trainer.client.on_status(&[0x04]);
+
+        assert_eq!(
+            statuses.try_recv(),
+            Ok(FitnessMachineStatus::StoppedOrPausedByUser(Some(
+                StopOrPause::Pause
+            )))
+        );
+        assert_eq!(
+            statuses.try_recv(),
+            Ok(FitnessMachineStatus::StartedOrResumedByUser)
+        );
     }
 
     #[tokio::test]

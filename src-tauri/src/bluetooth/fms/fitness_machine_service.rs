@@ -9,7 +9,7 @@ use serde::Serialize;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc::Sender, watch, Mutex};
+use tokio::sync::{broadcast, mpsc::Sender, watch, Mutex};
 use tokio::time;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -27,6 +27,7 @@ use super::feature::{
 };
 use super::indoor_bike_data::{parse_indoor_bike_data, IndoorBikeData, IndoorBikeDataAssembler};
 use super::link_supervisor::Link;
+use super::machine_status::FitnessMachineStatus;
 use super::uuids::{
     FITNESS_MACHINE_SERVICE_UUID, FMC_CONTROL_POINT_UUID, FMC_FEATURES_UUID,
     FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID, FMC_SUPPORTED_POWER_RANGE_UUID,
@@ -345,6 +346,13 @@ impl FitnessMachineService {
      */
     pub fn control_revocations(&self) -> watch::Receiver<u64> {
         self.control_point.revocations()
+    }
+
+    /**
+     * Every Fitness Machine Status the trainer notifies (see `ControlPointClient`).
+     */
+    pub fn statuses(&self) -> broadcast::Receiver<FitnessMachineStatus> {
+        self.control_point.statuses()
     }
 
     /**

@@ -239,12 +239,10 @@ impl Clock {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use tokio::time::sleep;
 
     use super::*;
-    use crate::workout::workout_parser::Block;
+    use crate::workout::{testing::RecordingSink, workout_parser::Block};
 
     #[tokio::test(start_paused = true)]
     async fn intervals_set_targets_exactly_at_segment_boundaries() {
@@ -399,37 +397,6 @@ mod tests {
         };
 
         assert_eq!(clock.deadline(Duration::MAX), None);
-    }
-
-    /**
-     * Records each change of the target with its offset from the start.
-     */
-    #[derive(Debug)]
-    struct RecordingSink {
-        start: Instant,
-        targets: Mutex<Vec<(Duration, Target)>>,
-    }
-
-    impl RecordingSink {
-        fn new() -> Arc<RecordingSink> {
-            Arc::new(RecordingSink {
-                start: Instant::now(),
-                targets: Mutex::new(vec![]),
-            })
-        }
-
-        fn targets(&self) -> Vec<(Duration, Target)> {
-            self.targets.lock().unwrap().clone()
-        }
-    }
-
-    impl TargetSink for RecordingSink {
-        fn set(&self, target: Target) {
-            let mut targets = self.targets.lock().unwrap();
-            if targets.last().map(|(_, last)| *last) != Some(target) {
-                targets.push((self.start.elapsed(), target));
-            }
-        }
     }
 
     /**
