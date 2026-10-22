@@ -42,7 +42,8 @@ src-tauri/src/
                    RideController (sets target power through the FMS control point),
                    TargetWriter (target.rs: desired Target, applied, retried and re-applied
                    after reconnects by one task per trainer),
-                   Trainer (FMS + provider + target writer, set up and replaced together)
+                   Trainer (FMS + provider + target writer, set up and replaced together;
+                   events(): TrainerEvent, pause/resume pressed on the trainer)
   workout/         WorkoutParser (XML -> Vec<Block>), WorkoutPlan (blocks -> target segments at
                    absolute offsets), runner.rs (WorkoutHandle: runner task that sets each
                    segment's Target on the trainer's TargetWriter), commands.rs

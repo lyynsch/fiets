@@ -1,3 +1,5 @@
+use super::control_point::StopOrPause;
+
 /**
  * Fitness Machine Status notifications (§4.17). Only the op codes Velo reacts to are decoded.
  */
@@ -5,7 +7,8 @@
 pub enum FitnessMachineStatus {
     /** The server was reset, which revokes control */
     Reset,
-    StoppedOrPausedByUser,
+    /** None if the parameter is missing or reserved */
+    StoppedOrPausedByUser(Option<StopOrPause>),
     StoppedBySafetyKey,
     StartedOrResumedByUser,
     TargetPowerChanged(i16),
@@ -33,7 +36,11 @@ pub fn parse_status(data: &[u8]) -> Option<FitnessMachineStatus> {
     let (op_code, parameter) = data.split_first()?;
     let status = match op_code {
         0x01 => FitnessMachineStatus::Reset,
-        0x02 => FitnessMachineStatus::StoppedOrPausedByUser,
+        0x02 => FitnessMachineStatus::StoppedOrPausedByUser(match parameter.first() {
+            Some(0x01) => Some(StopOrPause::Stop),
+            Some(0x02) => Some(StopOrPause::Pause),
+            _ => None,
+        }),
         0x03 => FitnessMachineStatus::StoppedBySafetyKey,
         0x04 => FitnessMachineStatus::StartedOrResumedByUser,
         0x08 => match parameter {
@@ -71,6 +78,28 @@ mod tests {
 
         assert_eq!(status, FitnessMachineStatus::TargetPowerChanged(250));
         assert!(!status.revokes_control());
+    }
+
+    #[test]
+    fn stopped_or_paused_by_user_has_its_parameter() {
+        let parse = |data: &[u8]| parse_status(data).unwrap();
+
+        assert_eq!(
+            parse(&[0x02, 0x01]),
+            FitnessMachineStatus::StoppedOrPausedByUser(Some(StopOrPause::Stop))
+        );
+        assert_eq!(
+            parse(&[0x02, 0x02]),
+            FitnessMachineStatus::StoppedOrPausedByUser(Some(StopOrPause::Pause))
+        );
+        assert_eq!(
+            parse(&[0x02]),
+            FitnessMachineStatus::StoppedOrPausedByUser(None)
+        );
+        assert_eq!(
+            parse(&[0x02, 0x07]),
+            FitnessMachineStatus::StoppedOrPausedByUser(None)
+        );
     }
 
     #[test]
