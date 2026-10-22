@@ -4,7 +4,8 @@ use btleplug::api::{CharPropFlags, Characteristic, Peripheral as _, Service, Wri
 use btleplug::platform::Peripheral;
 use futures::StreamExt;
 use serde::Serialize;
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc::Sender, watch, Mutex};
 use tokio::time;
@@ -49,6 +50,17 @@ const SUBSCRIBABLE_CHARACTERISTICS: [Uuid; 3] = [
  */
 const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(2);
 
+/**
+ * Bounds a connect. Connecting to a trainer that is switched off can hang (CoreBluetooth never
+ * times out), and `connect` blocks every other connect and disconnect while it runs.
+ */
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
+/** Bounds subscribe, read, write, disconnect and getting the notification stream. */
+const GATT_TIMEOUT: Duration = Duration::from_secs(5);
+/** `is_connected` counts as false after this. */
+const IS_CONNECTED_TIMEOUT: Duration = Duration::from_secs(2);
+
 #[derive(Clone, Serialize, Debug)]
 pub enum TrainingSessionStatus {
     Rfu = 0,
@@ -59,7 +71,7 @@ pub enum TrainingSessionStatus {
 }
 
 pub async fn find_fms_in_peripheral(peripheral: &Peripheral) -> Option<FitnessMachineService> {
-    let Ok(_) = peripheral.discover_services().await else {
+    let Ok(Ok(_)) = time::timeout(DISCOVER_TIMEOUT, peripheral.discover_services()).await else {
         let device_name = match get_peripheral_name(peripheral).await {
             Some(name) => name,
             None => String::from("unknown"),
@@ -131,19 +143,46 @@ static FMS_LOGGER_TARGET: &str = "FMS";
 
 /**
  * The FTMS of a peripheral: btleplug's `Peripheral` in the app, `FakePeripheral` in tests.
+ * Clones share the link state, the control point client and the connect lock.
  */
 #[derive(Debug, Clone)]
 pub struct FitnessMachineService<P: gatt::GattPeripheral = Peripheral> {
-    peripheral: Arc<Mutex<P>>,
-    service: Arc<Mutex<Service>>,
+    // A cheap handle whose methods take &self, so it needs no lock.
+    peripheral: P,
+    characteristics: Arc<Characteristics>,
     control_point: Arc<ControlPointClient<BleControlPoint<P>>>,
-    subscriptions: Arc<Mutex<Vec<Uuid>>>,
-    // Cancels the task that routes control point and status notifications.
-    control_point_listener: Arc<Mutex<Option<CancellationToken>>>,
+    // Lock order: `connecting`, then `link_state`. `link_state` is never held across an await.
+    // Serializes connect and disconnect, and is held across their BLE calls.
+    connecting: Arc<Mutex<()>>,
+    link_state: Arc<StdMutex<LinkState>>,
     // Counts successful connects, so streams know when to subscribe again.
     link: Arc<watch::Sender<u64>>,
-    // Held for a whole connect, so concurrent reconnects don't reset each other's link state.
-    connecting: Arc<Mutex<()>>,
+}
+
+/**
+ * The service's characteristics, found once in `new`. Only the control point is required.
+ */
+#[derive(Debug)]
+struct Characteristics {
+    control_point: Characteristic,
+    indoor_bike_data: Option<Characteristic>,
+    status: Option<Characteristic>,
+    features: Option<Characteristic>,
+    power_range: Option<Characteristic>,
+}
+
+/**
+ * What doesn't survive the link. Reset on every connect and disconnect.
+ */
+#[derive(Debug, Default)]
+struct LinkState {
+    // Bumped on every reset, so a subscribe that finishes after one doesn't record a
+    // subscription for the new link.
+    generation: u64,
+    subscriptions: HashSet<Uuid>,
+    // The running control point listener: its id and the token that cancels it.
+    control_point_listener: Option<(u64, CancellationToken)>,
+    next_listener_id: u64,
 }
 
 impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
@@ -151,14 +190,23 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
      * Returns None if the service has no control point, since Velo can't control such a device.
      */
     pub fn new(peripheral: P, service: Service) -> Option<FitnessMachineService<P>> {
-        let Some(control_point) = service
-            .characteristics
-            .iter()
-            .find(|c| c.uuid == FMC_CONTROL_POINT_UUID)
-            .cloned()
-        else {
+        let find = |uuid| {
+            service
+                .characteristics
+                .iter()
+                .find(|c| c.uuid == uuid)
+                .cloned()
+        };
+        let Some(control_point) = find(FMC_CONTROL_POINT_UUID) else {
             log::info!(target: &FMS_LOGGER_TARGET, "FMS has no control point characteristic");
             return None;
+        };
+        let characteristics = Characteristics {
+            control_point: control_point.clone(),
+            indoor_bike_data: find(FMC_INDOOR_BIKE_DATA_UUID),
+            status: find(FMC_STATUS_UUID),
+            features: find(FMC_FEATURES_UUID),
+            power_range: find(FMC_SUPPORTED_POWER_RANGE_UUID),
         };
 
         let transport = BleControlPoint {
@@ -167,16 +215,19 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
         };
 
         Some(FitnessMachineService {
-            peripheral: Arc::new(Mutex::new(peripheral)),
-            service: Arc::new(Mutex::new(service)),
+            peripheral,
+            characteristics: Arc::new(characteristics),
             control_point: Arc::new(ControlPointClient::new(transport)),
-            subscriptions: Arc::new(Mutex::new(Vec::new())),
-            control_point_listener: Arc::new(Mutex::new(None)),
-            link: Arc::new(watch::channel(0).0),
             connecting: Arc::new(Mutex::new(())),
+            link_state: Arc::new(StdMutex::new(LinkState::default())),
+            link: Arc::new(watch::channel(0).0),
         })
     }
 
+    /**
+     * Connects unless connected. Gives up after `CONNECT_TIMEOUT` and then disconnects, since
+     * dropping the connect doesn't cancel the OS connect on every platform.
+     */
     pub async fn connect(&self) -> Result<(), ConnectionError> {
         let _connecting = self.connecting.lock().await;
         // If the state can't be read, try connecting anyway.
@@ -186,69 +237,93 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
         }
 
         // Control and subscriptions don't survive the link.
-        self.reset_link_state().await;
+        self.reset_link_state();
 
-        let p = self.peripheral.lock().await;
-        match p.connect().await {
-            Ok(_) => {
+        match time::timeout(CONNECT_TIMEOUT, self.peripheral.connect()).await {
+            Ok(Ok(())) => {
                 self.link
                     .send_modify(|count| *count = count.wrapping_add(1));
                 Ok(())
             }
-            Err(e) => {
-                log::error!(target: &FMS_LOGGER_TARGET, "Could not connect to peripheral {}. Error: {e}", p.id());
+            Ok(Err(e)) => {
+                log::error!(target: &FMS_LOGGER_TARGET, "Could not connect to peripheral {}. Error: {e}", self.peripheral.id());
                 Err(ConnectionError::Unknown(e.to_string()))
+            }
+            Err(_) => {
+                log::error!(target: &FMS_LOGGER_TARGET, "Connecting to peripheral {} timed out", self.peripheral.id());
+                match time::timeout(GATT_TIMEOUT, self.peripheral.disconnect()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        log::warn!(target: &FMS_LOGGER_TARGET, "Could not cancel the connect: {e}")
+                    }
+                    Err(_) => {
+                        log::warn!(target: &FMS_LOGGER_TARGET, "Cancelling the connect timed out")
+                    }
+                }
+                Err(ConnectionError::Timeout)
             }
         }
     }
 
-    pub async fn peripheral_id(&self) -> P::Id {
-        self.peripheral.lock().await.id()
+    pub fn peripheral_id(&self) -> P::Id {
+        self.peripheral.id()
     }
 
     /**
      * Stops routing control point responses and status to this service, without
      * disconnecting. For when another service takes over the same peripheral.
      */
-    pub async fn release(&self) {
-        self.reset_link_state().await;
+    pub fn release(&self) {
+        self.reset_link_state();
     }
 
     pub async fn get_connected_device(&self) -> Option<P> {
         if !self.is_connected().await {
             return None;
         }
-
-        let p = self.peripheral.lock().await;
-        Some(p.clone())
+        Some(self.peripheral.clone())
     }
 
+    /**
+     * False if the state can't be read within `IS_CONNECTED_TIMEOUT`.
+     */
     pub async fn is_connected(&self) -> bool {
-        let p = self.peripheral.lock().await;
-        p.is_connected().await.unwrap_or_default()
+        matches!(
+            time::timeout(IS_CONNECTED_TIMEOUT, self.peripheral.is_connected()).await,
+            Ok(Ok(true))
+        )
     }
 
     pub async fn disconnect(&self) -> Result<(), ConnectionError> {
-        let p = self.peripheral.lock().await;
+        let _connecting = self.connecting.lock().await;
 
         // If the state can't be read, try disconnecting anyway.
-        if !p.is_connected().await.unwrap_or(true) {
+        if let Ok(Ok(false)) =
+            time::timeout(IS_CONNECTED_TIMEOUT, self.peripheral.is_connected()).await
+        {
             log::info!(target: &FMS_LOGGER_TARGET, "Device not connected.");
             return Ok(());
         }
 
-        let result = p.disconnect().await;
-        drop(p);
-        self.reset_link_state().await;
+        let result = time::timeout(GATT_TIMEOUT, self.peripheral.disconnect()).await;
+        self.reset_link_state();
 
-        result.map_err(|e| {
-            log::error!(target: &FMS_LOGGER_TARGET, "Could not disconnect from peripheral. Error: {e}");
-            ConnectionError::Unknown(e.to_string())
-        })
+        match result {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => {
+                log::error!(target: &FMS_LOGGER_TARGET, "Could not disconnect from peripheral. Error: {e}");
+                Err(ConnectionError::Unknown(e.to_string()))
+            }
+            Err(_) => {
+                log::error!(target: &FMS_LOGGER_TARGET, "Disconnecting from peripheral timed out");
+                Err(ConnectionError::Timeout)
+            }
+        }
     }
 
     /**
-     * Enables notifications or indications, whichever the characteristic supports.
+     * Enables notifications or indications, whichever the characteristic supports, unless
+     * already subscribed on this link.
      */
     pub async fn subscribe(&self, uuid: Uuid) -> Result<(), SubscriptionError> {
         if !SUBSCRIBABLE_CHARACTERISTICS.contains(&uuid) {
@@ -260,12 +335,7 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
             return Err(SubscriptionError::UnsupportedCharacteristic);
         }
 
-        if self.subscriptions.lock().await.contains(&uuid) {
-            return Ok(());
-        }
-
-        let service = self.service.lock().await;
-        let Some(characteristic) = service.characteristics.iter().find(|c| c.uuid == uuid) else {
+        let Some(characteristic) = self.characteristics.get(uuid) else {
             log::info!(target: &FMS_LOGGER_TARGET, "Characteristic {} not found", uuid);
             return Err(SubscriptionError::CharacteristicNotFound);
         };
@@ -280,16 +350,29 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
             return Err(SubscriptionError::NotifyPropMissing);
         }
 
-        let peripheral = self.peripheral.lock().await;
+        let generation = {
+            let state = self.link_state();
+            if state.subscriptions.contains(&uuid) {
+                return Ok(());
+            }
+            state.generation
+        };
 
-        match peripheral.subscribe(characteristic).await {
-            Ok(_) => {
-                self.subscriptions.lock().await.push(characteristic.uuid);
+        match time::timeout(GATT_TIMEOUT, self.peripheral.subscribe(characteristic)).await {
+            Ok(Ok(())) => {
+                let mut state = self.link_state();
+                if state.generation == generation {
+                    state.subscriptions.insert(uuid);
+                }
                 Ok(())
             }
-            Err(e) => {
-                log::error!(target: &FMS_LOGGER_TARGET, "Could not subscribe to {}. Error: {e}", characteristic.uuid);
+            Ok(Err(e)) => {
+                log::error!(target: &FMS_LOGGER_TARGET, "Could not subscribe to {uuid}. Error: {e}");
                 Err(SubscriptionError::Unknown(e.to_string()))
+            }
+            Err(_) => {
+                log::error!(target: &FMS_LOGGER_TARGET, "Subscribing to {uuid} timed out");
+                Err(SubscriptionError::Timeout)
             }
         }
     }
@@ -429,10 +512,17 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
      */
     async fn indoor_bike_data_stream(&self) -> Result<NotificationStream, SubscriptionError> {
         // Taken before subscribing, so no notification is missed.
-        let stream = self.peripheral.lock().await.notifications().await.map_err(|e| {
-            log::error!(target: &FMS_LOGGER_TARGET, "Could not get IBD notifications. Error: {e}");
-            SubscriptionError::Unknown(e.to_string())
-        })?;
+        let stream = match time::timeout(GATT_TIMEOUT, self.peripheral.notifications()).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(e)) => {
+                log::error!(target: &FMS_LOGGER_TARGET, "Could not get IBD notifications. Error: {e}");
+                return Err(SubscriptionError::Unknown(e.to_string()));
+            }
+            Err(_) => {
+                log::error!(target: &FMS_LOGGER_TARGET, "Getting IBD notifications timed out");
+                return Err(SubscriptionError::Timeout);
+            }
+        };
 
         // `subscribe` returns early if already subscribed.
         self.subscribe(FMC_INDOOR_BIKE_DATA_UUID)
@@ -446,24 +536,21 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
 
     async fn read(&self, uuid: Uuid) -> Result<Vec<u8>, ReadError> {
         let characteristic = self
-            .service
-            .lock()
-            .await
             .characteristics
-            .iter()
-            .find(|c| c.uuid == uuid)
-            .cloned()
+            .get(uuid)
             .ok_or(ReadError::CharacteristicNotFound)?;
 
-        self.peripheral
-            .lock()
-            .await
-            .read(&characteristic)
-            .await
-            .map_err(|e| {
+        match time::timeout(GATT_TIMEOUT, self.peripheral.read(characteristic)).await {
+            Ok(Ok(data)) => Ok(data),
+            Ok(Err(e)) => {
                 log::error!(target: &FMS_LOGGER_TARGET, "Could not read {uuid}. Error: {e}");
-                ReadError::Unknown(e.to_string())
-            })
+                Err(ReadError::Unknown(e.to_string()))
+            }
+            Err(_) => {
+                log::error!(target: &FMS_LOGGER_TARGET, "Reading {uuid} timed out");
+                Err(ReadError::Timeout)
+            }
+        }
     }
 
     /**
@@ -480,9 +567,8 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
         }
 
         let is_subscribed = self
+            .link_state()
             .subscriptions
-            .lock()
-            .await
             .contains(&FMC_CONTROL_POINT_UUID);
         if !is_subscribed {
             self.start_control_point_listener().await?;
@@ -496,13 +582,16 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
      */
     async fn start_control_point_listener(&self) -> Result<(), ControlPointError> {
         // Taken before subscribing, so no indication is missed.
-        let mut notifications = self
-            .peripheral
-            .lock()
-            .await
-            .notifications()
-            .await
-            .map_err(|e| ControlPointError::IndicationsUnavailable(e.to_string()))?;
+        let mut notifications =
+            match time::timeout(GATT_TIMEOUT, self.peripheral.notifications()).await {
+                Ok(Ok(notifications)) => notifications,
+                Ok(Err(e)) => return Err(ControlPointError::IndicationsUnavailable(e.to_string())),
+                Err(_) => {
+                    return Err(ControlPointError::IndicationsUnavailable(String::from(
+                        "getting notifications timed out",
+                    )))
+                }
+            };
 
         self.subscribe(FMC_CONTROL_POINT_UUID)
             .await
@@ -512,16 +601,20 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
         }
 
         let token = CancellationToken::new();
-        if let Some(previous) = self
-            .control_point_listener
-            .lock()
-            .await
-            .replace(token.clone())
-        {
+        let (id, previous) = {
+            let mut state = self.link_state();
+            let id = state.next_listener_id;
+            state.next_listener_id = id.wrapping_add(1);
+            (
+                id,
+                state.control_point_listener.replace((id, token.clone())),
+            )
+        };
+        if let Some((_, previous)) = previous {
             previous.cancel();
         }
 
-        let client = Arc::clone(&self.control_point);
+        let fms = self.clone();
         tokio::spawn(async move {
             loop {
                 let notification = tokio::select! {
@@ -530,14 +623,14 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
                 };
                 let Some(notification) = notification else {
                     log::info!(target: &FMS_LOGGER_TARGET, "Notification stream ended, treating control as lost");
-                    client.on_disconnect();
+                    fms.on_listener_end(id);
                     break;
                 };
 
                 if notification.uuid == FMC_CONTROL_POINT_UUID {
-                    client.on_indication(&notification.value);
+                    fms.control_point.on_indication(&notification.value);
                 } else if notification.uuid == FMC_STATUS_UUID {
-                    client.on_status(&notification.value);
+                    fms.control_point.on_status(&notification.value);
                 }
             }
         });
@@ -545,40 +638,52 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
         Ok(())
     }
 
-    async fn reset_link_state(&self) {
+    /**
+     * The listener's notification stream ended. Unless a newer listener replaced it, forgets
+     * the control point and status subscriptions, so the next command subscribes again and
+     * starts a new listener.
+     */
+    fn on_listener_end(&self, id: u64) {
+        {
+            let mut state = self.link_state();
+            if !matches!(state.control_point_listener, Some((current, _)) if current == id) {
+                return;
+            }
+            state.control_point_listener = None;
+            state.subscriptions.remove(&FMC_CONTROL_POINT_UUID);
+            state.subscriptions.remove(&FMC_STATUS_UUID);
+        }
         self.control_point.on_disconnect();
-        self.subscriptions.lock().await.clear();
-        if let Some(listener) = self.control_point_listener.lock().await.take() {
+    }
+
+    fn reset_link_state(&self) {
+        self.control_point.on_disconnect();
+        let mut state = self.link_state();
+        state.generation = state.generation.wrapping_add(1);
+        state.subscriptions.clear();
+        if let Some((_, listener)) = state.control_point_listener.take() {
             listener.cancel();
         }
     }
+
+    fn link_state(&self) -> MutexGuard<'_, LinkState> {
+        // The state stays consistent if a holder panicked: every update is a single step.
+        self.link_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
-/**
- * Not in `GattPeripheral`, since nothing calls it. T2.2 deletes it.
- */
-impl FitnessMachineService<Peripheral> {
-    pub async fn unsubscribe(&self, uuid: Uuid) -> Result<(), SubscriptionError> {
-        let mut subscriptions = self.subscriptions.lock().await;
-
-        if subscriptions.contains(&uuid) {
-            let s = self.service.lock().await;
-            let characteristic = s
-                .characteristics
-                .iter()
-                .find(|c| c.uuid == uuid)
-                .ok_or(SubscriptionError::CharacteristicNotFound)?;
-            self.peripheral
-                .lock()
-                .await
-                .unsubscribe(characteristic)
-                .await
-                .map_err(|e| SubscriptionError::Unknown(e.to_string()))?;
-
-            subscriptions.retain(|x| *x != uuid);
+impl Characteristics {
+    fn get(&self, uuid: Uuid) -> Option<&Characteristic> {
+        match uuid {
+            FMC_CONTROL_POINT_UUID => Some(&self.control_point),
+            FMC_INDOOR_BIKE_DATA_UUID => self.indoor_bike_data.as_ref(),
+            FMC_STATUS_UUID => self.status.as_ref(),
+            FMC_FEATURES_UUID => self.features.as_ref(),
+            FMC_SUPPORTED_POWER_RANGE_UUID => self.power_range.as_ref(),
+            _ => None,
         }
-
-        Ok(())
     }
 }
 
@@ -627,13 +732,20 @@ struct BleControlPoint<P> {
 #[async_trait]
 impl<P: gatt::GattPeripheral> ControlPointTransport for BleControlPoint<P> {
     async fn write(&self, payload: &[u8]) -> Result<(), ControlPointError> {
-        self.peripheral
-            .write(&self.characteristic, payload, WriteType::WithResponse)
-            .await
-            .map_err(|e| {
+        let write = self
+            .peripheral
+            .write(&self.characteristic, payload, WriteType::WithResponse);
+        match time::timeout(GATT_TIMEOUT, write).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => {
                 log::error!(target: &FMS_LOGGER_TARGET, "Writing to the control point failed. Error: {e}");
-                ControlPointError::WriteFailed(e.to_string())
-            })
+                Err(ControlPointError::WriteFailed(e.to_string()))
+            }
+            Err(_) => {
+                log::error!(target: &FMS_LOGGER_TARGET, "Writing to the control point timed out");
+                Err(ControlPointError::WriteFailed(String::from("timed out")))
+            }
+        }
     }
 }
 
@@ -650,11 +762,14 @@ impl<P: gatt::GattPeripheral> Link for FitnessMachineService<P> {
 
 #[cfg(test)]
 mod tests {
+    use futures::future::join_all;
     use tokio::sync::mpsc;
-    use tokio::time::{sleep, timeout};
+    use tokio::time::{sleep, timeout, Instant};
 
     use super::*;
-    use crate::bluetooth::fms::testing::{fitness_machine_service, Call, FakePeripheral};
+    use crate::bluetooth::fms::testing::{
+        fitness_machine_service, Call, ConnectBehaviour, FakePeripheral,
+    };
 
     /** More Data 0, speed 10 km/h, power 200 W */
     const FULL_RECORD: [u8; 6] = [0x40, 0x00, 0xE8, 0x03, 0xC8, 0x00];
@@ -731,7 +846,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    #[ignore = "KNOWN_ISSUES: control point listener ends while the link stays up"]
     async fn commands_work_after_the_notification_stream_ends_on_a_live_link() {
         guard(async {
             let (fms, trainer) = service();
@@ -744,6 +858,115 @@ mod tests {
                 .await;
 
             assert_eq!(result, Ok(vec![]));
+            // A new listener, and control requested again.
+            assert_eq!(trainer.count(&Call::Notifications), 2);
+            assert_eq!(trainer.count(&request_control()), 2);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn other_calls_return_while_connect_hangs() {
+        guard(async {
+            let (fms, trainer) = service();
+            trainer.set_connect(ConnectBehaviour::Hang);
+            let connecting = tokio::spawn({
+                let fms = fms.clone();
+                async move { fms.connect().await }
+            });
+            until(|| trainer.count(&Call::Connect) == 1).await;
+            let start = Instant::now();
+
+            assert!(!fms.is_connected().await);
+            assert_eq!(fms.peripheral_id(), "fake-trainer");
+            // Fails, since the link is down, but doesn't wait for the connect.
+            assert!(fms.subscribe(FMC_STATUS_UUID).await.is_err());
+            assert!(start.elapsed() < Duration::from_secs(1));
+
+            trainer.release_connect();
+            connecting.await.unwrap().unwrap();
+            assert!(fms.is_connected().await);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_connect_times_out_and_disconnects() {
+        guard(async {
+            let (fms, trainer) = service();
+            trainer.set_connect(ConnectBehaviour::Hang);
+            let start = Instant::now();
+
+            let result = fms.connect().await;
+
+            assert!(matches!(result, Err(ConnectionError::Timeout)));
+            assert_eq!(start.elapsed(), CONNECT_TIMEOUT);
+            assert_eq!(trainer.calls(), vec![Call::Connect, Call::Disconnect]);
+            assert_eq!(*fms.link_changes().borrow(), 0);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_calls_all_finish() {
+        guard(async {
+            let (fms, _trainer) = service();
+            fms.connect().await.unwrap();
+
+            let subscribes = join_all((0..20).map(|i| {
+                let fms = fms.clone();
+                let uuid = if i % 2 == 0 {
+                    FMC_INDOOR_BIKE_DATA_UUID
+                } else {
+                    FMC_STATUS_UUID
+                };
+                tokio::spawn(async move { fms.subscribe(uuid).await })
+            }));
+            let connect = tokio::spawn({
+                let fms = fms.clone();
+                async move { fms.connect().await }
+            });
+            let is_connected = tokio::spawn({
+                let fms = fms.clone();
+                async move { fms.is_connected().await }
+            });
+            let command = tokio::spawn({
+                let fms = fms.clone();
+                async move {
+                    fms.send_command(&ControlPointCommand::SetTargetPower(200))
+                        .await
+                }
+            });
+
+            for subscribed in subscribes.await {
+                subscribed.unwrap().unwrap();
+            }
+            connect.await.unwrap().unwrap();
+            assert!(is_connected.await.unwrap());
+            assert_eq!(command.await.unwrap(), Ok(vec![]));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_listener_ending_does_not_clear_a_newer_one() {
+        guard(async {
+            let (fms, trainer) = service();
+            fms.request_control().await.unwrap();
+            let old = listener_id(&fms);
+            fms.start_control_point_listener().await.unwrap();
+            let new = listener_id(&fms);
+
+            fms.on_listener_end(old);
+            fms.send_command(&ControlPointCommand::SetTargetPower(200))
+                .await
+                .unwrap();
+
+            assert_ne!(old, new);
+            assert_eq!(listener_id(&fms), new);
+            // Control was kept, and no third listener started.
+            assert_eq!(trainer.count(&request_control()), 1);
+            assert_eq!(trainer.count(&Call::Notifications), 2);
         })
         .await;
     }
@@ -755,6 +978,18 @@ mod tests {
         let trainer = FakePeripheral::new().with_control_point_responder();
         let fms = FitnessMachineService::new(trainer.clone(), fitness_machine_service()).unwrap();
         (fms, trainer)
+    }
+
+    fn request_control() -> Call {
+        Call::Write(FMC_CONTROL_POINT_UUID, vec![0x00])
+    }
+
+    fn listener_id(fms: &FitnessMachineService<FakePeripheral>) -> u64 {
+        fms.link_state()
+            .control_point_listener
+            .as_ref()
+            .map(|(id, _)| *id)
+            .unwrap()
     }
 
     async fn until(condition: impl Fn() -> bool) {

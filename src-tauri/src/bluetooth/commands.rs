@@ -188,15 +188,14 @@ pub async fn replace_trainer(
 ) {
     stop_running_workout(workout_state).await;
 
-    let new_id = match &new_trainer {
-        Some(trainer) => Some(trainer.fms.peripheral_id().await),
-        None => None,
-    };
+    let new_id = new_trainer
+        .as_ref()
+        .map(|trainer| trainer.fms.peripheral_id());
     let Some(old_trainer) = slot.replace(new_trainer).await else {
         return;
     };
 
-    let same_peripheral = new_id == Some(old_trainer.fms.peripheral_id().await);
+    let same_peripheral = new_id == Some(old_trainer.fms.peripheral_id());
     old_trainer.shutdown(!same_peripheral).await;
 }
 

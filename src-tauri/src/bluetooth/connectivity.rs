@@ -15,6 +15,8 @@ pub enum SubscriptionError {
     UnsupportedCharacteristic,
     #[error("The device does not have this characteristic.")]
     CharacteristicNotFound,
+    #[error("Subscribing to the characteristic timed out.")]
+    Timeout,
 }
 
 /**
@@ -28,6 +30,8 @@ pub enum ReadError {
     CharacteristicNotFound,
     #[error("The device sent an invalid characteristic value: {0:02X?}")]
     Malformed(Vec<u8>),
+    #[error("Reading the characteristic timed out.")]
+    Timeout,
 }
 
 /**
@@ -52,4 +56,6 @@ pub enum ConnectionError {
     DeviceNotFound,
     #[error("Could not connect to the device.")]
     DeviceConnectionFailed,
+    #[error("The device did not respond in time.")]
+    Timeout,
 }
