@@ -82,6 +82,8 @@ emitter task in `lib.rs`, which calls `handle.emit(EVENT, payload)`. The fronten
   advertisement, byte helpers). Control point behaviour is tested against
   `fms/testing.rs::SimulatedTrainer`, a spec-checking server double behind the
   `ControlPointTransport` trait. Use it for new control point tests instead of BLE.
+  `FitnessMachineService` is generic over `GattPeripheral` (`fms/gatt.rs`) and is tested
+  against `fms/testing.rs::FakePeripheral` (link drops, notifications, call log).
 - **Known bugs and spec deviations are tracked in `KNOWN_ISSUES.md`.** Read the relevant section
   before changing an area. Remove an
   entry in the same commit that fixes it, and add new ones you find but don't fix.

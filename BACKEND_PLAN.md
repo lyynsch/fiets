@@ -80,8 +80,8 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T1.1 | [`WorkoutPlan`: blocks → absolute segments (pure)](#t11-workoutplan) | – | done (c1db7c3) |
 | T1.2 | [`TargetWriter`: non-blocking, retried, re-applied targets](#t12-targetwriter) | T0.2, T1.1, D2 | done (19ac770) |
 | T1.3 | [Workout runner and handle; rewrite the workout commands](#t13-workout-runner) | T1.2, D1 | done (c948151) |
-| T1.4 | [Trainer pause/resume pauses the workout](#t14-trainer-pause-and-resume) | T1.3 | done (uncommitted) |
-| T2.1 | [`GattPeripheral` seam, `FakePeripheral`, characterization tests](#t21-gattperipheral-seam) | T0.2 | todo |
+| T1.4 | [Trainer pause/resume pauses the workout](#t14-trainer-pause-and-resume) 
+| T2.1 | [`GattPeripheral` seam, `FakePeripheral`, characterization tests](#t21-gattperipheral-seam) | T0.2 | done (uncommitted) |
 | T2.2 | [Lock-free `FitnessMachineService`, timeouts on every BLE call](#t22-lock-free-fitnessmachineservice) | T2.1 | todo |
 | T2.3 | [A shut-down trainer stays down](#t23-trainer-lifetime) | T1.2, T2.2 | todo |
 | T2.4 | [One notification dispatcher per link; detect OS reconnects](#t24-notification-dispatcher) | T2.2 | todo |
@@ -1440,3 +1440,18 @@ next session.
   from 38. Not checked on a trainer: whether it sends `0x02` when the rider stops pedalling
   (T5.3 note). New KNOWN_ISSUES entry: the PoC frontend doesn't see pauses made on the
   trainer, since no event carries the workout status.
+- 2026-10-22 — T1.4 committed as `b95befb`, squash-merged into `main` as `8c17e06` with PR #18.
+- 2026-10-22 — T2.1, uncommitted, on `refactor/t2-1-gatt-peripheral-seam`. New `fms/gatt.rs`
+  (`GattPeripheral`, `NotificationStream`), `FitnessMachineService<P = Peripheral>` and
+  `BleControlPoint<P>`, `FakePeripheral` and `fitness_machine_service()` in `fms/testing.rs`.
+  138 tests (3 new, plus 1 ignored for A4: it fails with `Timeout(RequestControl)`, so T2.2
+  only removes the `ignore`, no assertion to flip). `cargo check --release`: 37 warnings,
+  unchanged. Deviations:
+  - `GattPeripheral::Id` also needs `Display`, since the connect error log prints the id.
+  - `unsubscribe` isn't in the trait: nothing calls it, and a trait method only for it added a
+    warning. It sits in an `impl FitnessMachineService<Peripheral>` block until T2.2 deletes it.
+  - The bounds name the trait as `gatt::GattPeripheral`. Importing it would make btleplug's
+    `connect`/`id`/... ambiguous on `Peripheral` in the discovery functions.
+  - Test 1 pins the whole call sequence of a first `request_control`: Connect, Notifications,
+    Subscribe(`0x2AD9`), Subscribe(`0x2ADA`), Write(`0x2AD9`, `[0x00]`).
+  - `FakePeripheral` starts disconnected. `disconnect()` acts like `drop_link()`.
