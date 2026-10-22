@@ -1,14 +1,24 @@
 //! Test doubles for the FTMS protocol code. Compiled for tests only.
 
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use btleplug::api::{CharPropFlags, Characteristic, Service, ValueNotification, WriteType};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
+use tokio::time::Instant;
+use tokio_stream::wrappers::UnboundedReceiverStream;
+use uuid::Uuid;
 
 use super::control_point::ControlPointError;
 use super::control_point_client::{ControlPointClient, ControlPointTransport};
+use super::gatt::{GattPeripheral, NotificationStream};
+use super::uuids::{
+    FITNESS_MACHINE_SERVICE_UUID, FMC_CONTROL_POINT_UUID, FMC_FEATURES_UUID,
+    FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID, FMC_SUPPORTED_POWER_RANGE_UUID,
+};
 
 /**
  * Short, so tests that expect a timeout stay fast.
@@ -212,6 +222,262 @@ fn parameter_size(op_code: u8) -> Option<usize> {
         0x02 | 0x03 | 0x05 | 0x14 => Some(2),
         0x11 => Some(6),
         _ => None,
+    }
+}
+
+/**
+ * A GATT peripheral for `FitnessMachineService<FakePeripheral>`. Clones share their state, so
+ * a test keeps one clone to script the link and inspect calls while the service uses another.
+ * It starts disconnected, and `connect` succeeds.
+ */
+#[derive(Debug, Clone, Default)]
+pub struct FakePeripheral {
+    state: Arc<StdMutex<FakeState>>,
+    // Releases a connect scripted to hang.
+    release_connect: Arc<Notify>,
+}
+
+/**
+ * A GATT call made on a `FakePeripheral`. `is_connected` isn't recorded.
+ */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Call {
+    Connect,
+    Disconnect,
+    Subscribe(Uuid),
+    Read(Uuid),
+    Write(Uuid, Vec<u8>),
+    Notifications,
+}
+
+/**
+ * How a `FakePeripheral` answers `connect`.
+ */
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ConnectBehaviour {
+    #[default]
+    Succeed,
+    Fail,
+    /** Waits for `release_connect`, then succeeds */
+    Hang,
+}
+
+#[derive(Debug, Default)]
+struct FakeState {
+    connected: bool,
+    connect: ConnectBehaviour,
+    calls: Vec<(Instant, Call)>,
+    values: HashMap<Uuid, Vec<u8>>,
+    // One per `notifications()` call. Dropping a sender ends its stream.
+    streams: Vec<UnboundedSender<ValueNotification>>,
+    responds_to_control_point: bool,
+}
+
+impl FakePeripheral {
+    pub fn new() -> FakePeripheral {
+        FakePeripheral::default()
+    }
+
+    /**
+     * Answers every control point write with a success indication, `[0x80, op code, 0x01]`.
+     */
+    pub fn with_control_point_responder(self) -> FakePeripheral {
+        self.state().responds_to_control_point = true;
+        self
+    }
+
+    pub fn set_connect(&self, behaviour: ConnectBehaviour) {
+        self.state().connect = behaviour;
+    }
+
+    /**
+     * Lets a connect scripted with `ConnectBehaviour::Hang` finish. A release before the
+     * connect starts is kept for it.
+     */
+    pub fn release_connect(&self) {
+        self.release_connect.notify_one();
+    }
+
+    /**
+     * What `read` returns for the characteristic.
+     */
+    pub fn set_value(&self, uuid: Uuid, value: &[u8]) {
+        self.state().values.insert(uuid, value.to_vec());
+    }
+
+    /**
+     * Sends a notification (or indication) to every live notification stream.
+     */
+    pub fn notify(&self, uuid: Uuid, value: &[u8]) {
+        let notification = ValueNotification {
+            uuid,
+            value: value.to_vec(),
+        };
+        self.state()
+            .streams
+            .retain(|stream| stream.send(notification.clone()).is_ok());
+    }
+
+    /**
+     * The link drops: not connected, and every notification stream ends.
+     */
+    pub fn drop_link(&self) {
+        let mut state = self.state();
+        state.connected = false;
+        state.streams.clear();
+    }
+
+    /**
+     * Every notification stream ends, but the link stays up.
+     */
+    pub fn end_streams(&self) {
+        self.state().streams.clear();
+    }
+
+    /**
+     * The link comes back without a `connect` call, like an OS reconnect.
+     */
+    pub fn restore_link_silently(&self) {
+        self.state().connected = true;
+    }
+
+    pub fn calls(&self) -> Vec<Call> {
+        self.state()
+            .calls
+            .iter()
+            .map(|(_, call)| call.clone())
+            .collect()
+    }
+
+    pub fn timed_calls(&self) -> Vec<(Instant, Call)> {
+        self.state().calls.clone()
+    }
+
+    pub fn count(&self, call: &Call) -> usize {
+        self.state()
+            .calls
+            .iter()
+            .filter(|(_, made)| made == call)
+            .count()
+    }
+
+    fn state(&self) -> MutexGuard<'_, FakeState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /**
+     * Records the call and fails it if the link is down.
+     */
+    fn call_on_link(&self, call: Call) -> btleplug::Result<MutexGuard<'_, FakeState>> {
+        let mut state = self.state();
+        state.calls.push((Instant::now(), call));
+        if state.connected {
+            Ok(state)
+        } else {
+            Err(btleplug::Error::NotConnected)
+        }
+    }
+}
+
+#[async_trait]
+impl GattPeripheral for FakePeripheral {
+    type Id = &'static str;
+
+    fn id(&self) -> &'static str {
+        "fake-trainer"
+    }
+
+    async fn is_connected(&self) -> btleplug::Result<bool> {
+        Ok(self.state().connected)
+    }
+
+    async fn connect(&self) -> btleplug::Result<()> {
+        let behaviour = {
+            let mut state = self.state();
+            state.calls.push((Instant::now(), Call::Connect));
+            state.connect
+        };
+        match behaviour {
+            ConnectBehaviour::Succeed => {}
+            ConnectBehaviour::Fail => {
+                return Err(btleplug::Error::Other("simulated connect failure".into()))
+            }
+            ConnectBehaviour::Hang => self.release_connect.notified().await,
+        }
+        self.state().connected = true;
+        Ok(())
+    }
+
+    async fn disconnect(&self) -> btleplug::Result<()> {
+        self.state().calls.push((Instant::now(), Call::Disconnect));
+        self.drop_link();
+        Ok(())
+    }
+
+    async fn subscribe(&self, characteristic: &Characteristic) -> btleplug::Result<()> {
+        self.call_on_link(Call::Subscribe(characteristic.uuid))
+            .map(drop)
+    }
+
+    async fn read(&self, characteristic: &Characteristic) -> btleplug::Result<Vec<u8>> {
+        let state = self.call_on_link(Call::Read(characteristic.uuid))?;
+        state
+            .values
+            .get(&characteristic.uuid)
+            .cloned()
+            .ok_or_else(|| btleplug::Error::Other("no value set for this characteristic".into()))
+    }
+
+    async fn write(
+        &self,
+        characteristic: &Characteristic,
+        data: &[u8],
+        _write_type: WriteType,
+    ) -> btleplug::Result<()> {
+        let state = self.call_on_link(Call::Write(characteristic.uuid, data.to_vec()))?;
+        let respond =
+            state.responds_to_control_point && characteristic.uuid == FMC_CONTROL_POINT_UUID;
+        drop(state);
+
+        if let (true, Some(&op_code)) = (respond, data.first()) {
+            self.notify(FMC_CONTROL_POINT_UUID, &[0x80, op_code, 0x01]);
+        }
+        Ok(())
+    }
+
+    async fn notifications(&self) -> btleplug::Result<NotificationStream> {
+        let (sender, receiver) = unbounded_channel();
+        let mut state = self.state();
+        state.calls.push((Instant::now(), Call::Notifications));
+        state.streams.push(sender);
+        Ok(Box::pin(UnboundedReceiverStream::new(receiver)))
+    }
+}
+
+/**
+ * An FTMS with the characteristics Velo uses, as a trainer that supports power targets
+ * exposes them (§4, Table 4.1).
+ */
+pub fn fitness_machine_service() -> Service {
+    let characteristic = |uuid, properties| Characteristic {
+        uuid,
+        service_uuid: FITNESS_MACHINE_SERVICE_UUID,
+        properties,
+        descriptors: BTreeSet::new(),
+    };
+    Service {
+        uuid: FITNESS_MACHINE_SERVICE_UUID,
+        primary: true,
+        characteristics: BTreeSet::from([
+            characteristic(FMC_FEATURES_UUID, CharPropFlags::READ),
+            characteristic(FMC_INDOOR_BIKE_DATA_UUID, CharPropFlags::NOTIFY),
+            characteristic(FMC_SUPPORTED_POWER_RANGE_UUID, CharPropFlags::READ),
+            characteristic(
+                FMC_CONTROL_POINT_UUID,
+                CharPropFlags::WRITE | CharPropFlags::INDICATE,
+            ),
+            characteristic(FMC_STATUS_UUID, CharPropFlags::NOTIFY),
+        ]),
     }
 }
 

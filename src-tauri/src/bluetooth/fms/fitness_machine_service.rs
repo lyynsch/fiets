@@ -1,12 +1,9 @@
 use async_trait::async_trait;
 use btleplug::api::Central;
-use btleplug::api::{
-    CharPropFlags, Characteristic, Peripheral as _, Service, ValueNotification, WriteType,
-};
-use btleplug::platform::{Peripheral, PeripheralId};
-use futures::{Stream, StreamExt};
+use btleplug::api::{CharPropFlags, Characteristic, Peripheral as _, Service, WriteType};
+use btleplug::platform::Peripheral;
+use futures::StreamExt;
 use serde::Serialize;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc::Sender, watch, Mutex};
@@ -25,6 +22,9 @@ use super::control_point_client::{ControlPointClient, ControlPointTransport};
 use super::feature::{
     parse_features, parse_supported_power_range, FitnessMachineFeatures, SupportedPowerRange,
 };
+// Bounds name the trait by path: importing it would make btleplug's methods on `Peripheral`
+// ambiguous in the discovery functions above the service.
+use super::gatt::{self, NotificationStream};
 use super::indoor_bike_data::{parse_indoor_bike_data, IndoorBikeData, IndoorBikeDataAssembler};
 use super::link_supervisor::Link;
 use super::machine_status::FitnessMachineStatus;
@@ -129,13 +129,14 @@ async fn is_indoor_bike(peripheral: &Peripheral) -> bool {
 
 static FMS_LOGGER_TARGET: &str = "FMS";
 
-type NotificationStream = Pin<Box<dyn Stream<Item = ValueNotification> + Send>>;
-
+/**
+ * The FTMS of a peripheral: btleplug's `Peripheral` in the app, `FakePeripheral` in tests.
+ */
 #[derive(Debug, Clone)]
-pub struct FitnessMachineService {
-    peripheral: Arc<Mutex<Peripheral>>,
+pub struct FitnessMachineService<P: gatt::GattPeripheral = Peripheral> {
+    peripheral: Arc<Mutex<P>>,
     service: Arc<Mutex<Service>>,
-    control_point: Arc<ControlPointClient<BleControlPoint>>,
+    control_point: Arc<ControlPointClient<BleControlPoint<P>>>,
     subscriptions: Arc<Mutex<Vec<Uuid>>>,
     // Cancels the task that routes control point and status notifications.
     control_point_listener: Arc<Mutex<Option<CancellationToken>>>,
@@ -145,11 +146,11 @@ pub struct FitnessMachineService {
     connecting: Arc<Mutex<()>>,
 }
 
-impl FitnessMachineService {
+impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
     /**
      * Returns None if the service has no control point, since Velo can't control such a device.
      */
-    pub fn new(peripheral: Peripheral, service: Service) -> Option<FitnessMachineService> {
+    pub fn new(peripheral: P, service: Service) -> Option<FitnessMachineService<P>> {
         let Some(control_point) = service
             .characteristics
             .iter()
@@ -201,7 +202,7 @@ impl FitnessMachineService {
         }
     }
 
-    pub async fn peripheral_id(&self) -> PeripheralId {
+    pub async fn peripheral_id(&self) -> P::Id {
         self.peripheral.lock().await.id()
     }
 
@@ -213,7 +214,7 @@ impl FitnessMachineService {
         self.reset_link_state().await;
     }
 
-    pub async fn get_connected_device(&self) -> Option<Peripheral> {
+    pub async fn get_connected_device(&self) -> Option<P> {
         if !self.is_connected().await {
             return None;
         }
@@ -291,29 +292,6 @@ impl FitnessMachineService {
                 Err(SubscriptionError::Unknown(e.to_string()))
             }
         }
-    }
-
-    pub async fn unsubscribe(&self, uuid: Uuid) -> Result<(), SubscriptionError> {
-        let mut subscriptions = self.subscriptions.lock().await;
-
-        if subscriptions.contains(&uuid) {
-            let s = self.service.lock().await;
-            let characteristic = s
-                .characteristics
-                .iter()
-                .find(|c| c.uuid == uuid)
-                .ok_or(SubscriptionError::CharacteristicNotFound)?;
-            self.peripheral
-                .lock()
-                .await
-                .unsubscribe(characteristic)
-                .await
-                .map_err(|e| SubscriptionError::Unknown(e.to_string()))?;
-
-            subscriptions.retain(|x| *x != uuid);
-        }
-
-        Ok(())
     }
 
     /**
@@ -577,6 +555,34 @@ impl FitnessMachineService {
 }
 
 /**
+ * Not in `GattPeripheral`, since nothing calls it. T2.2 deletes it.
+ */
+impl FitnessMachineService<Peripheral> {
+    pub async fn unsubscribe(&self, uuid: Uuid) -> Result<(), SubscriptionError> {
+        let mut subscriptions = self.subscriptions.lock().await;
+
+        if subscriptions.contains(&uuid) {
+            let s = self.service.lock().await;
+            let characteristic = s
+                .characteristics
+                .iter()
+                .find(|c| c.uuid == uuid)
+                .ok_or(SubscriptionError::CharacteristicNotFound)?;
+            self.peripheral
+                .lock()
+                .await
+                .unsubscribe(characteristic)
+                .await
+                .map_err(|e| SubscriptionError::Unknown(e.to_string()))?;
+
+            subscriptions.retain(|x| *x != uuid);
+        }
+
+        Ok(())
+    }
+}
+
+/**
  * Sends the Indoor Bike Data records of `stream` until it ends. A new stream starts with an
  * empty assembler, so a split record isn't merged across a link loss (§4.18).
  */
@@ -613,13 +619,13 @@ async fn forward_indoor_bike_data<T, F: Fn(IndoorBikeData) -> T>(
  * Writes to the control point characteristic over BLE.
  */
 #[derive(Debug)]
-struct BleControlPoint {
-    peripheral: Peripheral,
+struct BleControlPoint<P> {
+    peripheral: P,
     characteristic: Characteristic,
 }
 
 #[async_trait]
-impl ControlPointTransport for BleControlPoint {
+impl<P: gatt::GattPeripheral> ControlPointTransport for BleControlPoint<P> {
     async fn write(&self, payload: &[u8]) -> Result<(), ControlPointError> {
         self.peripheral
             .write(&self.characteristic, payload, WriteType::WithResponse)
@@ -632,12 +638,134 @@ impl ControlPointTransport for BleControlPoint {
 }
 
 #[async_trait]
-impl Link for FitnessMachineService {
+impl<P: gatt::GattPeripheral> Link for FitnessMachineService<P> {
     async fn is_connected(&self) -> bool {
         FitnessMachineService::is_connected(self).await
     }
 
     async fn connect(&self) -> Result<(), ConnectionError> {
         FitnessMachineService::connect(self).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::mpsc;
+    use tokio::time::{sleep, timeout};
+
+    use super::*;
+    use crate::bluetooth::fms::testing::{fitness_machine_service, Call, FakePeripheral};
+
+    /** More Data 0, speed 10 km/h, power 200 W */
+    const FULL_RECORD: [u8; 6] = [0x40, 0x00, 0xE8, 0x03, 0xC8, 0x00];
+    /** More Data 1 (no speed), power 200 W: the first part of a split record */
+    const FIRST_PART: [u8; 4] = [0x41, 0x00, 0xC8, 0x00];
+    /** More Data 0, speed 10 km/h */
+    const SPEED_ONLY: [u8; 4] = [0x00, 0x00, 0xE8, 0x03];
+
+    #[tokio::test(start_paused = true)]
+    async fn request_control_connects_subscribes_and_writes_request_control() {
+        guard(async {
+            let (fms, trainer) = service();
+
+            fms.request_control().await.unwrap();
+
+            assert_eq!(
+                trainer.calls(),
+                vec![
+                    Call::Connect,
+                    Call::Notifications,
+                    Call::Subscribe(FMC_CONTROL_POINT_UUID),
+                    Call::Subscribe(FMC_STATUS_UUID),
+                    Call::Write(FMC_CONTROL_POINT_UUID, vec![0x00]),
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn indoor_bike_data_flows_again_after_a_reconnect() {
+        guard(async {
+            let (fms, trainer) = service();
+            fms.connect().await.unwrap();
+            let (tx, mut rx) = mpsc::channel(8);
+            fms.get_indoor_bike_data(|data| data, &tx, CancellationToken::new())
+                .await
+                .unwrap();
+
+            trainer.notify(FMC_INDOOR_BIKE_DATA_UUID, &FULL_RECORD);
+            assert_eq!(rx.recv().await.unwrap().power, Some(200));
+
+            trainer.drop_link();
+            fms.connect().await.unwrap();
+            until(|| trainer.count(&Call::Subscribe(FMC_INDOOR_BIKE_DATA_UUID)) == 2).await;
+
+            trainer.notify(FMC_INDOOR_BIKE_DATA_UUID, &FULL_RECORD);
+            assert_eq!(rx.recv().await.unwrap().power, Some(200));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_split_record_is_not_merged_across_a_link_loss() {
+        guard(async {
+            let (fms, trainer) = service();
+            fms.connect().await.unwrap();
+            let (tx, mut rx) = mpsc::channel(8);
+            fms.get_indoor_bike_data(|data| data, &tx, CancellationToken::new())
+                .await
+                .unwrap();
+
+            trainer.notify(FMC_INDOOR_BIKE_DATA_UUID, &FIRST_PART);
+            trainer.drop_link();
+            fms.connect().await.unwrap();
+            until(|| trainer.count(&Call::Subscribe(FMC_INDOOR_BIKE_DATA_UUID)) == 2).await;
+            trainer.notify(FMC_INDOOR_BIKE_DATA_UUID, &SPEED_ONLY);
+
+            let record = rx.recv().await.unwrap();
+            assert_eq!(record.speed, Some(10.0));
+            assert_eq!(record.power, None);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[ignore = "KNOWN_ISSUES: control point listener ends while the link stays up"]
+    async fn commands_work_after_the_notification_stream_ends_on_a_live_link() {
+        guard(async {
+            let (fms, trainer) = service();
+            fms.request_control().await.unwrap();
+
+            trainer.end_streams();
+            sleep(Duration::from_millis(10)).await;
+            let result = fms
+                .send_command(&ControlPointCommand::SetTargetPower(200))
+                .await;
+
+            assert_eq!(result, Ok(vec![]));
+        })
+        .await;
+    }
+
+    /**
+     * A disconnected trainer that answers every control point write with success.
+     */
+    fn service() -> (FitnessMachineService<FakePeripheral>, FakePeripheral) {
+        let trainer = FakePeripheral::new().with_control_point_responder();
+        let fms = FitnessMachineService::new(trainer.clone(), fitness_machine_service()).unwrap();
+        (fms, trainer)
+    }
+
+    async fn until(condition: impl Fn() -> bool) {
+        while !condition() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn guard(test: impl std::future::Future<Output = ()>) {
+        timeout(Duration::from_secs(60), test)
+            .await
+            .expect("deadlock or hang");
     }
 }

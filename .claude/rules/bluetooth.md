@@ -222,6 +222,8 @@ reconnecting, expect gaps. Drop a partially received split record on link loss.
   `initialize`, which clamps power targets to the range (`PowerLimits`).
 - Tests: `fms/testing.rs::SimulatedTrainer` is a spec-checking control point server behind the
   `ControlPointTransport` trait. Test new control point behaviour against it.
+  `FitnessMachineService<FakePeripheral>` (also `testing.rs`) tests the GATT side: subscribing,
+  notification routing, link loss and reconnects.
 
 ## Known deviations in the current code
 
