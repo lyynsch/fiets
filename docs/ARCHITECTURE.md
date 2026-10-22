@@ -199,14 +199,17 @@ so the next call retries (covered by tests in `state.rs`).
 A `Trainer` bundles the services for one connected fitness machine:
 
 ```
-Trainer
-  fms: FitnessMachineService           ─┐ clones share the same Arc'd
-  ride_data_provider: RideDataProvider  ├─ peripheral, characteristic
-  targets: Arc<TargetWriter>           ─┘ and control state (the writer's task owns the
-                                          RideController)
+Trainer<P: GattPeripheral = Peripheral>
+  fms: FitnessMachineService<P>        ─┐ clones share the same peripheral handle,
+  ride_data_provider: RideDataProvider  ├─ link state, control state and `closed` flag
+  targets: Arc<TargetWriter>           ─┘ (the writer's task owns the RideController)
   events: broadcast::Sender<TrainerEvent> pauses/resumes on the trainer (task 12)
-  tasks: CancellationToken                parent of the tokens of tasks 10–12
+  token: CancellationToken                parent of the tokens of tasks 7 (ride data) and 10–12
+  tasks: Arc<Mutex<Vec<JoinHandle>>>      handles of tasks 10–12 (task 7's is in the provider)
 ```
+
+`Trainer`, `RideController` and `RideDataProvider` are generic over the peripheral, so tests
+run them on `FakePeripheral`. The app uses the default, btleplug's `Peripheral`.
 
 `Trainer::setup` creates the services, requests control (`RideController::initialize`), and
 starts the link supervisor (task 10), which reconnects whenever the link drops, the target
@@ -216,9 +219,15 @@ trainer.
 
 `replace_trainer` (`bluetooth/commands.rs`) is the only way the slot changes. It stops a running
 workout (its controller holds the old `TargetWriter`), swaps the slot with `Slot::replace` and
-calls `Trainer::shutdown` on the old trainer: cancel tasks 10–12 (first, or they would
-reconnect after the disconnect), stop the ride data stream, then disconnect, or, if
-the new trainer uses the same peripheral, only cancel the old control point listener.
+calls `Trainer::shutdown` on the old trainer:
+1. Cancel the trainer token (tasks 10–12 and the ride data stream, task 7), first, or they would
+   reconnect after the disconnect.
+2. Await their handles, 2 s in total (`TASK_STOP_TIMEOUT`), and abort those still running.
+3. `fms.close()`: cancel the control point listener and refuse every later `connect` and
+   command with `ConnectionError::Closed`, also through `Trainer` clones that commands took
+   earlier. Each trainer has its own `FitnessMachineService` (`find_fms_in_peripheral` creates
+   one per call), so a same-peripheral replace doesn't close the new one.
+4. Disconnect, unless the new trainer uses the same peripheral.
 
 ## Async runtime and tasks
 
@@ -237,16 +246,16 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 4 | DEVICE_INFO emitter | `setup` (`lib.rs:242`) | `tauri::async_runtime` | app exit | channel never closes |
 | 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:340`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
 | 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:72`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
-| 7 | Indoor Bike Data stream | `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | cancel. Survives link loss: subscribes again after every reconnect (by task 10 or a control point command) | `CancellationToken` (`select!`) |
+| 7 | Indoor Bike Data stream | `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | `stop_stream` or `Trainer::shutdown`. Survives link loss: subscribes again after every reconnect (by task 10 or a control point command) | `CancellationToken` (child of the trainer token, `select!`); the provider keeps the `JoinHandle` |
 | 8 | Workout runner | `WorkoutHandle::start` (`workout/runner.rs`) | `tokio::spawn` | all segments done, or Stop | `Command::Stop`, then `JoinHandle::abort` after 1 s (`WorkoutHandle::stop`); abort on drop |
 | 8b | Per-workout task | `start_workout` → `follow_workout` (`workout/commands.rs`) | `tokio::spawn` | a terminal phase, or the runner is gone | ends by itself |
 | 9 | Control point listener | `FitnessMachineService::start_control_point_listener` (first control point use, again after reconnect) | `tokio::spawn` | cancel, reconnect/disconnect, or stream end | `CancellationToken` (`select!`) |
-| 10 | Link supervisor | `Trainer::setup` → `link_supervisor::supervise_link` | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`) |
-| 11 | Target writer | `Trainer::setup` → `TargetWriter::start` (`ride/target.rs`) | `tokio::spawn` | `Trainer::shutdown`, or the `TargetWriter` is dropped | `CancellationToken` (`select!`, also during a write) |
-| 12 | Trainer event mapper | `Trainer::setup` → `forward_events` (`ride/trainer.rs`) | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`) |
+| 10 | Link supervisor | `Trainer::setup` → `link_supervisor::supervise_link` | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
+| 11 | Target writer | `Trainer::setup` → `TargetWriter::start` (`ride/target.rs`) | `tokio::spawn` | `Trainer::shutdown`, or the `TargetWriter` is dropped | `CancellationToken` (`select!`, also during a write); `shutdown` awaits it, aborts after 2 s |
+| 12 | Trainer event mapper | `Trainer::setup` → `forward_events` (`ride/trainer.rs`) | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
 
-Only task 8 keeps its `JoinHandle`. Tasks 5–7, 8b and 9–12 are detached and stop
-cooperatively.
+Tasks 7, 8 and 10–12 keep their `JoinHandle`s: `Trainer::shutdown` awaits 7 and 10–12, and
+`WorkoutHandle::stop` awaits 8. Tasks 5, 6, 8b and 9 are detached and stop cooperatively.
 
 ### Synchronization
 

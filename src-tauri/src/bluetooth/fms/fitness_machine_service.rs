@@ -5,9 +5,11 @@ use btleplug::platform::Peripheral;
 use futures::StreamExt;
 use serde::Serialize;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc::Sender, watch, Mutex};
+use tokio::task::JoinHandle;
 use tokio::time;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -157,6 +159,8 @@ pub struct FitnessMachineService<P: gatt::GattPeripheral = Peripheral> {
     link_state: Arc<StdMutex<LinkState>>,
     // Counts successful connects, so streams know when to subscribe again.
     link: Arc<watch::Sender<u64>>,
+    // Set by `close`. Then nothing connects through this service or its clones again.
+    closed: Arc<AtomicBool>,
 }
 
 /**
@@ -221,6 +225,7 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
             connecting: Arc::new(Mutex::new(())),
             link_state: Arc::new(StdMutex::new(LinkState::default())),
             link: Arc::new(watch::channel(0).0),
+            closed: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -230,6 +235,10 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
      */
     pub async fn connect(&self) -> Result<(), ConnectionError> {
         let _connecting = self.connecting.lock().await;
+        // Checked under the lock, so a connect that waited for it sees a `close` in between.
+        if self.is_closed() {
+            return Err(ConnectionError::Closed);
+        }
         // If the state can't be read, try connecting anyway.
         if self.is_connected().await {
             log::info!(target: &FMS_LOGGER_TARGET, "Device already connected.");
@@ -271,9 +280,11 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
 
     /**
      * Stops routing control point responses and status to this service, without
-     * disconnecting. For when another service takes over the same peripheral.
+     * disconnecting, and refuses every later connect and command, also through clones. For a
+     * trainer that is shut down. Disconnecting still works.
      */
-    pub fn release(&self) {
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         self.reset_link_state();
     }
 
@@ -441,7 +452,7 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
      * until `token` is cancelled. Subscribes again after every reconnect, since subscriptions
      * and the notification stream don't survive the link. Reconnecting is the link
      * supervisor's job (`link_supervisor.rs`, started by `Trainer::setup`) or a control point
-     * command's.
+     * command's. Returns the task, which ends soon after `token` is cancelled.
      */
     // TODO use trait instead of generic fn?
     pub async fn get_indoor_bike_data<
@@ -452,14 +463,14 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
         mapper: F,
         sender: &Sender<T>,
         token: CancellationToken,
-    ) -> Result<(), SubscriptionError> {
+    ) -> Result<JoinHandle<()>, SubscriptionError> {
         // Taken before the first subscription, so the task sees every later connect.
         let mut link = self.link.subscribe();
         let first_stream = self.indoor_bike_data_stream().await?;
 
         let fms = self.clone();
         let tx = sender.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let mut stream = Some(first_stream);
             loop {
                 let mut reconnected = false;
@@ -503,7 +514,7 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
             log::debug!(target: &FMS_LOGGER_TARGET, "Stopped the indoor bike data stream");
         });
 
-        Ok(())
+        Ok(task)
     }
 
     /**
@@ -558,11 +569,13 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
      * reach the control point client.
      */
     async fn ensure_control_point_ready(&self) -> Result<(), ControlPointError> {
+        if self.is_closed() {
+            return Err(ConnectionError::Closed.into());
+        }
         if !self.is_connected().await {
             log::info!(target: &FMS_LOGGER_TARGET, "Reconnecting...");
-            self.connect().await.map_err(|e| {
+            self.connect().await.inspect_err(|e| {
                 log::error!(target: &FMS_LOGGER_TARGET, "Failed to connect, cannot use the control point: {e}");
-                ControlPointError::ConnectionError
             })?;
         }
 
@@ -664,6 +677,10 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
         if let Some((_, listener)) = state.control_point_listener.take() {
             listener.cancel();
         }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     fn link_state(&self) -> MutexGuard<'_, LinkState> {

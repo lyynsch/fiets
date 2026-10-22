@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use btleplug::platform::Peripheral;
 use thiserror::Error;
 use tokio::sync::RwLock;
 
@@ -11,6 +12,7 @@ use crate::bluetooth::{
         control_point::{ControlPointCommand, ControlPointError, StopOrPause},
         feature::{FitnessMachineFeatures, SupportedPowerRange},
         fitness_machine_service::FitnessMachineService,
+        gatt::GattPeripheral,
     },
 };
 
@@ -49,8 +51,8 @@ pub enum RideControllerError {
 }
 
 #[derive(Debug)]
-pub struct RideController {
-    fitness_machine_service: FitnessMachineService,
+pub struct RideController<P: GattPeripheral = Peripheral> {
+    fitness_machine_service: FitnessMachineService<P>,
     is_initialized: RwLock<bool>,
     power_limits: RwLock<PowerLimits>,
 }
@@ -65,8 +67,8 @@ struct PowerLimits {
     range: Option<SupportedPowerRange>,
 }
 
-impl RideController {
-    pub fn new(fms: FitnessMachineService) -> RideController {
+impl<P: GattPeripheral> RideController<P> {
+    pub fn new(fms: FitnessMachineService<P>) -> RideController<P> {
         RideController {
             fitness_machine_service: fms,
             is_initialized: RwLock::new(false),
@@ -165,7 +167,7 @@ impl RideController {
  * control (see `release_command`).
  */
 #[async_trait]
-impl TrainerControl for RideController {
+impl<P: GattPeripheral> TrainerControl for RideController<P> {
     async fn apply(&self, target: Target) -> Result<(), RideControllerError> {
         match target {
             Target::Power(watts) => self.set_target_power(watts).await,
@@ -220,7 +222,7 @@ impl PowerLimits {
  * Reads the Feature and Supported Power Range characteristics. Failures are logged, and the
  * limit stays unknown.
  */
-async fn read_power_limits(fms: &FitnessMachineService) -> PowerLimits {
+async fn read_power_limits<P: GattPeripheral>(fms: &FitnessMachineService<P>) -> PowerLimits {
     let features = match fms.read_features().await {
         Ok(features) => Some(features),
         Err(e) => {

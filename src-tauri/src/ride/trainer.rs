@@ -1,12 +1,16 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
+use btleplug::platform::Peripheral;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::Sender;
+use tokio::task::JoinHandle;
+use tokio::time::{timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::bluetooth::fms::{
-    fitness_machine_service::FitnessMachineService, link_supervisor::supervise_link,
-    machine_status::FitnessMachineStatus,
+    fitness_machine_service::FitnessMachineService, gatt::GattPeripheral,
+    link_supervisor::supervise_link, machine_status::FitnessMachineStatus,
 };
 
 use super::{
@@ -18,20 +22,28 @@ use super::{
 
 const LOGGER_TARGET: &str = "Trainer";
 const EVENT_BUFFER: usize = 16;
+/**
+ * How long `shutdown` waits for the trainer's tasks to end after cancelling them, in total.
+ * Tasks still running then are aborted.
+ */
+const TASK_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 /**
  * The services for the trainer in use. They are created and replaced together (in a
  * `Slot<Trainer>`), so commands never see a half set up trainer.
  */
 #[derive(Debug, Clone)]
-pub struct Trainer {
-    pub fms: FitnessMachineService,
-    pub ride_data_provider: RideDataProvider,
+pub struct Trainer<P: GattPeripheral = Peripheral> {
+    pub fms: FitnessMachineService<P>,
+    pub ride_data_provider: RideDataProvider<P>,
     /** Where targets are set. Its task applies them, and applies them again after a reconnect. */
     pub targets: Arc<TargetWriter>,
     events: broadcast::Sender<TrainerEvent>,
-    // Stops this trainer's tasks: the link supervisor, the target writer and the event mapper.
-    tasks: CancellationToken,
+    // Stops this trainer's tasks: the link supervisor, the target writer, the event mapper and
+    // the ride data stream.
+    token: CancellationToken,
+    // Their handles, which `shutdown` takes and awaits. The ride data stream's is in the provider.
+    tasks: Arc<StdMutex<Vec<JoinHandle<()>>>>,
 }
 
 /**
@@ -43,18 +55,20 @@ pub enum TrainerEvent {
     ResumedByUser,
 }
 
-impl Trainer {
+impl<P: GattPeripheral> Trainer<P> {
     /**
      * Creates the ride services for a fitness machine, requests control over it, and starts
      * reconnecting automatically whenever the link drops (until `shutdown`). `errors` receives
      * the target writer's failures.
      */
     pub async fn setup(
-        fms: FitnessMachineService,
+        fms: FitnessMachineService<P>,
         ride_data_sender: Sender<RideData>,
         errors: ErrorSink,
-    ) -> Result<Trainer, RideControllerError> {
-        let ride_data_provider = RideDataProvider::new(fms.clone(), ride_data_sender);
+    ) -> Result<Trainer<P>, RideControllerError> {
+        let token = CancellationToken::new();
+        let ride_data_provider =
+            RideDataProvider::new(fms.clone(), ride_data_sender, token.child_token());
 
         let ride_controller = Arc::new(RideController::new(fms.clone()));
         if let Err(e) = ride_controller.initialize().await {
@@ -62,22 +76,20 @@ impl Trainer {
             return Err(e);
         }
 
-        let tasks = CancellationToken::new();
-        tokio::spawn(supervise_link(fms.clone(), tasks.child_token()));
-        // T2.3 keeps the handle to await the task on shutdown.
-        let (targets, _) = TargetWriter::start(
+        let supervisor = tokio::spawn(supervise_link(fms.clone(), token.child_token()));
+        let (targets, writer) = TargetWriter::start(
             ride_controller,
             fms.link_changes(),
             fms.control_revocations(),
             errors,
-            tasks.child_token(),
+            token.child_token(),
         );
 
         let events = broadcast::channel(EVENT_BUFFER).0;
-        tokio::spawn(forward_events(
+        let event_mapper = tokio::spawn(forward_events(
             fms.statuses(),
             events.clone(),
-            tasks.child_token(),
+            token.child_token(),
         ));
 
         log::debug!(target: &LOGGER_TARGET, "Trainer set up.");
@@ -86,7 +98,8 @@ impl Trainer {
             ride_data_provider,
             targets: Arc::new(targets),
             events,
-            tasks,
+            token,
+            tasks: Arc::new(StdMutex::new(vec![supervisor, writer, event_mapper])),
         })
     }
 
@@ -98,20 +111,44 @@ impl Trainer {
     }
 
     /**
-     * Stops the ride data stream and disconnects. With `disconnect` false the peripheral stays
-     * connected (another trainer uses it now), and only this trainer's tasks stop.
+     * Stops the trainer's tasks and the ride data stream, waits for them (at most
+     * `TASK_STOP_TIMEOUT`), closes the FMS and disconnects. With `disconnect` false the
+     * peripheral stays connected (another trainer uses it now). Afterwards nothing connects or
+     * streams through this trainer, also through clones taken earlier.
      */
     pub async fn shutdown(&self, disconnect: bool) {
         // Stopped first, or they would reconnect right after the disconnect.
-        self.tasks.cancel();
-        self.ride_data_provider.stop_stream().await;
+        self.token.cancel();
+        let mut tasks = std::mem::take(&mut *self.tasks());
+        tasks.extend(self.ride_data_provider.stop_stream().await);
+        stop_tasks(tasks).await;
 
-        if !disconnect {
-            self.fms.release();
-        } else if let Err(e) = self.fms.disconnect().await {
-            log::warn!(target: &LOGGER_TARGET, "Could not disconnect the old trainer: {e}");
+        self.fms.close();
+        if disconnect {
+            if let Err(e) = self.fms.disconnect().await {
+                log::warn!(target: &LOGGER_TARGET, "Could not disconnect the old trainer: {e}");
+            }
         }
         log::debug!(target: &LOGGER_TARGET, "Trainer shut down.");
+    }
+
+    fn tasks(&self) -> MutexGuard<'_, Vec<JoinHandle<()>>> {
+        self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/**
+ * Waits for cancelled tasks to end, and aborts those still running after `TASK_STOP_TIMEOUT`.
+ */
+async fn stop_tasks(tasks: Vec<JoinHandle<()>>) {
+    let deadline = Instant::now() + TASK_STOP_TIMEOUT;
+    for mut task in tasks {
+        if timeout_at(deadline, &mut task).await.is_err() {
+            log::warn!(target: &LOGGER_TARGET, "A trainer task didn't stop in time, aborting it");
+            task.abort();
+            // Ends at its next await now.
+            let _ = task.await;
+        }
     }
 }
 
@@ -162,10 +199,17 @@ async fn forward_events(
 
 #[cfg(test)]
 mod tests {
-    use tokio::time::timeout;
+    use tokio::sync::mpsc;
+    use tokio::task::AbortHandle;
+    use tokio::time::{sleep, timeout};
 
     use super::*;
-    use crate::bluetooth::fms::control_point::StopOrPause;
+    use crate::bluetooth::connectivity::ConnectionError;
+    use crate::bluetooth::fms::control_point::{
+        ControlPointCommand, ControlPointError, StopOrPause,
+    };
+    use crate::bluetooth::fms::testing::{fitness_machine_service, Call, FakePeripheral};
+    use crate::ride::ride_data_provider::RideDataProviderError;
 
     #[test]
     fn pause_stop_and_safety_key_pause_and_start_resumes() {
@@ -212,5 +256,110 @@ mod tests {
             .await
             .expect("the task didn't end")
             .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_clone_cannot_connect_after_shutdown() {
+        guard(async {
+            let (trainer, peripheral) = set_up().await;
+            let stale = trainer.clone();
+
+            trainer.shutdown(true).await;
+            let connects = peripheral.count(&Call::Connect);
+
+            assert_eq!(stale.fms.connect().await, Err(ConnectionError::Closed));
+            assert_eq!(
+                stale
+                    .fms
+                    .send_command(&ControlPointCommand::SetTargetPower(200))
+                    .await,
+                Err(ControlPointError::Connection(ConnectionError::Closed))
+            );
+            assert!(matches!(
+                stale.ride_data_provider.start_stream().await,
+                Err(RideDataProviderError::Connection(ConnectionError::Closed))
+            ));
+            assert_eq!(peripheral.count(&Call::Connect), connects);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_stops_every_task_and_nothing_reconnects() {
+        guard(async {
+            let (trainer, peripheral) = set_up().await;
+            trainer.ride_data_provider.start_stream().await.unwrap();
+            let tasks = task_handles(&trainer).await;
+            assert_eq!(tasks.len(), 4);
+
+            trainer.shutdown(true).await;
+
+            assert!(tasks.iter().all(AbortHandle::is_finished));
+            // The supervisor would have reconnected within a few seconds.
+            sleep(Duration::from_secs(60)).await;
+            let calls = peripheral.calls();
+            let disconnect = calls.iter().rposition(|c| *c == Call::Disconnect).unwrap();
+            assert!(!calls[disconnect..].contains(&Call::Connect), "{calls:?}");
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_without_disconnect_leaves_the_link_up() {
+        guard(async {
+            let (trainer, peripheral) = set_up().await;
+
+            trainer.shutdown(false).await;
+
+            assert_eq!(peripheral.count(&Call::Disconnect), 0);
+            assert!(trainer.fms.is_connected().await);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_aborts_a_task_that_does_not_stop() {
+        guard(async {
+            let (trainer, _peripheral) = set_up().await;
+            let hanging = tokio::spawn(std::future::pending::<()>());
+            let hanging_handle = hanging.abort_handle();
+            trainer.tasks().push(hanging);
+            let start = Instant::now();
+
+            trainer.shutdown(true).await;
+
+            assert_eq!(start.elapsed(), TASK_STOP_TIMEOUT);
+            assert!(hanging_handle.is_finished());
+        })
+        .await;
+    }
+
+    /**
+     * A trainer on a connected fake that answers every control point write with success.
+     */
+    async fn set_up() -> (Trainer<FakePeripheral>, FakePeripheral) {
+        let peripheral = FakePeripheral::new().with_control_point_responder();
+        let fms =
+            FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
+        let trainer = Trainer::setup(fms, mpsc::channel(8).0, Arc::new(|_| {}))
+            .await
+            .unwrap();
+        (trainer, peripheral)
+    }
+
+    async fn task_handles(trainer: &Trainer<FakePeripheral>) -> Vec<AbortHandle> {
+        let mut handles: Vec<AbortHandle> = trainer
+            .tasks()
+            .iter()
+            .map(JoinHandle::abort_handle)
+            .collect();
+        handles.extend(trainer.ride_data_provider.stream_task().await);
+        handles
+    }
+
+    async fn guard(test: impl std::future::Future<Output = ()>) {
+        timeout(Duration::from_secs(60 * 60), test)
+            .await
+            .expect("deadlock or hang");
     }
 }

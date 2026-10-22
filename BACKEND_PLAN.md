@@ -82,8 +82,8 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T1.3 | [Workout runner and handle; rewrite the workout commands](#t13-workout-runner) | T1.2, D1 | done (c948151) |
 | T1.4 | [Trainer pause/resume pauses the workout](#t14-trainer-pause-and-resume) 
 | T2.1 | [`GattPeripheral` seam, `FakePeripheral`, characterization tests](#t21-gattperipheral-seam) | T0.2 | done (a1dab9e) |
-| T2.2 | [Lock-free `FitnessMachineService`, timeouts on every BLE call](#t22-lock-free-fitnessmachineservice) | T2.1 | done (uncommitted) |
-| T2.3 | [A shut-down trainer stays down](#t23-trainer-lifetime) | T1.2, T2.2 | todo |
+| T2.2 | [Lock-free `FitnessMachineService`, timeouts on every BLE call](#t22-lock-free-fitnessmachineservice) | T2.1 | done (e8493f5) |
+| T2.3 | [A shut-down trainer stays down](#t23-trainer-lifetime) | T1.2, T2.2 | done (uncommitted) |
 | T2.4 | [One notification dispatcher per link; detect OS reconnects](#t24-notification-dispatcher) | T2.2 | todo |
 | T3.1 | [Delete dead code and the crate-wide `allow`](#t31-dead-code) | Phases 1–2 | todo |
 | T3.2 | [App layer: move commands, channels and slot helpers](#t32-app-layer) | T3.1 | todo |
@@ -1481,3 +1481,27 @@ next session.
   - For T5.3: after the listener's stream ends on a live link, the next command subscribes to
     `0x2AD9` and `0x2ADA` again. BlueZ should accept a second StartNotify from the same client.
     Check it on hardware.
+- 2026-10-22 — T2.2 committed as `56e92a7`, squash-merged into `main` as `e8493f5` with PR #20.
+- 2026-10-22 — T2.3, uncommitted, on `fix/t2-3-trainer-lifetime`. `FitnessMachineService::close`
+  (an `Arc<AtomicBool>` shared by clones) makes `connect` and commands fail with the new
+  `ConnectionError::Closed`. `get_indoor_bike_data` returns its `JoinHandle`, and
+  `RideDataProvider` keeps it. `Trainer` keeps the handles of the supervisor, the writer and the
+  event mapper. `shutdown`: cancel, await (2 s in total, then abort), close, disconnect. 147
+  tests (4 new). `cargo check --release`: 36 warnings, unchanged. Deviations:
+  - `Trainer`, `RideController` and `RideDataProvider` are generic over `GattPeripheral`
+    (default `Peripheral`), so the tests can run `Trainer::setup` and `shutdown` on
+    `FakePeripheral`.
+  - `ControlPointError::ConnectionError` became `Connection(#[from] ConnectionError)`, so a
+    command on a closed FMS reports `Closed` (and other connect failures their cause).
+    `ConnectionError` now derives `PartialEq, Eq`.
+  - `release()` is deleted: `close()` does the same reset and also sets the flag.
+  - The ride data stream's token is a child of the trainer token. A stream that a stale clone
+    starts while `shutdown` runs is then cancelled too.
+  - The 2 s limit is for all tasks together, not 2 s each.
+  - Test 4 adds a task that ignores its token to the trainer's list, since all real trainer
+    tasks stop on cancel (the writer also during a write).
+  - Checked by removing `close()` from `shutdown`: the clone test fails then.
+  - KNOWN_ISSUES: "A trainer that was shut down can reconnect" is replaced with a narrower
+    entry. A connect that `shutdown` cancels may still complete in the OS, and `disconnect()`
+    returns early while the link is down. That's a real gap, not only a hardware check, so it
+    stays under "Async / lifecycle".
