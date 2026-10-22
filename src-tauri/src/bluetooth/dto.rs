@@ -1,8 +1,4 @@
-use btleplug::{
-    api::{BDAddr, Peripheral, PeripheralProperties},
-    platform::PeripheralId,
-};
-use lazy_static::lazy_static;
+use btleplug::api::{BDAddr, PeripheralProperties};
 
 const UNKNOWN_DEVICE_NAME: &str = "unknown device";
 const UNKNOWN_ADDRESS: &str = "unknown address";

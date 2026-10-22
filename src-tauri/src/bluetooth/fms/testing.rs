@@ -8,7 +8,6 @@ use async_trait::async_trait;
 use btleplug::api::{CharPropFlags, Characteristic, Service, ValueNotification, WriteType};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio::sync::{Mutex, Notify};
-use tokio::time::Instant;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use uuid::Uuid;
 
@@ -257,6 +256,7 @@ pub enum Call {
 pub enum ConnectBehaviour {
     #[default]
     Succeed,
+    #[allow(dead_code)] // fake API that no test uses yet
     Fail,
     /** Waits for `release_connect`, then succeeds */
     Hang,
@@ -266,7 +266,7 @@ pub enum ConnectBehaviour {
 struct FakeState {
     connected: bool,
     connect: ConnectBehaviour,
-    calls: Vec<(Instant, Call)>,
+    calls: Vec<Call>,
     values: HashMap<Uuid, Vec<u8>>,
     // One per `notifications()` call. Dropping a sender ends its stream.
     streams: Vec<UnboundedSender<ValueNotification>>,
@@ -301,6 +301,7 @@ impl FakePeripheral {
     /**
      * What `read` returns for the characteristic.
      */
+    #[allow(dead_code)] // fake API that no test uses yet
     pub fn set_value(&self, uuid: Uuid, value: &[u8]) {
         self.state().values.insert(uuid, value.to_vec());
     }
@@ -342,14 +343,6 @@ impl FakePeripheral {
     }
 
     pub fn calls(&self) -> Vec<Call> {
-        self.state()
-            .calls
-            .iter()
-            .map(|(_, call)| call.clone())
-            .collect()
-    }
-
-    pub fn timed_calls(&self) -> Vec<(Instant, Call)> {
         self.state().calls.clone()
     }
 
@@ -357,7 +350,7 @@ impl FakePeripheral {
         self.state()
             .calls
             .iter()
-            .filter(|(_, made)| made == call)
+            .filter(|made| *made == call)
             .count()
     }
 
@@ -370,7 +363,7 @@ impl FakePeripheral {
      */
     fn call_on_link(&self, call: Call) -> btleplug::Result<MutexGuard<'_, FakeState>> {
         let mut state = self.state();
-        state.calls.push((Instant::now(), call));
+        state.calls.push(call);
         if state.connected {
             Ok(state)
         } else {
@@ -394,7 +387,7 @@ impl GattPeripheral for FakePeripheral {
     async fn connect(&self) -> btleplug::Result<()> {
         let behaviour = {
             let mut state = self.state();
-            state.calls.push((Instant::now(), Call::Connect));
+            state.calls.push(Call::Connect);
             state.connect
         };
         match behaviour {
@@ -409,7 +402,7 @@ impl GattPeripheral for FakePeripheral {
     }
 
     async fn disconnect(&self) -> btleplug::Result<()> {
-        self.state().calls.push((Instant::now(), Call::Disconnect));
+        self.state().calls.push(Call::Disconnect);
         self.drop_link();
         Ok(())
     }
@@ -448,7 +441,7 @@ impl GattPeripheral for FakePeripheral {
     async fn notifications(&self) -> btleplug::Result<NotificationStream> {
         let (sender, receiver) = unbounded_channel();
         let mut state = self.state();
-        state.calls.push((Instant::now(), Call::Notifications));
+        state.calls.push(Call::Notifications);
         state.streams.push(sender);
         Ok(Box::pin(UnboundedReceiverStream::new(receiver)))
     }

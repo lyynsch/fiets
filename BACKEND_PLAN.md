@@ -45,8 +45,8 @@ session:
    [Testing plan](#testing-plan). A task marked *(ask first)* needs the user's go-ahead.
 5. **Verify.**
    - `devtools/verify_backend.sh` must pass. It runs check, clippy and test with `--locked`.
-   - `cargo check --release` must not show more warnings than before: 40 now, 0 after T3.1.
-     T1.1 is the one exception, and its section says why.
+   - `cargo check --release` and `cargo check --all-targets` must show 0 warnings (since
+     T3.1). Before T3.1 the rule was "no more than before", with T1.1 as the one exception.
 6. **Update these in the same change:**
    - This file: set the task to `done`, and add a line to [Session log](#session-log). Record
      anything the next session needs: deviations from the plan, follow-ups, new findings.
@@ -80,12 +80,12 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T1.1 | [`WorkoutPlan`: blocks → absolute segments (pure)](#t11-workoutplan) | – | done (c1db7c3) |
 | T1.2 | [`TargetWriter`: non-blocking, retried, re-applied targets](#t12-targetwriter) | T0.2, T1.1, D2 | done (19ac770) |
 | T1.3 | [Workout runner and handle; rewrite the workout commands](#t13-workout-runner) | T1.2, D1 | done (c948151) |
-| T1.4 | [Trainer pause/resume pauses the workout](#t14-trainer-pause-and-resume) 
+| T1.4 | [Trainer pause/resume pauses the workout](#t14-trainer-pause-and-resume) | T1.3 | done (8c17e06) |
 | T2.1 | [`GattPeripheral` seam, `FakePeripheral`, characterization tests](#t21-gattperipheral-seam) | T0.2 | done (a1dab9e) |
 | T2.2 | [Lock-free `FitnessMachineService`, timeouts on every BLE call](#t22-lock-free-fitnessmachineservice) | T2.1 | done (e8493f5) |
-| T2.3 | [A shut-down trainer stays down](#t23-trainer-lifetime) | T1.2, T2.2 | done (uncommitted) |
-| T2.4 | [One notification dispatcher per link; detect OS reconnects](#t24-notification-dispatcher) | T2.2 | done (uncommitted) |
-| T3.1 | [Delete dead code and the crate-wide `allow`](#t31-dead-code) | Phases 1–2 | todo |
+| T2.3 | [A shut-down trainer stays down](#t23-trainer-lifetime) | T1.2, T2.2 | done (bf1f682) |
+| T2.4 | [One notification dispatcher per link; detect OS reconnects](#t24-notification-dispatcher) | T2.2 | done (94b8d14) |
+| T3.1 | [Delete dead code and the crate-wide `allow`](#t31-dead-code) | Phases 1–2 | done (uncommitted) |
 | T3.2 | [App layer: move commands, channels and slot helpers](#t32-app-layer) | T3.1 | todo |
 | T3.3 | [Workspace crates *(optional, ask first)*](#t33-workspace-crates) | T3.2 | todo |
 | T4.1 | [Exit hook: stop the workout, release ERG, disconnect](#t41-exit-hook) | T1.3, T2.3 | todo |
@@ -1532,3 +1532,28 @@ next session.
   - Checked by making `on_connected` a no-op: the FMS adoption test and the supervisor-only
     trainer test fail. The trainer test with a ride data stream passes anyway, since the IBD
     task adopts the link itself after 2 s.
+- 2026-10-22 — T2.3 squash-merged into `main` as `bf1f682` with PR #21.
+- 2026-10-22 — T2.4 squash-merged into `main` as `94b8d14` with PR #22. Phase 2 is complete.
+- 2026-10-22 — T3.1, uncommitted, on `refactor/t3-1-dead-code`. The crate-wide `allow` is gone.
+  `cargo check --release` and `cargo check --all-targets`: 0 warnings, down from 36. 153 tests
+  (1 deleted with `IndoorBikeDataAssembler::reset`). Step 5 of the session steps now asks for 0.
+  - Deleted: `ride/ride_session.rs`, `TrainingSessionStatus`, `TextEvent`, `init_fms` with
+    `find_fitness_machine_service` and `is_indoor_bike` (the PoC frontend never called
+    `init_fms`), `lazy_static`, and the unused imports. Two rows of the layering table are fixed
+    with them: `workout_parser.rs` and `device_context.rs` no longer import `tauri`, and the FMS
+    no longer imports `DeviceContext`. `device_context.rs` still uses `AppError` and `Slot` (T3.2).
+  - `RideController`: deleted incline, speed, cadence, resistance, start, stop, pause and resume.
+    `release_command` builds `SetTargetResistance` itself, so D2's fallback didn't need the
+    method. Also deleted `RideControllerError::Unknown` and `SettingTargetError`; the target
+    writer's `FakeControl` fails with `NotInitialized` instead.
+  - Also deleted: `Slot::clear` (`replace(None)` does it), `IndoorBikeDataAssembler::reset` and
+    its test (T2.4 starts a new assembler per session), `convert_to_bytes_u16/_i16`,
+    `FakePeripheral::timed_calls` with the call log's timestamps. `WorkoutPlan::segments` is
+    `#[cfg(test)]`.
+  - Targeted `#[allow(dead_code)]`, each with a reason: 7 `ControlPointCommand` variants (`Reset`
+    for T4.1), `SpinDownControl`, `FmsServiceData::is_available` (§3.1, tested),
+    `FakePeripheral::set_value` and `ConnectBehaviour::Fail` (fake API for later tests).
+  - Deviation: `ControlPointError::NoControl` is deleted, not allowed. It isn't a spec value and
+    nothing returns it; `ControlNotPermitted` covers a refused Request Control.
+  - `DeviceContext.manager` is `_manager`, with the comment from step 3.
+  - `workout_parser.rs` still isn't rustfmt-clean. Left as is to keep the diff small.

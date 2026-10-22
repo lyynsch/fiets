@@ -4743,7 +4743,6 @@ dependencies = [
  "enum-map",
  "fix-path-env",
  "futures",
- "lazy_static",
  "log",
  "num-traits",
  "roxmltree",

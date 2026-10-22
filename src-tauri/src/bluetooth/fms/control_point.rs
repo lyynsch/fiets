@@ -13,8 +13,6 @@ pub const RESPONSE_CODE_OP_CODE: u8 = 0x80;
 pub enum ControlPointError {
     #[error("Trainer control failed: {0}")]
     Unknown(String),
-    #[error("The trainer did not grant control.")]
-    NoControl,
     #[error("Could not connect to the trainer to send a command: {0}")]
     Connection(#[from] ConnectionError),
     #[error("Sending the command to the trainer failed: {0}")]
@@ -54,21 +52,27 @@ pub enum FMControlPointOpCode {
 /**
  * A control point procedure with its parameter (§4.16.1, Table 4.15). The parameter types
  * are the ones the spec defines for each op code, so a payload can't have the wrong size.
+ * Ops Velo doesn't send yet stay for the spec's sake, covered by `payloads_match_the_spec`.
  */
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ControlPointCommand {
     RequestControl,
     /** Resets targets and the training session, and revokes control */
+    #[allow(dead_code)] // sent by the exit hook (T4.1)
     Reset,
     /** 0.01 km/h */
+    #[allow(dead_code)]
     SetTargetSpeed(u16),
     /** 0.1 % */
+    #[allow(dead_code)]
     SetTargetIncline(i16),
     /** 0.1 */
     SetTargetResistance(u8),
     /** W */
     SetTargetPower(i16),
+    #[allow(dead_code)]
     StartOrResume,
+    #[allow(dead_code)]
     StopOrPause(StopOrPause),
     /**
      * Indoor bike simulation parameters (§4.16.2.18): wind speed in 0.001 m/s, grade in
@@ -81,8 +85,10 @@ pub enum ControlPointCommand {
         crr: u8,
         cw: u8,
     },
+    #[allow(dead_code)]
     SpinDown(SpinDownControl),
     /** 0.5 rpm */
+    #[allow(dead_code)]
     SetTargetCadence(u16),
 }
 
@@ -95,6 +101,7 @@ pub enum StopOrPause {
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(dead_code)] // only built with `ControlPointCommand::SpinDown`, which Velo doesn't send yet
 pub enum SpinDownControl {
     Start = 0x01,
     Ignore = 0x02,

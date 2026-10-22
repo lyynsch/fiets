@@ -1,7 +1,6 @@
-use std::{borrow::Borrow, default, fs, io, path::Path, str::FromStr};
+use std::{fs, io, path::Path, str::FromStr};
 
 use roxmltree::{Document, Node};
-use tauri::utils::config::parse;
 use thiserror::Error;
 
 static LOGGER_TARGET: &str = "WorkoutParser";
@@ -24,13 +23,6 @@ pub enum Block {
     Interval { repeat: u8, on_power: f64, on_duration_ms: u64, off_power: f64, off_duration_ms: u64 },
     FreeRide { duration_ms: u64 },
 }
-
-
-pub struct TextEvent {
-    time_offset: u32,
-    message: String
-}
-
 
 #[derive(Debug)]
 pub struct WorkoutParser {
