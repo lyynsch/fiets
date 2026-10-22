@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use tokio::sync::broadcast::{self, error::RecvError};
-use tokio::sync::{mpsc::Sender, Mutex};
+use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;
 
 use crate::bluetooth::fms::{
@@ -54,12 +54,9 @@ impl Trainer {
         ride_data_sender: Sender<RideData>,
         errors: ErrorSink,
     ) -> Result<Trainer, RideControllerError> {
-        let ride_data_provider = RideDataProvider::new(
-            Arc::new(Mutex::new(fms.clone())),
-            Arc::new(Mutex::new(ride_data_sender)),
-        );
+        let ride_data_provider = RideDataProvider::new(fms.clone(), ride_data_sender);
 
-        let ride_controller = Arc::new(RideController::new(Mutex::new(fms.clone())));
+        let ride_controller = Arc::new(RideController::new(fms.clone()));
         if let Err(e) = ride_controller.initialize().await {
             log::warn!(target: &LOGGER_TARGET, "Failed to initialize ride controller: {e}");
             return Err(e);
@@ -110,7 +107,7 @@ impl Trainer {
         self.ride_data_provider.stop_stream().await;
 
         if !disconnect {
-            self.fms.release().await;
+            self.fms.release();
         } else if let Err(e) = self.fms.disconnect().await {
             log::warn!(target: &LOGGER_TARGET, "Could not disconnect the old trainer: {e}");
         }

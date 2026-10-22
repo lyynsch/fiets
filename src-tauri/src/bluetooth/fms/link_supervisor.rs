@@ -6,6 +6,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::bluetooth::connectivity::ConnectionError;
 
+// `FitnessMachineService::connect` bounds itself with it too. Here it's a second bound, for any
+// `Link`.
+use super::fitness_machine_service::CONNECT_TIMEOUT;
+
 const LOGGER_TARGET: &str = "LinkSupervisor";
 
 /**
@@ -13,11 +17,6 @@ const LOGGER_TARGET: &str = "LinkSupervisor";
  * platform when the link drops, so polling is the one signal that works everywhere.
  */
 const LINK_CHECK_INTERVAL: Duration = Duration::from_secs(2);
-/**
- * Bounds a connect attempt. Connecting to a trainer that is switched off can hang (CoreBluetooth
- * never times out), and `connect` blocks every other reconnect while it runs.
- */
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 // Delay after the first failed reconnect attempt, doubled after each further failure.
 const RECONNECT_DELAY_MIN: Duration = Duration::from_secs(1);
 const RECONNECT_DELAY_MAX: Duration = Duration::from_secs(30);

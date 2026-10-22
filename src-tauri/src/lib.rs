@@ -36,7 +36,7 @@ use tokio::sync::{
     Mutex,
 };
 
-use btleplug::{api::Peripheral as _, platform::PeripheralId};
+use btleplug::platform::PeripheralId;
 use tauri::{Emitter as _, Manager, State};
 use tauri_plugin_log::{self, Target, TargetKind};
 
@@ -150,10 +150,7 @@ async fn is_trainer_device(trainer: Option<&Trainer>, id: &PeripheralId) -> bool
         return false;
     };
 
-    match trainer.fms.get_connected_device().await {
-        Some(device) => device.id() == *id,
-        None => false,
-    }
+    trainer.fms.peripheral_id() == *id && trainer.fms.is_connected().await
 }
 
 /**

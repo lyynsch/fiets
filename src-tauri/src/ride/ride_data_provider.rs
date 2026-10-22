@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use thiserror::Error;
-use tokio::sync::{mpsc::Sender, Mutex, RwLock};
+use tokio::sync::{mpsc::Sender, RwLock};
 use tokio_util::sync::CancellationToken;
 
 use crate::bluetooth::{
@@ -26,16 +26,13 @@ pub enum RideDataProviderError {
 // TODO pass channel to class instead of handler
 #[derive(Debug, Clone)]
 pub struct RideDataProvider {
-    fitness_machine_service: Arc<Mutex<FitnessMachineService>>,
-    sender: Arc<Mutex<Sender<RideData>>>,
+    fitness_machine_service: FitnessMachineService,
+    sender: Sender<RideData>,
     token: Arc<RwLock<Option<CancellationToken>>>,
 }
 
 impl RideDataProvider {
-    pub fn new(
-        fms: Arc<Mutex<FitnessMachineService>>,
-        sender: Arc<Mutex<Sender<RideData>>>,
-    ) -> RideDataProvider {
+    pub fn new(fms: FitnessMachineService, sender: Sender<RideData>) -> RideDataProvider {
         RideDataProvider {
             fitness_machine_service: fms,
             sender,
@@ -48,7 +45,9 @@ impl RideDataProvider {
      * data channel until `stop_stream`.
      */
     pub async fn start_stream(&self) -> Result<(), RideDataProviderError> {
-        // Held until the stream is running, so a failed start leaves no token behind.
+        // Held until the stream is running, so a failed start leaves no token behind. That
+        // includes the connect, so `stop_stream` can wait for it: up to `CONNECT_TIMEOUT`, longer
+        // if another connect is running.
         let mut token_slot = self.token.write().await;
         if token_slot.is_some() {
             log::error!(target: &LOGGER_TARGET, "Could not start data stream, already streaming.");
@@ -56,14 +55,13 @@ impl RideDataProvider {
         }
 
         let token = CancellationToken::new();
-        let fms = self.fitness_machine_service.lock().await;
+        let fms = &self.fitness_machine_service;
         fms.connect().await?;
 
-        let sender = self.sender.lock().await;
         let mapper = |data: IndoorBikeData| RideData::from_bike_data(data, unix_time_ms());
 
         if let Err(e) = fms
-            .get_indoor_bike_data(mapper, &sender, token.child_token())
+            .get_indoor_bike_data(mapper, &self.sender, token.child_token())
             .await
         {
             log::error!(target: &LOGGER_TARGET, "Could not start data streaming: {e}");

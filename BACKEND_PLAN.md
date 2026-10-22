@@ -81,8 +81,8 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T1.2 | [`TargetWriter`: non-blocking, retried, re-applied targets](#t12-targetwriter) | T0.2, T1.1, D2 | done (19ac770) |
 | T1.3 | [Workout runner and handle; rewrite the workout commands](#t13-workout-runner) | T1.2, D1 | done (c948151) |
 | T1.4 | [Trainer pause/resume pauses the workout](#t14-trainer-pause-and-resume) 
-| T2.1 | [`GattPeripheral` seam, `FakePeripheral`, characterization tests](#t21-gattperipheral-seam) | T0.2 | done (uncommitted) |
-| T2.2 | [Lock-free `FitnessMachineService`, timeouts on every BLE call](#t22-lock-free-fitnessmachineservice) | T2.1 | todo |
+| T2.1 | [`GattPeripheral` seam, `FakePeripheral`, characterization tests](#t21-gattperipheral-seam) | T0.2 | done (a1dab9e) |
+| T2.2 | [Lock-free `FitnessMachineService`, timeouts on every BLE call](#t22-lock-free-fitnessmachineservice) | T2.1 | done (uncommitted) |
 | T2.3 | [A shut-down trainer stays down](#t23-trainer-lifetime) | T1.2, T2.2 | todo |
 | T2.4 | [One notification dispatcher per link; detect OS reconnects](#t24-notification-dispatcher) | T2.2 | todo |
 | T3.1 | [Delete dead code and the crate-wide `allow`](#t31-dead-code) | Phases 1–2 | todo |
@@ -1455,3 +1455,29 @@ next session.
   - Test 1 pins the whole call sequence of a first `request_control`: Connect, Notifications,
     Subscribe(`0x2AD9`), Subscribe(`0x2ADA`), Write(`0x2AD9`, `[0x00]`).
   - `FakePeripheral` starts disconnected. `disconnect()` acts like `drop_link()`.
+- 2026-10-22 — T2.1 committed as `f1e2126`, squash-merged into `main` as `a1dab9e` with PR #19.
+- 2026-10-22 — T2.2, uncommitted, on `fix/t2-2-lock-free-fms`. `FitnessMachineService` holds
+  the peripheral and a `Characteristics` struct without locks, `connecting` (tokio) and
+  `link_state` (std, never across an await), in that lock order. `unsubscribe` is deleted.
+  `CONNECT_TIMEOUT` moved to the FMS (`pub`), and the supervisor imports it. New variants:
+  `ConnectionError::Timeout`, `SubscriptionError::Timeout`, `ReadError::Timeout`. Three
+  KNOWN_ISSUES entries removed, and the cancel note in "A trainer that was shut down can
+  reconnect" updated. 143 tests (5 new, A4 no longer ignored). `cargo check --release`: 36
+  warnings, down from 37. Deviations and notes:
+  - `LinkState` also has a `generation`, bumped on every reset. A subscribe that finishes
+    after a reset doesn't record its subscription for the new link. Without it, a subscribe
+    racing a reconnect could leave Indoor Bike Data marked as subscribed when it isn't.
+  - Also bounded, beyond the plan's list: the control point write (5 s, `WriteFailed("timed
+    out")`), `disconnect` (5 s), and getting the notification stream (5 s). On BlueZ the
+    latter adds a D-Bus match rule, so it can hang too.
+  - `disconnect` takes `connecting` as well, so it waits for a running connect (at most
+    `CONNECT_TIMEOUT`).
+  - `peripheral_id` and `release` are sync now. `is_trainer_device` (`lib.rs`) compares the id
+    and then asks `is_connected`.
+  - Not changed: `find_fitness_machine_service` still connects without a timeout. Only
+    `init_fms` uses it, and T3.1 deletes both.
+  - Test 5 drives `on_listener_end` directly, since a cancelled listener can't be made to see
+    its stream end first. Checked by removing the id check: the test fails then.
+  - For T5.3: after the listener's stream ends on a live link, the next command subscribes to
+    `0x2AD9` and `0x2ADA` again. BlueZ should accept a second StartNotify from the same client.
+    Check it on hardware.
