@@ -44,23 +44,14 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   trainer's Request Control, setup fails. The old writer only retries. Before T1.3, stop
   aborted the ticker and sent nothing.
 
-- **Lock order inversion in `FitnessMachineService`.** `subscribe` takes `service` →
-  `peripheral` → `subscriptions` (`fitness_machine_service.rs:265-285`). `unsubscribe` takes
-  `subscriptions` → `service` → `peripheral` (`:296-308`). Both running at once deadlock.
-  Latent: `unsubscribe` isn't called yet.
-- **`peripheral` is locked across `p.connect().await`** (`fitness_machine_service.rs:189`).
-  `is_connected`, `peripheral_id`, `subscribe` and `disconnect` wait for the connect. That
-  includes the device list emitter (`lib.rs:246`), `get_fms_devices`, and `replace_trainer`
-  (which calls `peripheral_id` on the old trainer). Only the link supervisor bounds its connect
-  (10 s). `start_stream`, `RideController::initialize` and the control point path don't.
-- **If the control point listener ends while the link stays up, every command times out.** On
-  stream end, the task calls `client.on_disconnect()` but leaves `0x2AD9` in `subscriptions`,
-  so `ensure_control_point_ready` never starts a new listener (`:481-488`, `:530-533`).
 - **A trainer that was shut down can reconnect.** A command that cloned the `Trainer` before
   `replace_trainer` (`set_target_power`, `start_emit_ibd`) still calls `connect()` after
   `shutdown`. That revives the connection, or starts a stream into the shared ride data channel,
   with no supervisor and nothing that stops it. Also, dropping btleplug's `connect` future
-  (supervisor cancel, timeout) doesn't abort the OS connect on every platform.
+  (supervisor cancel, timeout) doesn't abort the OS connect on every platform. After its own
+  `CONNECT_TIMEOUT`, `FitnessMachineService::connect` calls `disconnect()` as a best effort,
+  which should cancel it. Not verified on hardware yet, and a supervisor cancel still drops
+  the future without that.
 - `link` only counts connects made through `FitnessMachineService::connect`. If the link comes
   back another way (OS reconnect, or a race with `is_connected` at `:181`), the
   subscription/control state isn't reset and the Indoor Bike Data task isn't told to subscribe

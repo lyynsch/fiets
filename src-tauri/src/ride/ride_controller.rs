@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use thiserror::Error;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 
 use crate::bluetooth::{
     connectivity::ConnectionError,
@@ -50,7 +50,7 @@ pub enum RideControllerError {
 
 #[derive(Debug)]
 pub struct RideController {
-    fitness_machine_service: Mutex<FitnessMachineService>,
+    fitness_machine_service: FitnessMachineService,
     is_initialized: RwLock<bool>,
     power_limits: RwLock<PowerLimits>,
 }
@@ -66,16 +66,16 @@ struct PowerLimits {
 }
 
 impl RideController {
-    pub fn new(devices: Mutex<FitnessMachineService>) -> RideController {
+    pub fn new(fms: FitnessMachineService) -> RideController {
         RideController {
-            fitness_machine_service: devices,
+            fitness_machine_service: fms,
             is_initialized: RwLock::new(false),
             power_limits: RwLock::new(PowerLimits::default()),
         }
     }
 
     pub async fn initialize(&self) -> Result<(), RideControllerError> {
-        let fms = self.fitness_machine_service.lock().await;
+        let fms = &self.fitness_machine_service;
 
         fms.connect().await?;
         if let Err(e) = fms.request_control().await {
@@ -83,7 +83,7 @@ impl RideController {
             return Err(e.into());
         }
 
-        *self.power_limits.write().await = read_power_limits(&fms).await;
+        *self.power_limits.write().await = read_power_limits(fms).await;
 
         let mut is_initialized = self.is_initialized.write().await;
         *is_initialized = true;
@@ -101,9 +101,7 @@ impl RideController {
             return Err(RideControllerError::NotInitialized);
         }
 
-        let fms = self.fitness_machine_service.lock().await;
-
-        if let Err(e) = fms.send_command(&command).await {
+        if let Err(e) = self.fitness_machine_service.send_command(&command).await {
             log::error!(target: &LOGGER_TARGET, "Could not send command: {e}");
             return Err(e.into());
         }

@@ -250,17 +250,29 @@ cooperatively.
 
 ### Synchronization
 
-- Async state uses `tokio::sync::{Mutex, RwLock}` because guards are held across `.await`.
+- Async state uses `tokio::sync::{Mutex, RwLock}` when guards are held across `.await`, and
+  `std::sync::Mutex` for small state that is never held across one.
 - `DeviceContext` keeps the btleplug `Adapter` without a lock (a cheap `Clone` handle with
-  `&self` methods). `FitnessMachineService` wraps peripheral and service in `Arc<Mutex<_>>`. The control point is an
+  `&self` methods), and `FitnessMachineService` keeps the `Peripheral` the same way. Its
+  characteristics are found once in `new`, so they need no lock either. The control point is an
   `Arc<ControlPointClient>`: its response receiver is a `Mutex` held from write to response, so
   procedures run one at a time, and control is an `AtomicBool`. `RideController` and
-  `RideController` / `RideDataProvider` each wrap their own `FitnessMachineService` clone in
-  another `Mutex`.
+  `RideDataProvider` hold their own `FitnessMachineService` clone without a lock.
+- `FitnessMachineService` has two locks. **Lock order: `connecting`, then `link_state`.**
+  - `connecting` (tokio `Mutex`) serializes `connect` and `disconnect` and is held across their
+    BLE calls, so task 10 and a control point command reconnecting at the same time don't reset
+    each other's link state. Nothing else takes it, so `is_connected`, `subscribe`, `read` and
+    commands don't wait for a connect.
+  - `link_state` (`std::sync::Mutex`, never held across an await) holds what doesn't survive the
+    link: the subscribed characteristics, the running control point listener (task 9) with its
+    id, and a generation that every reset bumps, so a subscribe that finishes after a reset
+    doesn't record a subscription for the new link. When task 9's stream ends, it clears its
+    own entry (not a newer listener's), so the next command starts a new one.
+- Every BLE call has a timeout: connect 10 s (`CONNECT_TIMEOUT`, then a best-effort
+  `disconnect`), `discover_services` 10 s, subscribe, read, control point write, disconnect
+  and getting the notification stream 5 s (`GATT_TIMEOUT`), `is_connected` 2 s (then `false`).
 - `FitnessMachineService.link` is a `watch` channel counting successful connects. Task 7 waits
-  on it to subscribe again after a reconnect. `FitnessMachineService.connecting`
-  serializes `connect`, so task 10 and a control point command reconnecting at the same time
-  don't reset each other's link state.
+  on it to subscribe again after a reconnect.
 - The central event loop and the FMS filter forward with `try_send`: a slow consumer drops an
   advertisement instead of stalling all central events.
 - Stream lifetimes are controlled with `tokio_util::sync::CancellationToken`s stored in
@@ -357,7 +369,8 @@ Task 10 runs for as long as the trainer is in the slot, with or without a ride d
 workout. It polls `is_connected` every 2 s (btleplug's notification stream doesn't end on link loss
 on every platform). When the link is down it calls `FitnessMachineService::connect` (which bumps
 `link`, so task 7 resubscribes) with a 10 s timeout per attempt, since a connect to a switched-off
-trainer can hang. Failed attempts are retried after 1 s, doubling up to 30 s. Control isn't
+trainer can hang. `connect` itself has the same bound (`CONNECT_TIMEOUT`), and this one is a
+second bound for any `Link`. Failed attempts are retried after 1 s, doubling up to 30 s. Control isn't
 requested again here: the next control point command does that. The connection is behind the
 `Link` trait, so the loop is tested against a fake with paused tokio time.
 
