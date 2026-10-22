@@ -84,7 +84,7 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T2.1 | [`GattPeripheral` seam, `FakePeripheral`, characterization tests](#t21-gattperipheral-seam) | T0.2 | done (a1dab9e) |
 | T2.2 | [Lock-free `FitnessMachineService`, timeouts on every BLE call](#t22-lock-free-fitnessmachineservice) | T2.1 | done (e8493f5) |
 | T2.3 | [A shut-down trainer stays down](#t23-trainer-lifetime) | T1.2, T2.2 | done (uncommitted) |
-| T2.4 | [One notification dispatcher per link; detect OS reconnects](#t24-notification-dispatcher) | T2.2 | todo |
+| T2.4 | [One notification dispatcher per link; detect OS reconnects](#t24-notification-dispatcher) | T2.2 | done (uncommitted) |
 | T3.1 | [Delete dead code and the crate-wide `allow`](#t31-dead-code) | Phases 1–2 | todo |
 | T3.2 | [App layer: move commands, channels and slot helpers](#t32-app-layer) | T3.1 | todo |
 | T3.3 | [Workspace crates *(optional, ask first)*](#t33-workspace-crates) | T3.2 | todo |
@@ -1505,3 +1505,30 @@ next session.
     entry. A connect that `shutdown` cancels may still complete in the OS, and `disconnect()`
     returns early while the link is down. That's a real gap, not only a hardware check, so it
     stays under "Async / lifecycle".
+- 2026-10-22 — T2.3 committed as `1d78b02` on `fix/t2-3-trainer-lifetime`, not pushed yet.
+- 2026-10-22 — T2.4, uncommitted, on `fix/t2-4-notification-dispatcher` (branched from
+  `1d78b02`). One notification session per link (`Session` in `LinkState`, task `run_session`)
+  routes `0x2AD9`, `0x2ADA` and `0x2AD2` by UUID. It replaces `start_control_point_listener`
+  and the Indoor Bike Data task's own stream. The IBD task asks the session for a bounded
+  channel (32, `try_send`) with `indoor_bike_data_channel` and starts a new assembler per
+  session. `Link` gained `on_connected` and `on_disconnected`. 154 tests (7 new, 1 rewritten
+  from the T2.2 listener test). `cargo check --release`: 36 warnings, unchanged. Deviations:
+  - Every session start goes through `adopt_link`: reset, session, bump `link`. That includes
+    the lazy starts (a command, or the IBD task, finding no session after the stream ended).
+    Otherwise a lazy start after an OS reconnect would leave the supervisor nothing to adopt,
+    and the writer would never apply the target again. `ensure_session` takes `connecting`, so
+    adopting is serialized with connect and disconnect.
+  - `Link::on_disconnected`, called when a check finds the link down. It resets the link state
+    unless the link is up again under `connecting`. Without it, a link the OS restores between
+    the check and `connect` would keep the old session (`connect` returns early when already
+    connected).
+  - `connect` on an already connected peripheral adopts the link when there is no session. That
+    is the usual path in the app: discovery connects before `Trainer::setup`.
+  - `SubscriptionError::Connection(#[from] ConnectionError)`, since getting a channel can need a
+    new session.
+  - KNOWN_ISSUES: the A6 entry is narrowed, not deleted. A drop and OS reconnect within one 2 s
+    check still goes unnoticed if the stream doesn't end on link loss. The adapter's
+    connect/disconnect events would fix it (T4.2).
+  - Checked by making `on_connected` a no-op: the FMS adoption test and the supervisor-only
+    trainer test fail. The trainer test with a ride data stream passes anyway, since the IBD
+    task adopts the link itself after 2 s.
