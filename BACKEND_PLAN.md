@@ -85,7 +85,7 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T2.2 | [Lock-free `FitnessMachineService`, timeouts on every BLE call](#t22-lock-free-fitnessmachineservice) | T2.1 | done (e8493f5) |
 | T2.3 | [A shut-down trainer stays down](#t23-trainer-lifetime) | T1.2, T2.2 | done (bf1f682) |
 | T2.4 | [One notification dispatcher per link; detect OS reconnects](#t24-notification-dispatcher) | T2.2 | done (94b8d14) |
-| T3.1 | [Delete dead code and the crate-wide `allow`](#t31-dead-code) | Phases 1–2 | done (249706c) |
+| T3.1 | [Delete dead code and the crate-wide `allow`](#t31-dead-code) | Phases 1–2 | done (ccf1a6b) |
 | T3.2 | [App layer: move commands, channels and slot helpers](#t32-app-layer) | T3.1 | done (uncommitted) |
 | T3.3 | [Workspace crates *(optional, ask first)*](#t33-workspace-crates) | T3.2 | todo |
 | T4.1 | [Exit hook: stop the workout, release ERG, disconnect](#t41-exit-hook) | T1.3, T2.3 | todo |
@@ -1558,6 +1558,7 @@ next session.
   - `DeviceContext.manager` is `_manager`, with the comment from step 3.
   - `workout_parser.rs` still isn't rustfmt-clean. Left as is to keep the diff small.
 - 2026-10-22 — T3.1 committed as `249706c` on `refactor/t3-1-dead-code`, PR #23 open.
+- 2026-10-24 — T3.1 squash-merged into `main` as `ccf1a6b` (#23).
 - 2026-10-22 — T3.2, uncommitted, on `refactor/t3-2-app-layer` (branched from `249706c`, since
   PR #23 isn't merged yet). New `app/` (`channels.rs`, `emitters.rs`, `session.rs`, and
   `error.rs`, `state.rs`, `events.rs` moved there) and `commands/` (`device.rs` moved from
