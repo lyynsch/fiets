@@ -36,9 +36,8 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 ## Async / lifecycle
 
 - **Stopping a workout for a trainer change can overlap the new trainer's setup.**
-  `create_fms_for_connected_device` and `init_fms` call `stop_running_workout` and then
-  `Trainer::setup`. `WorkoutHandle::stop` sets `Target::Free` on the *old* trainer's writer,
-  whose task runs until `replace_trainer` shuts the old trainer down. On the same peripheral,
+  `create_fms_for_connected_device` calls `stop_running_workout` and then `Trainer::setup`.
+  `WorkoutHandle::stop` sets `Target::Free` on the *old* trainer's writer, whose task runs until `replace_trainer` shuts the old trainer down. On the same peripheral,
   the old and new `ControlPointClient` can then write to the control point at the same time.
   The trainer answers one of them with "Procedure Already In Progress". If that is the new
   trainer's Request Control, setup fails. The old writer only retries. Before T1.3, stop

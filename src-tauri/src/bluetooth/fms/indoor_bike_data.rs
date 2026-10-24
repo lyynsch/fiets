@@ -215,13 +215,6 @@ impl IndoorBikeDataAssembler {
             Some(merged.data)
         }
     }
-
-    /**
-     * Drops a partially received record, e.g. after the link was lost (§4.18).
-     */
-    pub fn reset(&mut self) {
-        self.partial = None;
-    }
 }
 
 fn shares_fields(a: &IndoorBikeDataNotification, b: &IndoorBikeDataNotification) -> bool {
@@ -452,18 +445,5 @@ mod tests {
             .unwrap();
 
         assert_eq!(data.power, Some(210));
-    }
-
-    #[test]
-    fn reset_drops_the_partial_record() {
-        let mut assembler = IndoorBikeDataAssembler::new();
-        assembler.push(parse_indoor_bike_data(&[0x41, 0x00, 0xC8, 0x00]).unwrap());
-
-        assembler.reset();
-        let data = assembler
-            .push(parse_indoor_bike_data(&[0x00, 0x00, 0x10, 0x27]).unwrap())
-            .unwrap();
-
-        assert_eq!(data.power, None);
     }
 }

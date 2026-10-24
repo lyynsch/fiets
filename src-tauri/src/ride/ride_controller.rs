@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use btleplug::platform::Peripheral;
 use thiserror::Error;
@@ -7,9 +5,8 @@ use tokio::sync::RwLock;
 
 use crate::bluetooth::{
     connectivity::ConnectionError,
-    device_context::DeviceContext,
     fms::{
-        control_point::{ControlPointCommand, ControlPointError, StopOrPause},
+        control_point::{ControlPointCommand, ControlPointError},
         feature::{FitnessMachineFeatures, SupportedPowerRange},
         fitness_machine_service::FitnessMachineService,
         gatt::GattPeripheral,
@@ -32,12 +29,8 @@ const FLAT_ROAD: ControlPointCommand = ControlPointCommand::SetIndoorBikeSimulat
 
 #[derive(Debug, Error)]
 pub enum RideControllerError {
-    #[error("Ride controller error: {0}")]
-    Unknown(String),
     #[error("The ride controller is not initialized.")]
     NotInitialized,
-    #[error("Could not set the target value.")]
-    SettingTargetError,
     #[error("Target power {0} W is out of range.")]
     PowerOutOfRange(u16),
     #[error("The trainer does not support target power (ERG mode).")]
@@ -92,6 +85,18 @@ impl<P: GattPeripheral> RideController<P> {
         Ok(())
     }
 
+    /**
+     * Sets the target power, clamped to the trainer's supported power range.
+     */
+    pub async fn set_target_power(&self, target_value: u16) -> Result<(), RideControllerError> {
+        let power = self.power_limits.read().await.target(target_value)?;
+        if i32::from(power) != i32::from(target_value) {
+            log::debug!(target: &LOGGER_TARGET, "Target power {target_value} W adjusted to {power} W");
+        }
+        self.send_command(ControlPointCommand::SetTargetPower(power))
+            .await
+    }
+
     async fn is_initialized(&self) -> bool {
         let is_initialized = self.is_initialized.read().await;
         *is_initialized
@@ -109,56 +114,6 @@ impl<P: GattPeripheral> RideController<P> {
         }
 
         Ok(())
-    }
-
-    pub async fn set_target_incline(&self, target_value: i16) -> Result<(), RideControllerError> {
-        self.send_command(ControlPointCommand::SetTargetIncline(target_value))
-            .await
-    }
-
-    pub async fn set_target_speed(&self, target_value: u16) -> Result<(), RideControllerError> {
-        self.send_command(ControlPointCommand::SetTargetSpeed(target_value))
-            .await
-    }
-
-    /**
-     * Sets the target power, clamped to the trainer's supported power range.
-     */
-    pub async fn set_target_power(&self, target_value: u16) -> Result<(), RideControllerError> {
-        let power = self.power_limits.read().await.target(target_value)?;
-        if i32::from(power) != i32::from(target_value) {
-            log::debug!(target: &LOGGER_TARGET, "Target power {target_value} W adjusted to {power} W");
-        }
-        self.send_command(ControlPointCommand::SetTargetPower(power))
-            .await
-    }
-
-    pub async fn set_target_cadence(&self, target_value: u16) -> Result<(), RideControllerError> {
-        self.send_command(ControlPointCommand::SetTargetCadence(target_value))
-            .await
-    }
-
-    pub async fn set_target_resistance(&self, target_value: u8) -> Result<(), RideControllerError> {
-        self.send_command(ControlPointCommand::SetTargetResistance(target_value))
-            .await
-    }
-
-    pub async fn start(&self) -> Result<(), RideControllerError> {
-        self.send_command(ControlPointCommand::StartOrResume).await
-    }
-
-    pub async fn resume(&self) -> Result<(), RideControllerError> {
-        self.send_command(ControlPointCommand::StartOrResume).await
-    }
-
-    pub async fn stop(&self) -> Result<(), RideControllerError> {
-        self.send_command(ControlPointCommand::StopOrPause(StopOrPause::Stop))
-            .await
-    }
-
-    pub async fn pause(&self) -> Result<(), RideControllerError> {
-        self.send_command(ControlPointCommand::StopOrPause(StopOrPause::Pause))
-            .await
     }
 }
 

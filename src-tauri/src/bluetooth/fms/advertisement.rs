@@ -20,6 +20,8 @@ pub struct FmsServiceData {
 }
 
 impl FmsServiceData {
+    // §3.1 flag, tested. Discovery doesn't filter on it yet.
+    #[allow(dead_code)]
     pub fn is_available(&self) -> bool {
         is_flag_set_u8(&self.flags, AVAILABLE_FLAG_BIT)
     }

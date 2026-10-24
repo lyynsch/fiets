@@ -61,8 +61,7 @@ src-tauri/src/
       fitness_machine_service.rs  FitnessMachineService<P: GattPeripheral = Peripheral>: GATT
                                   connection, subscribe, control point/status listener task,
                                   Indoor Bike Data stream task, BLE control point transport;
-                                  FMS discovery (find_fms_in_peripheral,
-                                  find_fitness_machine_service, btleplug only)
+                                  find_fms_in_peripheral (btleplug only)
       gatt.rs             GattPeripheral trait: the GATT calls the FMS makes, implemented
                           for btleplug's Peripheral (and FakePeripheral in tests)
       fms_provider.rs     FmsProvider: filters central events down to FMS devices
@@ -79,11 +78,10 @@ src-tauri/src/
       uuids.rs, units.rs  UUID constants, unit type aliases (Power, Speed, ...)
   ride/
     trainer.rs            Trainer = FMS + RideDataProvider + TargetWriter (over RideController)
-    ride_controller.rs    RideController: target power/speed/... via the control point,
+    ride_controller.rs    RideController: target power via the control point,
                           TrainerControl impl, release_command (leaving ERG, D2)
     ride_data_provider.rs RideDataProvider: start/stop the Indoor Bike Data stream
     ride_data.rs          RideData (IPC payload of RIDE_DATA)
-    ride_session.rs       Ride / SectionTargets (unused)
     target.rs             Target: Power(W) or Free; TargetWriter: desired target, applied by
                           a task that retries and re-applies
   workout/
@@ -146,7 +144,7 @@ the backend plan.
 
 ## App setup
 
-`lib.rs::run()` (`src-tauri/src/lib.rs:146`) runs once on the main thread:
+`lib.rs::run()` (`src-tauri/src/lib.rs:144`) runs once on the main thread:
 
 1. `fix_path_env::fix()`: gives a GUI-launched app the user's shell `PATH` (macOS/Linux).
 2. `install_panic_hook()`: panics are logged through `log` before the default hook runs. A panic
@@ -174,14 +172,14 @@ of the same type).
 
 | Type | Kind | Set by | Read by |
 |---|---|---|---|
-| `Slot<DeviceContext>` | lazy, retried | `get_or_create_context` (setup task, any BLE command) | BLE commands, `init_fms` |
+| `Slot<DeviceContext>` | lazy, retried | `get_or_create_context` (setup task, any BLE command) | BLE commands |
 | `Slot<FmsProvider>` | lazy, retried | `get_or_create_provider` | `start/stop_fms_device_listener` |
 | `Slot<ConnectedFmsDevice>` | replaced | `connect_to_device` | `create_fms_for_connected_device` |
-| `Slot<Trainer>` | replaced / cleared | `create_fms_for_connected_device`, `init_fms`; cleared by `connect_to_device`, all through `replace_trainer` | ride and workout commands, `get_fms_devices`, device info emitter |
+| `Slot<Trainer>` | replaced / cleared | `create_fms_for_connected_device`; cleared by `connect_to_device`, all through `replace_trainer` | ride and workout commands, `get_fms_devices`, device info emitter |
 | `WorkoutAppState` = `Mutex<WorkoutAppStateInner>` | fixed | `parse_workout`, `start_workout`, `stop_workout` | workout commands |
-| `RideDataChannel` | fixed | setup | `init_fms`, `create_fms_for_connected_device` |
+| `RideDataChannel` | fixed | setup | `create_fms_for_connected_device` |
 | `DeviceInfoChannel` | fixed | setup | `start_fms_device_listener` |
-| `AppErrorChannel` | fixed | setup | `init_fms`, `create_fms_for_connected_device` (the trainer's `ErrorSink`) |
+| `AppErrorChannel` | fixed | setup | `create_fms_for_connected_device` (the trainer's `ErrorSink`) |
 | `WorkoutFinishedChannel` | fixed | setup | `start_workout` |
 
 ### `Slot<T>` (`state.rs`)
@@ -239,11 +237,11 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 
 | # | Task | Spawned in | Spawn API | Lives until | Stopped by |
 |---|---|---|---|---|---|
-| 1 | Bluetooth init | `setup` (`lib.rs:198`) | `tauri::async_runtime` | `DeviceContext` created or failed | finishes |
-| 2 | APP_ERROR emitter | `setup` (`lib.rs:213`) | `tauri::async_runtime` | app exit | channel never closes |
-| 2b | WORKOUT_FINISHED emitter | `setup` (`lib.rs:222`) | `tauri::async_runtime` | app exit | channel never closes |
-| 3 | RIDE_DATA emitter | `setup` (`lib.rs:232`) | `tauri::async_runtime` | app exit | channel never closes |
-| 4 | DEVICE_INFO emitter | `setup` (`lib.rs:242`) | `tauri::async_runtime` | app exit | channel never closes |
+| 1 | Bluetooth init | `setup` (`lib.rs:196`) | `tauri::async_runtime` | `DeviceContext` created or failed | finishes |
+| 2 | APP_ERROR emitter | `setup` (`lib.rs:211`) | `tauri::async_runtime` | app exit | channel never closes |
+| 2b | WORKOUT_FINISHED emitter | `setup` (`lib.rs:220`) | `tauri::async_runtime` | app exit | channel never closes |
+| 3 | RIDE_DATA emitter | `setup` (`lib.rs:230`) | `tauri::async_runtime` | app exit | channel never closes |
+| 4 | DEVICE_INFO emitter | `setup` (`lib.rs:240`) | `tauri::async_runtime` | app exit | channel never closes |
 | 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:340`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
 | 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:72`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
 | 7 | Indoor Bike Data stream | `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | `stop_stream` or `Trainer::shutdown`. Survives link loss: takes the next session's channel and subscribes again after every new link | `CancellationToken` (child of the trainer token, `select!`); the provider keeps the `JoinHandle` |
@@ -355,10 +353,6 @@ sequenceDiagram
     Cmd->>Cmd: discover services, find FMS + control point
     Cmd->>T: stop workout, Trainer::setup(fms) (request control), replace_trainer(new)
 ```
-
-`init_fms` is an older alternative (`lib.rs:73`): it connects to known peripherals that
-advertise an FTMS indoor bike (service data, or the FMS UUID if the platform reports no service
-data) until one has FMS, and sets the trainer without touching `Slot<ConnectedFmsDevice>`.
 
 ### Ride data
 
@@ -479,7 +473,6 @@ recording sink under paused tokio time.
 | `connect_to_device` | bluetooth | `name` | – | yes |
 | `create_fms_for_connected_device` | bluetooth | – | – | yes |
 | `get_connected_fms_device` | bluetooth | – | `BluetoothDevice` | no |
-| `init_fms` | lib.rs (POC) | – | – | no |
 | `start_emit_ibd` / `stop_emit_ibd` | lib.rs (POC) | – | – | no |
 | `set_target_power` | lib.rs (POC) | `power` (returns at once, failures as `APP_ERROR`) | – | no |
 | `parse_workout` | workout | `file` | `Block[]` | yes |
