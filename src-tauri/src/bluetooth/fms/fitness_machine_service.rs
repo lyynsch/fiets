@@ -13,7 +13,9 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::bluetooth::connectivity::{ConnectionError, ReadError, SubscriptionError};
+use crate::bluetooth::connectivity::{
+    ConnectionError, ReadError, SubscriptionError, CONNECT_TIMEOUT,
+};
 use crate::bluetooth::fms::control_point::ControlPointError;
 use crate::bluetooth::utils::get_peripheral_name;
 
@@ -54,11 +56,6 @@ const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(2);
  */
 const INDOOR_BIKE_DATA_BUFFER: usize = 32;
 
-/**
- * Bounds a connect. Connecting to a trainer that is switched off can hang (CoreBluetooth never
- * times out), and `connect` blocks every other connect and disconnect while it runs.
- */
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
 /** Bounds subscribe, read, write, disconnect and getting the notification stream. */
 const GATT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -203,7 +200,7 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
         if self.is_connected().await {
             log::info!(target: &FMS_LOGGER_TARGET, "Device already connected.");
             // Connected another way (by discovery, or by the OS), so the link may be new to it.
-            if !self.has_session() {
+            if !self.is_link_up() {
                 self.adopt_link().await?;
             }
             return Ok(());
@@ -259,6 +256,15 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
             return None;
         }
         Some(self.peripheral.clone())
+    }
+
+    /**
+     * Whether the link is up as far as the service knows: it has a notification session.
+     * Doesn't ask the peripheral, so it's cheap, but it notices a lost link only when the
+     * session's stream ends or the link supervisor checks. Use `is_connected` to be sure.
+     */
+    pub fn is_link_up(&self) -> bool {
+        self.link_state().session.is_some()
     }
 
     /**
@@ -574,7 +580,7 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
         if self.is_closed() {
             return Err(ConnectionError::Closed);
         }
-        if self.has_session() {
+        if self.is_link_up() {
             return Ok(());
         }
         self.adopt_link().await
@@ -686,10 +692,6 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
         if !self.is_connected().await {
             self.reset_link_state();
         }
-    }
-
-    fn has_session(&self) -> bool {
-        self.link_state().session.is_some()
     }
 
     fn reset_link_state(&self) {
@@ -1090,12 +1092,12 @@ mod tests {
         guard(async {
             let (fms, trainer) = service();
             fms.request_control().await.unwrap();
-            assert!(fms.has_session());
+            assert!(fms.is_link_up());
 
             trainer.drop_link();
             sleep(Duration::from_millis(10)).await;
 
-            assert!(!fms.has_session());
+            assert!(!fms.is_link_up());
             assert!(fms.link_state().subscriptions.is_empty());
         })
         .await;
@@ -1111,7 +1113,7 @@ mod tests {
             Link::on_connected(&fms).await;
             Link::on_connected(&fms).await;
 
-            assert!(fms.has_session());
+            assert!(fms.is_link_up());
             assert_eq!(trainer.count(&Call::Connect), 0);
             assert_eq!(trainer.count(&Call::Notifications), 1);
             // Bumped once: the second call found the session.

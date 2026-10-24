@@ -4,11 +4,9 @@ use async_trait::async_trait;
 use tokio::time::{self, timeout, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
-use crate::bluetooth::connectivity::ConnectionError;
-
-// `FitnessMachineService::connect` bounds itself with it too. Here it's a second bound, for any
-// `Link`.
-use super::fitness_machine_service::CONNECT_TIMEOUT;
+// `FitnessMachineService::connect` bounds itself with `CONNECT_TIMEOUT` too. Here it's a second
+// bound, for any `Link`.
+use crate::bluetooth::connectivity::{ConnectionError, CONNECT_TIMEOUT};
 
 const LOGGER_TARGET: &str = "LinkSupervisor";
 

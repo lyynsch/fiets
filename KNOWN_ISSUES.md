@@ -55,12 +55,7 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   before the next check is taken for the old one. Subscriptions and control are then stale:
   Indoor Bike Data stops until the next link change, and the next command gets Control Not
   Permitted and requests control again. The adapter's `DeviceDisconnected`/`DeviceConnected`
-  events (central event loop, task 5) would catch it. Candidate: T4.2.
-- `FmsProvider::start_fms_discovery` releases the token lock before the listener is started
-  (`fms_provider.rs:56`). A `stop` in that window is lost: scanning stays on with a central
-  event task whose consumer is gone.
-- `Slot::get_or_try_init` holds the write lock while `Manager::new()` runs. If D-Bus hangs,
-  every Bluetooth command hangs.
+  events (central event loop, task 5) would catch it. T4.2's steps didn't cover it.
 - On exit, a peripheral picked with `connect_to_device` but without a trainer set up yet isn't
   disconnected: `session::shutdown` only shuts the trainer down. Nothing holds it in ERG, but
   the link may stay up until the OS drops it. T4.3's connection record would cover it.

@@ -259,8 +259,8 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 2b | WORKOUT_FINISHED emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 3 | RIDE_DATA emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 4 | DEVICE_INFO emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
-| 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:340`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
-| 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:72`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
+| 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:326`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
+| 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:59`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
 | 7 | Indoor Bike Data stream | `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | `stop_stream` or `Trainer::shutdown`. Survives link loss: takes the next session's channel and subscribes again after every new link | `CancellationToken` (child of the trainer token, `select!`); the provider keeps the `JoinHandle` |
 | 8 | Workout runner | `WorkoutHandle::start` (`workout/runner.rs`) | `tokio::spawn` | all segments done, or Stop | `Command::Stop`, then `JoinHandle::abort` after 1 s (`WorkoutHandle::stop`); abort on drop |
 | 8b | Per-workout task | `start_workout` → `follow_workout` (`commands/workout.rs`) | `tokio::spawn` | a terminal phase, or the runner is gone | ends by itself |
@@ -291,9 +291,23 @@ Tasks 7, 8 and 10–12 keep their `JoinHandle`s: `Trainer::shutdown` awaits 7 an
     link: the subscribed characteristics, the session (task 9) with its id, token and task 7's
     Indoor Bike Data sender, and a generation that every reset bumps, so a subscribe that
     finishes after a reset doesn't record a subscription for the new link.
-- Every BLE call has a timeout: connect 10 s (`CONNECT_TIMEOUT`, then a best-effort
-  `disconnect`), `discover_services` 10 s, subscribe, read, control point write, disconnect
-  and getting the notification stream 5 s (`GATT_TIMEOUT`), `is_connected` 2 s (then `false`).
+- Every BLE call has a timeout: connect 10 s (`CONNECT_TIMEOUT` in `connectivity.rs`, then a
+  best-effort `disconnect`; also for `try_connect_to_device_by_name`), `discover_services`
+  10 s, subscribe, read, control point write, disconnect and getting the notification stream
+  5 s (`GATT_TIMEOUT`), `is_connected` 2 s (then `false`). Creating the `DeviceContext`
+  (`Manager::new` and listing adapters) 5 s (`CREATE_TIMEOUT`), so a hanging D-Bus doesn't keep
+  `Slot<DeviceContext>` locked. Starting and stopping a scan and getting the adapter's event
+  stream 5 s (`SCAN_TIMEOUT`).
+- Scanning: `DeviceContext`'s `ScanState` counts the callers that need a scan (discovery and
+  `get_devices`, which scans 8 s and then ends its scan). The adapter scans from the first start
+  to the last stop, so one caller doesn't stop the other's scan. Its `Mutex<usize>` is held
+  across the adapter call.
+- `FmsProvider` holds its token `Mutex` for the whole `start_fms_discovery` and
+  `stop_fms_discovery`, so a stop waits for a start in progress. **Lock order: `token`, then
+  `device_context`.**
+- The DEVICE_INFO emitter (task 4) marks the trainer's device as connected from
+  `FitnessMachineService::is_link_up` (the link has a session), not `is_connected`, so an
+  advertisement costs no D-Bus call.
 - `FitnessMachineService.link` is a `watch` channel counting new links (connects and adopted
   links). Task 7 waits on it to subscribe again, task 11 to apply the target again.
 - The central event loop and the FMS filter forward with `try_send`: a slow consumer drops an
