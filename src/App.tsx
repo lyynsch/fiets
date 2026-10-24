@@ -9,7 +9,7 @@ import { Toaster, toaster } from '@/components/ui/toaster';
 import { AppError } from '@/errors';
 
 const App = () => {
-  // Errors from background tasks (APP_ERROR in src-tauri/src/events.rs) have no invoke to
+  // Errors from background tasks (APP_ERROR in src-tauri/src/app/events.rs) have no invoke to
   // reject, so they are shown here, whatever page is open.
   useEffect(() => {
     const unlisten = listen<AppError>('app_error', (e) => {

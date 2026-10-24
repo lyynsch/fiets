@@ -1,35 +1,27 @@
 use btleplug::api::{BDAddr, Peripheral as _};
-use btleplug::platform::Peripheral;
 use tauri::{AppHandle, Manager, State};
 
 use crate::{
-    error::{AppError, AppResult},
-    ride::trainer::Trainer,
-    state::Slot,
-    workout::commands::{stop_running_workout, WorkoutAppState},
-    AppErrorChannel, DeviceInfoChannel, RideDataChannel,
-};
-
-use super::{
-    connectivity::ConnectionError,
-    device_context::{get_or_create_context, DeviceContext},
-    dto::BluetoothDevice,
-    fms::{
-        fitness_machine_service::find_fms_in_peripheral,
-        fms_provider::{get_or_create_provider, FmsProvider},
-        uuids::FITNESS_MACHINE_SERVICE_UUID,
+    app::{
+        channels::DeviceInfoChannel,
+        error::{AppError, AppResult},
+        session::{
+            get_or_create_context, get_or_create_provider, replace_trainer, ConnectedFmsDevice,
+        },
+        state::Slot,
     },
+    bluetooth::{
+        connectivity::ConnectionError,
+        device_context::DeviceContext,
+        dto::BluetoothDevice,
+        fms::{fms_provider::FmsProvider, uuids::FITNESS_MACHINE_SERVICE_UUID},
+    },
+    ride::trainer::Trainer,
 };
 
-const LOGGER_TARGET: &str = "BluetoothCommands";
+use super::workout::WorkoutAppState;
 
-/**
- * The peripheral picked with `connect_to_device`
- */
-#[derive(Clone)]
-pub struct ConnectedFmsDevice {
-    peripheral: Peripheral,
-}
+const LOGGER_TARGET: &str = "DeviceCommands";
 
 /**
  * List all fitness machine devices
@@ -140,63 +132,6 @@ pub async fn connect_to_device(
         .set(ConnectedFmsDevice { peripheral })
         .await;
     Ok(())
-}
-
-/**
- * Set up the trainer services for the device connected with `connect_to_device`
- */
-#[tauri::command(async)]
-pub async fn create_fms_for_connected_device(
-    ride_data: State<'_, RideDataChannel>,
-    app_errors: State<'_, AppErrorChannel>,
-    connected_device: State<'_, Slot<ConnectedFmsDevice>>,
-    trainer: State<'_, Slot<Trainer>>,
-    workout_state: State<'_, WorkoutAppState>,
-) -> AppResult<()> {
-    let Some(connected_device) = connected_device.get().await else {
-        log::warn!(target: &LOGGER_TARGET, "Not connected to a device with a fitness machine service");
-        return Err(AppError::NotConnected);
-    };
-
-    let Some(fms) = find_fms_in_peripheral(&connected_device.peripheral).await else {
-        log::debug!(target: &LOGGER_TARGET, "The connected device has no fitness machine service");
-        return Err(AppError::UnsupportedDevice);
-    };
-
-    // Stopped first, so the workout doesn't set targets while the new trainer requests control.
-    // Its final Free target can still overlap the setup (KNOWN_ISSUES).
-    stop_running_workout(&workout_state).await;
-    let new_trainer = Trainer::setup(
-        fms,
-        ride_data.sender.clone(),
-        app_errors.trainer_errors(),
-    )
-    .await?;
-    replace_trainer(&trainer, &workout_state, Some(new_trainer)).await;
-    log::debug!(target: &LOGGER_TARGET, "Trainer added to app state.");
-    Ok(())
-}
-
-/**
- * Sets the new trainer (or none) and shuts the old one down: stops the workout that drives
- * it, its ride data stream, and disconnects unless the new trainer uses the same peripheral.
- */
-pub async fn replace_trainer(
-    slot: &Slot<Trainer>,
-    workout_state: &WorkoutAppState,
-    new_trainer: Option<Trainer>,
-) {
-    stop_running_workout(workout_state).await;
-
-    let new_id = new_trainer
-        .as_ref()
-        .map(|trainer| trainer.fms.peripheral_id());
-    let Some(old_trainer) = slot.replace(new_trainer).await else {
-        return;
-    };
-
-    let same_peripheral = new_id == Some(old_trainer.fms.peripheral_id());
-    old_trainer.shutdown(!same_peripheral).await;
 }
 
 async fn is_connected(trainer: Option<&Trainer>, address: &BDAddr) -> bool {

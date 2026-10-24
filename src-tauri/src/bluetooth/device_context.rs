@@ -12,22 +12,9 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::error::{AppError, AppResult};
-use crate::state::Slot;
-
 use super::connectivity::ConnectionError;
 
 static CONTEXT_LOGGER_TARGET: &str = "DeviceContext";
-
-/**
- * Returns the device context, creating it on first use. If creating it fails (e.g. no
- * adapter), the app keeps running and the next call tries again.
- */
-pub async fn get_or_create_context(slot: &Slot<DeviceContext>) -> AppResult<DeviceContext> {
-    slot.get_or_try_init(try_create_context)
-        .await
-        .map_err(AppError::BluetoothUnavailable)
-}
 
 /**
  * Try creating a device context with a bluetooth manager and the first central adapter.

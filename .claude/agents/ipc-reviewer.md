@@ -10,7 +10,7 @@ mismatches.
 
 Gather both sides:
 - Rust: every `#[tauri::command]` in `src-tauri/src/**`, the `generate_handler![...]` list in
-  `src-tauri/src/lib.rs`, every `emit(` call, the constants in `events.rs`, the `Serialize`
+  `src-tauri/src/lib.rs`, every `emit(` call, the constants in `app/events.rs`, the `Serialize`
   structs used as return values / payloads (note `#[serde(rename_all = ...)]`), and every type
   read via `State<'_, T>` / `handle.state::<T>()` vs. what is `manage`d.
 - TS: every `invoke(` / `invoke<...>(` and `listen(` in `src/**`, with argument objects and
