@@ -25,7 +25,7 @@ static CONTEXT_LOGGER_TARGET: &str = "DeviceContext";
 const CREATE_TIMEOUT: Duration = Duration::from_secs(5);
 /** Bounds starting and stopping a scan and getting the adapter's event stream. */
 const SCAN_TIMEOUT: Duration = Duration::from_secs(5);
-/** Bounds the best-effort disconnect after a connect timed out. */
+/** Bounds `disconnect_best_effort`. */
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /** How long `get_devices` scans before listing what it found. */
 const GET_DEVICES_SCAN_TIME: Duration = Duration::from_secs(8);
@@ -68,6 +68,23 @@ async fn get_central(manager: &Manager) -> Result<Adapter, ConnectionError> {
         log::error!(target: &CONTEXT_LOGGER_TARGET, "No bluetooth adapter found.");
         ConnectionError::NoAdapter
     })
+}
+
+/**
+ * Disconnects a peripheral nothing else owns: after a connect timed out, or one that turned
+ * out not to be a usable trainer. Failures are only logged, and it gives up after
+ * `DISCONNECT_TIMEOUT`.
+ */
+pub async fn disconnect_best_effort(peripheral: &Peripheral) {
+    match time::timeout(DISCONNECT_TIMEOUT, peripheral.disconnect()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Disconnecting {} failed: {e}", peripheral.address());
+        }
+        Err(_) => {
+            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Disconnecting {} timed out", peripheral.address());
+        }
+    }
 }
 
 async fn has_service(peripheral: &Peripheral, service_uuid: &Uuid) -> bool {
@@ -276,10 +293,7 @@ impl DeviceContext {
                     }
                     Err(_) => {
                         log::warn!(target: &CONTEXT_LOGGER_TARGET, "Connecting to device {device_name} timed out");
-                        if let Ok(Err(e)) = time::timeout(DISCONNECT_TIMEOUT, p.disconnect()).await
-                        {
-                            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Disconnecting after the timeout failed: {e}");
-                        }
+                        disconnect_best_effort(&p).await;
                         return Err(ConnectionError::Timeout);
                     }
                 }

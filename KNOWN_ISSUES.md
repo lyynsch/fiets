@@ -21,6 +21,13 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   support, it sends resistance level 0 without reading the Supported Resistance Level Range
   (`0x2AD6`). If the trainer rejects it, the target writer retries every 30 s.
 
+## Frontend (PoC)
+
+- **The "Init FMS context" button calls a removed command.** T4.3 removed
+  `create_fms_for_connected_device`: `connect_to_device` sets up the trainer itself, so the
+  button isn't needed and shows a "Failed to set up the trainer" toast. Delete it and `initFms`
+  in `DevicePage.tsx` when the frontend is reworked.
+
 ## Workout
 
 - **The frontend doesn't see pauses and resumes made on the trainer.** `WorkoutPage.tsx` keeps
@@ -30,14 +37,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   disabled. The fix is an event with the runner's `WorkoutStatus`.
 
 ## Async / lifecycle
-
-- **Stopping a workout for a trainer change can overlap the new trainer's setup.**
-  `create_fms_for_connected_device` calls `stop_running_workout` and then `Trainer::setup`.
-  `WorkoutHandle::stop` sets `Target::Free` on the *old* trainer's writer, whose task runs until `replace_trainer` shuts the old trainer down. On the same peripheral,
-  the old and new `ControlPointClient` can then write to the control point at the same time.
-  The trainer answers one of them with "Procedure Already In Progress". If that is the new
-  trainer's Request Control, setup fails. The old writer only retries. Before T1.3, stop
-  aborted the ticker and sent nothing.
 
 - **A connect that `shutdown` cancels may still complete in the OS.** `Trainer::shutdown`
   cancels the link supervisor, which drops a running `connect`. Dropping btleplug's connect
@@ -52,6 +51,8 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   Indoor Bike Data stops until the next link change, and the next command gets Control Not
   Permitted and requests control again. The adapter's `DeviceDisconnected`/`DeviceConnected`
   events (central event loop, task 5) would catch it. T4.2's steps didn't cover it.
-- On exit, a peripheral picked with `connect_to_device` but without a trainer set up yet isn't
-  disconnected: `session::shutdown` only shuts the trainer down. Nothing holds it in ERG, but
-  the link may stay up until the OS drops it. T4.3's connection record would cover it.
+- **An exit during `connect_to_device` can leave the new link up.** `session::shutdown` runs
+  `replace_trainer(None)`, but a `connect_trainer` that is still connecting or setting up
+  isn't in the slot yet, so nothing shuts it down. The 3 s exit limit ends the process anyway,
+  and the OS drops the link then. A trainer only gets a target after setup, so it isn't left
+  in ERG.
