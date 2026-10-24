@@ -97,6 +97,8 @@ emitter task (`app/emitters.rs`), which calls `handle.emit(EVENT, payload)`. The
   `ControlPointTransport` trait. Use it for new control point tests instead of BLE.
   `FitnessMachineService` is generic over `GattPeripheral` (`fms/gatt.rs`) and is tested
   against `fms/testing.rs::FakePeripheral` (link drops, notifications, call log).
+  `proptest` property tests (in the modules' own test modules) cover the FTMS byte parsers
+  (no panics on arbitrary bytes, length rules) and `WorkoutPlan` invariants.
 - **Known bugs and spec deviations are tracked in `KNOWN_ISSUES.md`.** Read the relevant section
   before changing an area. Remove an
   entry in the same commit that fixes it, and add new ones you find but don't fix.

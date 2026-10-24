@@ -133,6 +133,8 @@ fn watts(ftp: u16, fraction: f64) -> u16 {
 mod tests {
     use std::path::Path;
 
+    use proptest::prelude::*;
+
     use super::*;
     use crate::workout::workout_parser::WorkoutParser;
 
@@ -344,6 +346,87 @@ mod tests {
         assert_eq!(watts(250, 0.605), 151);
     }
 
+    proptest! {
+        #[test]
+        fn segments_are_contiguous_and_non_empty(
+            blocks in prop::collection::vec(any_block(), 0..12),
+            ftp in any::<u16>(),
+        ) {
+            let plan = WorkoutPlan::new(&blocks, ftp);
+            let segments = plan.segments();
+
+            if let Some(first) = segments.first() {
+                prop_assert_eq!(first.start, Duration::ZERO);
+            }
+            for segment in segments {
+                prop_assert!(segment.start < segment.end);
+            }
+            for pair in segments.windows(2) {
+                prop_assert_eq!(pair[0].end, pair[1].start);
+            }
+        }
+
+        #[test]
+        fn total_is_the_sum_of_the_block_durations(
+            blocks in prop::collection::vec(realistic_block(), 0..12),
+            ftp in 50..=500u16,
+        ) {
+            let plan = WorkoutPlan::new(&blocks, ftp);
+
+            let expected: u64 = blocks.iter().map(duration_ms).sum();
+            prop_assert_eq!(plan.total(), Duration::from_millis(expected));
+        }
+
+        #[test]
+        fn ramp_steps_move_toward_the_end_value(
+            duration_ms in 1_000..=3_600_000u64,
+            power_low in 0.0..2.0f64,
+            power_high in 0.0..2.0f64,
+            ftp in 50..=500u16,
+        ) {
+            let block = Block::Ramp { duration_ms, power_low, power_high };
+            let (low, high) = (watts(ftp, power_low), watts(ftp, power_high));
+
+            let plan = WorkoutPlan::new(&[block], ftp);
+            let steps = powers(&plan);
+
+            prop_assert_eq!(steps.first(), Some(&low));
+            for pair in steps.windows(2) {
+                prop_assert_eq!(pair[0].abs_diff(pair[1]), POWER_STEP_WIDTH);
+                prop_assert_eq!(pair[1] > pair[0], high > low);
+            }
+            let last = *steps.last().unwrap();
+            prop_assert!(last.abs_diff(high) < POWER_STEP_WIDTH);
+            prop_assert!(last.abs_diff(low) <= high.abs_diff(low));
+            prop_assert_eq!(plan.total(), Duration::from_millis(duration_ms));
+        }
+
+        #[test]
+        fn segment_at_agrees_with_a_linear_scan(
+            blocks in prop::collection::vec(realistic_block(), 0..8),
+            ftp in 50..=500u16,
+            fraction in 0.0..1.1f64,
+        ) {
+            let plan = WorkoutPlan::new(&blocks, ftp);
+            // A random time, plus every boundary and just before it, where off-by-ones hide.
+            let mut times = vec![plan.total().mul_f64(fraction)];
+            for segment in plan.segments() {
+                for boundary in [segment.start, segment.end] {
+                    times.push(boundary);
+                    times.push(boundary.saturating_sub(Duration::from_millis(1)));
+                }
+            }
+
+            for elapsed in times {
+                let expected = plan
+                    .segments()
+                    .iter()
+                    .position(|s| s.start <= elapsed && elapsed < s.end);
+                prop_assert_eq!(plan.segment_at(elapsed).map(|(i, _)| i), expected);
+            }
+        }
+    }
+
     fn assert_ramp_timing(plan: &WorkoutPlan, duration_ms: u64) {
         let segments = plan.segments();
         let n = segments.len() as u64;
@@ -375,5 +458,67 @@ mod tests {
 
     fn secs(s: u64) -> Duration {
         Duration::from_secs(s)
+    }
+
+    /** Any block, including hostile durations and powers (NaN, negative, huge). */
+    fn any_block() -> impl Strategy<Value = Block> {
+        let duration = prop_oneof![0..=3_600_000u64, any::<u64>()];
+        let power = prop_oneof![0.0..2.0f64, any::<f64>()];
+        block(duration, power)
+    }
+
+    /** Blocks up to an hour each, at up to 200 % FTP, so sums don't saturate. */
+    fn realistic_block() -> impl Strategy<Value = Block> {
+        block(0..=3_600_000u64, 0.0..2.0f64)
+    }
+
+    fn block(
+        duration: impl Strategy<Value = u64> + Clone,
+        power: impl Strategy<Value = f64> + Clone,
+    ) -> impl Strategy<Value = Block> {
+        prop_oneof![
+            (duration.clone(), power.clone())
+                .prop_map(|(duration_ms, power)| Block::SteadyState { duration_ms, power }),
+            (duration.clone(), power.clone(), power.clone()).prop_map(
+                |(duration_ms, power_low, power_high)| Block::Ramp {
+                    duration_ms,
+                    power_low,
+                    power_high,
+                }
+            ),
+            (
+                0..=20u8,
+                power.clone(),
+                duration.clone(),
+                power,
+                duration.clone()
+            )
+                .prop_map(
+                    |(repeat, on_power, on_duration_ms, off_power, off_duration_ms)| {
+                        Block::Interval {
+                            repeat,
+                            on_power,
+                            on_duration_ms,
+                            off_power,
+                            off_duration_ms,
+                        }
+                    }
+                ),
+            duration.prop_map(|duration_ms| Block::FreeRide { duration_ms }),
+        ]
+    }
+
+    fn duration_ms(block: &Block) -> u64 {
+        match block {
+            Block::SteadyState { duration_ms, .. }
+            | Block::Ramp { duration_ms, .. }
+            | Block::FreeRide { duration_ms } => *duration_ms,
+            Block::Interval {
+                repeat,
+                on_duration_ms,
+                off_duration_ms,
+                ..
+            } => u64::from(*repeat) * (on_duration_ms + off_duration_ms),
+        }
     }
 }
