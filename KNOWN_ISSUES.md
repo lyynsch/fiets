@@ -23,10 +23,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## Workout
 
-- **`<Warmup>` and `<Cooldown>` blocks are skipped.** `workout_parser.rs` only knows
-  SteadyState, Ramp, IntervalsT and FreeRide (`:68-124`) and logs other elements as unknown.
-  Zwift `.zwo` files usually start with a Warmup and end with a Cooldown (both ramps from
-  PowerLow to PowerHigh), so those workouts lose their first and last blocks.
 - **The frontend doesn't see pauses and resumes made on the trainer.** `WorkoutPage.tsx` keeps
   its own `'running' | 'paused'` state, set only by its own buttons, and the backend emits no
   event when `follow_workout` (`commands/workout.rs`) pauses the workout for the trainer. After
