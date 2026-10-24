@@ -49,7 +49,7 @@ export const WorkoutPage = () => {
   const [status, setStatus] = useState<WorkoutStatus>('idle');
   const [baseFtp, setBaseFtp] = useState(100);
 
-  // Sent by the backend when all blocks are done (WORKOUT_FINISHED in src-tauri/src/events.rs).
+  // Sent by the backend when all blocks are done (WORKOUT_FINISHED in src-tauri/src/app/events.rs).
   useEffect(() => {
     const unlisten = listen('workout_finished', () => setStatus('idle'));
     return () => {

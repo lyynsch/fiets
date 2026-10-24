@@ -85,8 +85,8 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T2.2 | [Lock-free `FitnessMachineService`, timeouts on every BLE call](#t22-lock-free-fitnessmachineservice) | T2.1 | done (e8493f5) |
 | T2.3 | [A shut-down trainer stays down](#t23-trainer-lifetime) | T1.2, T2.2 | done (bf1f682) |
 | T2.4 | [One notification dispatcher per link; detect OS reconnects](#t24-notification-dispatcher) | T2.2 | done (94b8d14) |
-| T3.1 | [Delete dead code and the crate-wide `allow`](#t31-dead-code) | Phases 1–2 | done (uncommitted) |
-| T3.2 | [App layer: move commands, channels and slot helpers](#t32-app-layer) | T3.1 | todo |
+| T3.1 | [Delete dead code and the crate-wide `allow`](#t31-dead-code) | Phases 1–2 | done (ccf1a6b) |
+| T3.2 | [App layer: move commands, channels and slot helpers](#t32-app-layer) | T3.1 | done (uncommitted) |
 | T3.3 | [Workspace crates *(optional, ask first)*](#t33-workspace-crates) | T3.2 | todo |
 | T4.1 | [Exit hook: stop the workout, release ERG, disconnect](#t41-exit-hook) | T1.3, T2.3 | todo |
 | T4.2 | [Discovery and adapter: races, timeouts, scan handling](#t42-discovery-and-adapter) | T2.2 | todo |
@@ -1557,3 +1557,30 @@ next session.
     nothing returns it; `ControlNotPermitted` covers a refused Request Control.
   - `DeviceContext.manager` is `_manager`, with the comment from step 3.
   - `workout_parser.rs` still isn't rustfmt-clean. Left as is to keep the diff small.
+- 2026-10-22 — T3.1 committed as `249706c` on `refactor/t3-1-dead-code`, PR #23 open.
+- 2026-10-24 — T3.1 squash-merged into `main` as `ccf1a6b` (#23).
+- 2026-10-22 — T3.2, uncommitted, on `refactor/t3-2-app-layer` (branched from `249706c`, since
+  PR #23 isn't merged yet). New `app/` (`channels.rs`, `emitters.rs`, `session.rs`, and
+  `error.rs`, `state.rs`, `events.rs` moved there) and `commands/` (`device.rs` moved from
+  `bluetooth/commands.rs`, `workout.rs` moved from `workout/commands.rs`, new `trainer.rs`).
+  `lib.rs` keeps only the composition root. IPC names in `generate_handler!` are unchanged.
+  The layering grep finds nothing, and verify has a new "layering" step. 153 tests, unchanged.
+  `cargo check --release`: 0 warnings. Deviations and notes:
+  - The layering grep is wider than the plan's: `\btauri\b|\b(app|commands)::`. The plan's
+    `crate::(app|commands)\b` misses grouped imports (`use crate::{\n    app::...}`), the
+    style this codebase uses. Checked with a probe file in `ride/`: the step fails.
+  - `app::session` imports `commands::workout::WorkoutAppState` for `stop_running_workout`,
+    and `commands/` imports `app/`. Both are the app layer, so that's allowed, but it is a
+    cycle between the two modules. `WorkoutAppStateInner::take_running` keeps the field private.
+  - `ConnectedFmsDevice` lives in `app/session.rs` (set by `commands/device.rs`, read by
+    `commands/trainer.rs`). T4.3 may fold it into one connection record.
+  - `manage_channels` (`app/channels.rs`) creates the channels inside `setup` and manages the
+    senders. `run()` no longer creates them before the builder.
+  - The Bluetooth init task stays in `lib.rs` `setup`. It is no emitter, and moving it alone
+    into `session.rs` would add a second `tauri::async_runtime` site outside `setup`.
+  - `session.rs` has no `shutdown` yet. T4.1 adds it with the exit hook.
+  - Docs: `CLAUDE.md`, `docs/ARCHITECTURE.md` (modules, dependency graph redrawn, "Layers" no
+    longer "intended", setup, task table, IPC table, which also had the stale count of 15
+    commands; it is 14 since T3.1), `.claude/rules/rust.md` (new "Layers" section, spawn rule),
+    the `add-tauri-command` skill, the agents, `KNOWN_ISSUES.md`, and three path comments in
+    the frontend (`App.tsx`, `WorkoutPage.tsx`, `errors.ts`).

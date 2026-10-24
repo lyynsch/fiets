@@ -9,20 +9,20 @@ use tokio::sync::mpsc::{error::TrySendError, Sender};
 use tokio::sync::{mpsc, watch, Mutex};
 
 use crate::{
-    error::{AppError, AppResult},
+    app::{
+        channels::WorkoutFinishedChannel,
+        error::{AppError, AppResult},
+        state::Slot,
+    },
     ride::{
         target::TargetSink,
         trainer::{Trainer, TrainerEvent},
     },
-    state::Slot,
-    workout::workout_parser::WorkoutParser,
-    WorkoutFinishedChannel,
-};
-
-use super::{
-    plan::WorkoutPlan,
-    runner::{Command, Phase, WorkoutHandle, WorkoutStatus},
-    workout_parser::Block,
+    workout::{
+        plan::WorkoutPlan,
+        runner::{Command, Phase, WorkoutHandle, WorkoutStatus},
+        workout_parser::{Block, WorkoutParser},
+    },
 };
 
 const LOGGER_TARGET: &str = "WorkoutCommands";
@@ -60,6 +60,13 @@ struct WorkoutTrainer {
 }
 
 impl WorkoutAppStateInner {
+    /**
+     * Takes the workout out, whether it is still active or not.
+     */
+    pub fn take_running(&mut self) -> Option<WorkoutHandle> {
+        self.running.take()
+    }
+
     /**
      * The running (or paused) workout. A workout that has ended is cleared here, so it doesn't
      * block the next one.
@@ -133,18 +140,6 @@ pub async fn pause_workout(workout_state: State<'_, WorkoutAppState>) -> AppResu
 pub async fn resume_workout(workout_state: State<'_, WorkoutAppState>) -> AppResult<()> {
     send_command(&workout_state, Command::Resume).await?;
     Ok(())
-}
-
-/**
- * Stops the running workout, if any. It sets targets on the current trainer, so this has to
- * happen before the trainer is replaced.
- */
-pub async fn stop_running_workout(workout_state: &WorkoutAppState) {
-    let handle = workout_state.lock().await.running.take();
-    if let Some(handle) = handle {
-        log::info!(target: &LOGGER_TARGET, "Stopping the workout, the trainer is replaced.");
-        handle.stop().await;
-    }
 }
 
 async fn select_blocks(
