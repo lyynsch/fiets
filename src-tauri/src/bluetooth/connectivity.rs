@@ -1,5 +1,14 @@
+use std::time::Duration;
+
 use serde::Serialize;
 use thiserror::Error;
+
+/**
+ * Bounds a connect. Connecting to a trainer that is switched off can hang (CoreBluetooth never
+ * times out), and `FitnessMachineService::connect` blocks every other connect and disconnect
+ * while it runs.
+ */
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /**
  * Failure reasons when subscribing to a peripheral's characteristic
