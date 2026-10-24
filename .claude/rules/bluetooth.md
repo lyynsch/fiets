@@ -2,6 +2,7 @@
 paths:
   - "src-tauri/src/bluetooth/**/*.rs"
   - "src-tauri/src/ride/**/*.rs"
+  - "crates/velo-ftms/**/*.rs"
 ---
 
 # Bluetooth / Fitness Machine Service (FTMS) guideline
@@ -28,8 +29,8 @@ the repo, so check them against a real trainer's bytes when in doubt.
    "Procedure Already In Progress" (§4.16.3). Serialize writes and wait for the indication.
 7. **Check the Feature characteristic** (§4.3) before using an optional op code or field, and
    read the Supported *X* Range characteristic before sending targets (clamp to min/max/increment).
-8. Keep protocol constants in `fms/uuids.rs` / `fms/control_point.rs`, byte helpers in
-   `byte_utility.rs`, and **unit-test every parser and payload builder** with literal byte arrays.
+8. Keep protocol constants in `uuids.rs` / `control_point.rs`, byte helpers in
+   `byte_utility.rs` (all in `crates/velo-ftms/src/`), and **unit-test every parser and payload builder** with literal byte arrays.
 
 ## UUIDs [GSS]
 
@@ -214,16 +215,20 @@ reconnecting, expect gaps. Drop a partially received split record on link loss.
 
 ## Where this lives in the code
 
+The protocol is the `velo-ftms` crate (`crates/velo-ftms/src/`, Tauri-free). FTMS discovery
+(`src-tauri/src/bluetooth/fms_provider.rs`) and `RideController` (`src-tauri/src/ride/`) use it.
+
 - Control point: `ControlPointCommand` (typed parameters, `to_payload`) and response parsing in
-  `fms/control_point.rs`. `ControlPointClient` (`fms/control_point_client.rs`) implements the
+  `control_point.rs`. `ControlPointClient` (`control_point_client.rs`) implements the
   "send and await response" pattern and tracks control. `FitnessMachineService` wires it to BLE
   (`BleControlPoint`) and routes indications/status to it.
-- Feature and Supported Power Range: parsed in `fms/feature.rs`, read by `RideController` on
+- Feature and Supported Power Range: parsed in `feature.rs`, read by `RideController` on
   `initialize`, which clamps power targets to the range (`PowerLimits`).
-- Tests: `fms/testing.rs::SimulatedTrainer` is a spec-checking control point server behind the
+- Tests: `testing.rs::SimulatedTrainer` is a spec-checking control point server behind the
   `ControlPointTransport` trait. Test new control point behaviour against it.
   `FitnessMachineService<FakePeripheral>` (also `testing.rs`) tests the GATT side: subscribing,
-  notification routing, link loss and reconnects.
+  notification routing, link loss and reconnects. Other crates' tests get both through the
+  `testing` feature.
 
 ## Known deviations in the current code
 

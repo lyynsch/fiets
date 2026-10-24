@@ -12,7 +12,7 @@ compile error.
 
 1. **Write the command** in `src-tauri/src/commands/<area>.rs` (`device`, `trainer`, `workout`,
    or a new file listed in `commands/mod.rs`). Commands are the app layer: `bluetooth/`,
-   `ride/` and `workout/` must not use Tauri (`devtools/verify_backend.sh` checks it):
+   `ride/` and the `crates/` must not use Tauri (`devtools/verify_backend.sh` checks it):
    ```rust
    /**
     * <What it does>

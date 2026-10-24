@@ -1,7 +1,9 @@
+use velo_ftms::fitness_machine_service::find_fms_in_peripheral;
+
 use crate::{
     bluetooth::{
         device_context::{disconnect_best_effort, try_create_context, DeviceContext},
-        fms::{fitness_machine_service::find_fms_in_peripheral, fms_provider::FmsProvider},
+        fms_provider::FmsProvider,
     },
     commands::workout::WorkoutAppState,
     ride::trainer::Trainer,

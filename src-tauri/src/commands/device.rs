@@ -1,5 +1,6 @@
 use btleplug::api::{BDAddr, Peripheral as _};
 use tauri::{AppHandle, Manager, State};
+use velo_ftms::{connectivity::ConnectionError, uuids::FITNESS_MACHINE_SERVICE_UUID};
 
 use crate::{
     app::{
@@ -8,12 +9,7 @@ use crate::{
         session::{connect_trainer, get_or_create_context, get_or_create_provider},
         state::Slot,
     },
-    bluetooth::{
-        connectivity::ConnectionError,
-        device_context::DeviceContext,
-        dto::BluetoothDevice,
-        fms::{fms_provider::FmsProvider, uuids::FITNESS_MACHINE_SERVICE_UUID},
-    },
+    bluetooth::{device_context::DeviceContext, dto::BluetoothDevice, fms_provider::FmsProvider},
     ride::trainer::Trainer,
 };
 

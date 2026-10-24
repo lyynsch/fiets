@@ -2,5 +2,16 @@
 resolver="2"
 
 members = [
-    "src-tauri"
+    "src-tauri",
+    "crates/velo-ftms",
+    "crates/velo-workout",
 ]
+
+# The app must not crash on errors: commands and background tasks return or report errors
+# instead of panicking (see .claude/rules/rust.md). Tests may unwrap (clippy.toml).
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"

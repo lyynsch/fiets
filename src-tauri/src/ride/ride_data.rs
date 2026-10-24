@@ -1,8 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-
-use crate::bluetooth::fms::{
+use velo_ftms::{
     indoor_bike_data::IndoorBikeData,
     units::{Cadence, Incline, Power, Resistance, Speed},
 };

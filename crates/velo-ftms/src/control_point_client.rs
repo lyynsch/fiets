@@ -242,8 +242,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::bluetooth::fms::control_point::{SpinDownControl, StopOrPause};
-    use crate::bluetooth::fms::testing::SimulatedTrainer;
+    use crate::control_point::{SpinDownControl, StopOrPause};
+    use crate::testing::SimulatedTrainer;
 
     #[tokio::test]
     async fn send_requests_control_first() {

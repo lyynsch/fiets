@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs the Rust backend checks (src-tauri) that must pass for the build to succeed.
+# Runs the Rust backend checks (the workspace: src-tauri and crates/) that must pass for the
+# build to succeed.
 # Usage: devtools/verify_backend.sh   (works from any directory)
 set -euo pipefail
 
@@ -28,16 +29,21 @@ echo "ok"
 
 # Only the app layer (lib.rs, app/, commands/) may use Tauri or import from app/ and commands/.
 # `(app|commands)::` also catches grouped imports such as `use crate::{\n    app::...}`.
+# The crates under crates/ can't import the app crate at all; they must not depend on Tauri.
 step "layering"
-if grep -rnE '\btauri\b|\b(app|commands)::' src-tauri/src/{bluetooth,ride,workout}; then
-    fail "bluetooth/, ride/ and workout/ must not use tauri or import from app/ or commands/."
+if grep -rnE '\btauri\b|\b(app|commands)::' src-tauri/src/{bluetooth,ride}; then
+    fail "bluetooth/ and ride/ must not use tauri or import from app/ or commands/."
+fi
+if grep -rnE '\btauri\b' crates/; then
+    fail "crates/ (velo-ftms, velo-workout) must not use or depend on tauri."
 fi
 echo "ok"
 
 step "cargo check"
 cargo check --all-targets --locked
 
-# Lints denied in src-tauri/Cargo.toml ([lints.clippy]) fail this step; other warnings don't.
+# Lints denied in the root Cargo.toml ([workspace.lints.clippy]) fail this step; other warnings
+# don't.
 step "cargo clippy"
 cargo clippy --all-targets --locked
 

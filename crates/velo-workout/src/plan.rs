@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::ride::target::Target;
+use crate::target::Target;
 
 use super::workout_parser::Block;
 
@@ -136,7 +136,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::workout::workout_parser::WorkoutParser;
+    use crate::workout_parser::WorkoutParser;
 
     #[test]
     fn intervals_alternate_on_and_off_on_one_clock() {
@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn sample_workout_is_contiguous() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/workouts/sample.xml");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/workouts/sample.xml");
         let blocks = WorkoutParser::new().parse(&path).unwrap();
 
         let plan = WorkoutPlan::new(&blocks, 250);
