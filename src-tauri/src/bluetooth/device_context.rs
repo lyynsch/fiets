@@ -3,21 +3,16 @@ use btleplug::api::{
 };
 use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
 use futures::{stream, StreamExt};
-use serde::ser::{Serialize, SerializeStruct, Serializer};
-use std::collections::{HashMap, HashSet};
-use std::iter::Map;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::AppHandle;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::{Mutex, RwLock};
 use tokio::time;
-use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
-use crate::ride::ride_data::RideData;
 use crate::state::Slot;
 
 use super::connectivity::ConnectionError;
@@ -137,7 +132,9 @@ pub struct DeviceInfo {
  */
 #[derive(Debug, Clone)]
 pub struct DeviceContext {
-    manager: Manager,
+    // Never read, but kept alive with the adapter: dropping the btleplug Manager might end the
+    // platform session, and that isn't verified.
+    _manager: Manager,
     // Not locked: btleplug's adapter is a cheap handle and every method takes &self.
     pub central: Adapter,
 
@@ -149,7 +146,7 @@ pub struct DeviceContext {
 impl DeviceContext {
     fn new(manager: Manager, central: Adapter) -> DeviceContext {
         DeviceContext {
-            manager,
+            _manager: manager,
             central,
             is_scanning: Arc::new(RwLock::new(false)),
             service_data_subs: Arc::new(Mutex::new(HashMap::new())),

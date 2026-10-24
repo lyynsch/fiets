@@ -18,10 +18,6 @@ impl<T: Clone> Slot<T> {
         *self.0.write().await = Some(value);
     }
 
-    pub async fn clear(&self) {
-        *self.0.write().await = None;
-    }
-
     /**
      * Sets or clears the value and returns the previous one, so the caller can shut it down.
      */

@@ -106,14 +106,6 @@ impl<'a> ByteReader<'a> {
     }
 }
 
-pub fn convert_to_bytes_u16(value: u16) -> [u8; 2] {
-    value.to_le_bytes()
-}
-
-pub fn convert_to_bytes_i16(value: i16) -> [u8; 2] {
-    value.to_le_bytes()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,6 +1,5 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-#![cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
 
 mod bluetooth;
 mod error;
@@ -14,13 +13,13 @@ use std::sync::Arc;
 use bluetooth::{
     commands::{
         connect_to_device, create_fms_for_connected_device, get_connected_fms_device,
-        get_fms_devices, replace_trainer, start_fms_device_listener, stop_fms_device_listener,
+        get_fms_devices, start_fms_device_listener, stop_fms_device_listener,
         ConnectedFmsDevice,
     },
     device_context::{get_or_create_context, DeviceContext, DeviceInfo},
     device_list::DeviceList,
     dto::BluetoothDevice,
-    fms::{fitness_machine_service::find_fitness_machine_service, fms_provider::FmsProvider},
+    fms::fms_provider::FmsProvider,
 };
 use error::{AppError, AppResult};
 use events::{APP_ERROR, DEVICE_INFO, RIDE_DATA, WORKOUT_FINISHED};
@@ -41,8 +40,8 @@ use tauri::{Emitter as _, Manager, State};
 use tauri_plugin_log::{self, Target, TargetKind};
 
 use workout::commands::{
-    parse_workout, pause_workout, resume_workout, start_workout, stop_running_workout,
-    stop_workout, WorkoutAppState, WorkoutAppStateInner,
+    parse_workout, pause_workout, resume_workout, start_workout,
+    stop_workout, WorkoutAppStateInner,
 };
 
 /**
@@ -72,34 +71,6 @@ async fn stop_emit_ibd(trainer: State<'_, Slot<Trainer>>) -> AppResult<()> {
 async fn set_target_power(power: u16, trainer: State<'_, Slot<Trainer>>) -> AppResult<()> {
     let trainer = trainer.get().await.ok_or(AppError::NoTrainer)?;
     trainer.targets.set(ride::target::Target::Power(power));
-    Ok(())
-}
-
-/**
- * Looks for a fitness machine among the known peripherals and sets it up as the trainer.
- */
-#[tauri::command(async)]
-async fn init_fms(
-    device_context: State<'_, Slot<DeviceContext>>,
-    ride_data: State<'_, RideDataChannel>,
-    app_errors: State<'_, AppErrorChannel>,
-    trainer: State<'_, Slot<Trainer>>,
-    workout_state: State<'_, WorkoutAppState>,
-) -> AppResult<()> {
-    let device_context = get_or_create_context(&device_context).await?;
-    let fms = find_fitness_machine_service(&device_context).await?;
-
-    // Stopped first, so the workout doesn't set targets while the new trainer requests control.
-    // Its final Free target can still overlap the setup (KNOWN_ISSUES).
-    stop_running_workout(&workout_state).await;
-    let new_trainer = Trainer::setup(
-        fms,
-        ride_data.sender.clone(),
-        app_errors.trainer_errors(),
-    )
-    .await?;
-    replace_trainer(&trainer, &workout_state, Some(new_trainer)).await;
-    log::info!("Successfully initialized fms");
     Ok(())
 }
 
@@ -290,7 +261,6 @@ pub fn run() {
             set_target_power,
             connect_to_device,
             get_connected_fms_device,
-            init_fms,
             start_fms_device_listener,
             stop_fms_device_listener,
             parse_workout,

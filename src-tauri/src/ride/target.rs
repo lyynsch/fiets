@@ -390,7 +390,7 @@ mod tests {
                 return Ok(());
             }
             *failures -= 1;
-            Err(RideControllerError::SettingTargetError)
+            Err(RideControllerError::NotInitialized)
         }
     }
 

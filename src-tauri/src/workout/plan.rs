@@ -70,6 +70,7 @@ impl WorkoutPlan {
         plan
     }
 
+    #[cfg(test)]
     pub fn segments(&self) -> &[Segment] {
         &self.segments
     }

@@ -1,10 +1,9 @@
 use crate::bluetooth::connectivity::ConnectionError;
-use crate::bluetooth::device_context::{self, get_or_create_context, DeviceContext, DeviceInfo};
+use crate::bluetooth::device_context::{get_or_create_context, DeviceContext, DeviceInfo};
 use crate::error::{AppError, AppResult};
 use crate::state::Slot;
-use btleplug::api::CentralEvent;
 use std::sync::Arc;
-use tokio::sync::mpsc::{channel, Receiver, Sender};
+use tokio::sync::mpsc::{channel, Sender};
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 

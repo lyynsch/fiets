@@ -60,7 +60,7 @@ src/
 Data flow: frontend `invoke`s a command, which reads services from `tauri::State`. Everything is
 managed once in `setup`. Services that may be missing or replaced live in a `Slot<T>`:
 `DeviceContext` and `FmsProvider` (created on first use, retried if Bluetooth is unavailable),
-`ConnectedFmsDevice`, and `Trainer` (set by `create_fms_for_connected_device` / `init_fms`).
+`ConnectedFmsDevice`, and `Trainer` (set by `create_fms_for_connected_device`).
 Streaming data goes through tokio `mpsc` channels to an
 emitter task in `lib.rs`, which calls `handle.emit(EVENT, payload)`. The frontend `listen`s.
 
