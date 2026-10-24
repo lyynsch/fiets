@@ -4,6 +4,8 @@ use btleplug::api::{
 use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
 use futures::{stream, StreamExt};
 use std::collections::HashMap;
+use std::fmt::Display;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::Sender;
@@ -12,16 +14,40 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::connectivity::ConnectionError;
+use super::connectivity::{ConnectionError, CONNECT_TIMEOUT};
 
 static CONTEXT_LOGGER_TARGET: &str = "DeviceContext";
 
 /**
+ * Bounds creating the manager and finding the adapter. Both talk to the platform's Bluetooth
+ * service (D-Bus on Linux), and the context's slot is locked while they run.
+ */
+const CREATE_TIMEOUT: Duration = Duration::from_secs(5);
+/** Bounds starting and stopping a scan and getting the adapter's event stream. */
+const SCAN_TIMEOUT: Duration = Duration::from_secs(5);
+/** Bounds the best-effort disconnect after a connect timed out. */
+const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/** How long `get_devices` scans before listing what it found. */
+const GET_DEVICES_SCAN_TIME: Duration = Duration::from_secs(8);
+
+/**
  * Try creating a device context with a bluetooth manager and the first central adapter.
+ * Gives up after `CREATE_TIMEOUT`.
  */
 pub async fn try_create_context() -> Result<DeviceContext, ConnectionError> {
     log::debug!(target: &CONTEXT_LOGGER_TARGET, "Creating bluetooth context.");
 
+    time::timeout(CREATE_TIMEOUT, create_context())
+        .await
+        .unwrap_or_else(|_| {
+            log::error!(target: &CONTEXT_LOGGER_TARGET, "Creating the bluetooth context timed out.");
+            Err(ConnectionError::ManagerUnavailable(String::from(
+                "the Bluetooth service did not respond in time",
+            )))
+        })
+}
+
+async fn create_context() -> Result<DeviceContext, ConnectionError> {
     let manager = Manager::new().await.map_err(|e| {
         log::error!(target: &CONTEXT_LOGGER_TARGET, "Could not create bluetooth manager: {e}");
         ConnectionError::ManagerUnavailable(e.to_string())
@@ -125,7 +151,7 @@ pub struct DeviceContext {
     // Not locked: btleplug's adapter is a cheap handle and every method takes &self.
     pub central: Adapter,
 
-    is_scanning: Arc<RwLock<bool>>,
+    scan: Arc<ScanState>,
     service_data_subs: Arc<Mutex<HashMap<String, Sender<DeviceInfo>>>>,
     event_token: Arc<RwLock<CancellationToken>>,
 }
@@ -135,83 +161,51 @@ impl DeviceContext {
         DeviceContext {
             _manager: manager,
             central,
-            is_scanning: Arc::new(RwLock::new(false)),
+            scan: Arc::new(ScanState::default()),
             service_data_subs: Arc::new(Mutex::new(HashMap::new())),
             event_token: Arc::new(RwLock::new(CancellationToken::new())),
         }
     }
 
     /**
-     * Start scanning for devices.
+     * Start scanning for devices. Each successful call needs one `stop_scan`: the adapter
+     * scans until the last caller stopped (see `ScanState`).
      */
-    pub async fn start_scan(&self) -> Result<(), ConnectionError> {
-        let is_scanning = self.is_scanning.read().await;
-        if *is_scanning {
-            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Already scanning, exiting early");
-            return Ok(());
-        }
-        drop(is_scanning);
-
-        match self.central.start_scan(ScanFilter::default()).await {
-            Ok(_) => {
-                log::debug!(target: &CONTEXT_LOGGER_TARGET, "Central adapter started scanning");
-                let mut is_scanning = self.is_scanning.write().await;
-                *is_scanning = true;
-                drop(is_scanning);
-                Ok(())
-            }
-            Err(e) => {
-                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Starting the scan failed: {e}");
-                Err(ConnectionError::StartScanFailed)
-            }
-        }
+    async fn start_scan(&self) -> Result<(), ConnectionError> {
+        self.scan
+            .start(|| self.central.start_scan(ScanFilter::default()))
+            .await
     }
 
     /**
-     * Stop scanning for devices.
+     * Ends one `start_scan`.
      */
-    pub async fn stop_scan(&self) -> Result<(), ConnectionError> {
-        let is_scanning = self.is_scanning.read().await;
-        if !*is_scanning {
-            return Ok(());
-        }
-        drop(is_scanning);
-
-        match self.central.stop_scan().await {
-            Ok(_) => {
-                log::debug!(target: &CONTEXT_LOGGER_TARGET, "Central adapter stopped scanning.");
-                let mut is_scanning = self.is_scanning.write().await;
-                *is_scanning = false;
-                drop(is_scanning);
-                Ok(())
-            }
-            Err(e) => {
-                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Stopping the scan failed: {e}");
-                Err(ConnectionError::StopScanFailed)
-            }
-        }
+    async fn stop_scan(&self) -> Result<(), ConnectionError> {
+        self.scan.stop(|| self.central.stop_scan()).await
     }
 
     /**
      * Get a list of available devices. The elements in this list can change.
+     * Scans for `GET_DEVICES_SCAN_TIME` first, then ends its scan.
      * TODO: dont sleep
      */
     pub async fn get_devices(&self) -> Result<Vec<Peripheral>, ConnectionError> {
-        match self.start_scan().await {
-            Ok(_) => {
-                time::sleep(Duration::from_secs(8)).await;
-                match self.central.peripherals().await {
-                    Ok(peripherals) => {
-                        log::info!(target: &CONTEXT_LOGGER_TARGET, "Found peripherals: {:?}", peripherals.len());
-                        Ok(peripherals)
-                    }
-                    Err(_) => {
-                        log::warn!(target: &CONTEXT_LOGGER_TARGET, "Getting peripherals failed.");
-                        Err(ConnectionError::GettingPeripheralsFailed)
-                    }
-                }
+        self.start_scan().await?;
+        time::sleep(GET_DEVICES_SCAN_TIME).await;
+        let peripherals = self.central.peripherals().await;
+        if let Err(e) = self.stop_scan().await {
+            log::warn!(target: &CONTEXT_LOGGER_TARGET, "Could not stop scanning: {e}");
+        }
+
+        match peripherals {
+            Ok(peripherals) => {
+                log::info!(target: &CONTEXT_LOGGER_TARGET, "Found peripherals: {:?}", peripherals.len());
+                Ok(peripherals)
             }
-            Err(e) => Err(e),
+            Err(_) => {
+                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Getting peripherals failed.");
+                Err(ConnectionError::GettingPeripheralsFailed)
+            }
         }
     }
 
@@ -244,7 +238,8 @@ impl DeviceContext {
     }
 
     /**
-     * Connect to a device using its local name
+     * Connect to a device using its local name. Gives up after `CONNECT_TIMEOUT` and then
+     * disconnects, since dropping the connect doesn't cancel the OS connect on every platform.
      */
     pub async fn try_connect_to_device_by_name(
         &self,
@@ -270,14 +265,22 @@ impl DeviceContext {
             };
 
             if local_name.is_some_and(|name| name.eq_ignore_ascii_case(device_name)) {
-                match p.connect().await {
-                    Ok(_) => {
+                match time::timeout(CONNECT_TIMEOUT, p.connect()).await {
+                    Ok(Ok(_)) => {
                         log::info!(target: &CONTEXT_LOGGER_TARGET, "Connected to device {device_name}");
                         return Ok(p);
                     }
-                    Err(e) => {
+                    Ok(Err(e)) => {
                         log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to connect to device {device_name}, reason: {:?}", e);
                         return Err(ConnectionError::DeviceConnectionFailed);
+                    }
+                    Err(_) => {
+                        log::warn!(target: &CONTEXT_LOGGER_TARGET, "Connecting to device {device_name} timed out");
+                        if let Ok(Err(e)) = time::timeout(DISCONNECT_TIMEOUT, p.disconnect()).await
+                        {
+                            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Disconnecting after the timeout failed: {e}");
+                        }
+                        return Err(ConnectionError::Timeout);
                     }
                 }
             }
@@ -309,10 +312,9 @@ impl DeviceContext {
         let consumers: Vec<Sender<DeviceInfo>> = subs.clone().into_values().collect();
         drop(subs);
 
-        let mut events = self
-            .central
-            .events()
+        let mut events = time::timeout(SCAN_TIMEOUT, self.central.events())
             .await
+            .map_err(|_| ConnectionError::Timeout)?
             .map_err(|e| ConnectionError::Unknown(e.to_string()))?;
 
         if let Err(e) = self.start_scan().await {
@@ -354,6 +356,207 @@ impl DeviceContext {
 
         if let Err(e) = self.stop_scan().await {
             log::warn!(target: &CONTEXT_LOGGER_TARGET, "Could not stop scanning: {e}");
+        }
+    }
+}
+
+/**
+ * Counts the callers that need the adapter to scan. Discovery and `get_devices` can overlap,
+ * and one must not stop the other's scan, so the adapter scans from the first `start` until
+ * the last `stop`. The lock is held across the adapter call, so starts and stops can't
+ * interleave with it, and the call is bounded by `SCAN_TIMEOUT`.
+ */
+#[derive(Debug, Default)]
+struct ScanState {
+    users: Mutex<usize>,
+}
+
+impl ScanState {
+    /**
+     * Adds a user, and starts the scan with `start_scan` if it is the first. A failed start
+     * adds no user.
+     */
+    async fn start<Fut, E>(&self, start_scan: impl FnOnce() -> Fut) -> Result<(), ConnectionError>
+    where
+        Fut: Future<Output = Result<(), E>>,
+        E: Display,
+    {
+        let mut users = self.users.lock().await;
+        if *users == 0 {
+            match time::timeout(SCAN_TIMEOUT, start_scan()).await {
+                Ok(Ok(())) => {
+                    log::debug!(target: &CONTEXT_LOGGER_TARGET, "Central adapter started scanning")
+                }
+                Ok(Err(e)) => {
+                    log::warn!(target: &CONTEXT_LOGGER_TARGET, "Starting the scan failed: {e}");
+                    return Err(ConnectionError::StartScanFailed);
+                }
+                Err(_) => {
+                    log::warn!(target: &CONTEXT_LOGGER_TARGET, "Starting the scan timed out");
+                    return Err(ConnectionError::Timeout);
+                }
+            }
+        }
+        *users += 1;
+        Ok(())
+    }
+
+    /**
+     * Removes a user, and stops the scan with `stop_scan` if it was the last. The user is
+     * removed even if stopping fails, so the next `start` starts the scan again. Does nothing
+     * without users.
+     */
+    async fn stop<Fut, E>(&self, stop_scan: impl FnOnce() -> Fut) -> Result<(), ConnectionError>
+    where
+        Fut: Future<Output = Result<(), E>>,
+        E: Display,
+    {
+        let mut users = self.users.lock().await;
+        if *users == 0 {
+            return Ok(());
+        }
+        *users -= 1;
+        if *users > 0 {
+            return Ok(());
+        }
+
+        match time::timeout(SCAN_TIMEOUT, stop_scan()).await {
+            Ok(Ok(())) => {
+                log::debug!(target: &CONTEXT_LOGGER_TARGET, "Central adapter stopped scanning.");
+                Ok(())
+            }
+            Ok(Err(e)) => {
+                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Stopping the scan failed: {e}");
+                Err(ConnectionError::StopScanFailed)
+            }
+            Err(_) => {
+                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Stopping the scan timed out");
+                Err(ConnectionError::Timeout)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::time::Instant;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_scan_runs_from_the_first_start_to_the_last_stop() {
+        let scan = ScanState::default();
+        let adapter = FakeAdapter::default();
+
+        scan.start(|| adapter.start()).await.unwrap();
+        scan.start(|| adapter.start()).await.unwrap();
+        scan.stop(|| adapter.stop()).await.unwrap();
+        assert_eq!(adapter.calls(), (1, 0));
+
+        scan.stop(|| adapter.stop()).await.unwrap();
+        assert_eq!(adapter.calls(), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_stop_without_users_does_nothing() {
+        let scan = ScanState::default();
+        let adapter = FakeAdapter::default();
+
+        scan.stop(|| adapter.stop()).await.unwrap();
+
+        assert_eq!(adapter.calls(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_adds_no_user() {
+        let scan = ScanState::default();
+        let adapter = FakeAdapter::default();
+
+        let failed = scan.start(|| async { Err("adapter off") }).await;
+        scan.start(|| adapter.start()).await.unwrap();
+        scan.stop(|| adapter.stop()).await.unwrap();
+
+        assert_eq!(failed, Err(ConnectionError::StartScanFailed));
+        assert_eq!(adapter.calls(), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_failed_stop_still_removes_the_user() {
+        let scan = ScanState::default();
+        let adapter = FakeAdapter::default();
+        scan.start(|| adapter.start()).await.unwrap();
+
+        let failed = scan.stop(|| async { Err("adapter off") }).await;
+        scan.start(|| adapter.start()).await.unwrap();
+
+        assert_eq!(failed, Err(ConnectionError::StopScanFailed));
+        assert_eq!(adapter.calls(), (2, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_start_times_out_and_adds_no_user() {
+        let scan = ScanState::default();
+        let adapter = FakeAdapter::default();
+        let start = Instant::now();
+
+        let result = scan.start(std::future::pending::<Result<(), &str>>).await;
+
+        assert_eq!(result, Err(ConnectionError::Timeout));
+        assert_eq!(start.elapsed(), SCAN_TIMEOUT);
+        scan.start(|| adapter.start()).await.unwrap();
+        assert_eq!(adapter.calls(), (1, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_waits_for_a_start_in_progress() {
+        let scan = Arc::new(ScanState::default());
+        let adapter = Arc::new(FakeAdapter::default());
+        let starting = tokio::spawn({
+            let (scan, adapter) = (scan.clone(), adapter.clone());
+            async move {
+                scan.start(|| async move {
+                    time::sleep(Duration::from_secs(1)).await;
+                    adapter.start().await
+                })
+                .await
+            }
+        });
+        tokio::task::yield_now().await;
+
+        scan.stop(|| adapter.stop()).await.unwrap();
+
+        starting.await.unwrap().unwrap();
+        // The stop came after the start, so the scan is off again.
+        assert_eq!(adapter.calls(), (1, 1));
+    }
+
+    /**
+     * Counts scan starts and stops, which always succeed.
+     */
+    #[derive(Debug, Default)]
+    struct FakeAdapter {
+        starts: AtomicUsize,
+        stops: AtomicUsize,
+    }
+
+    impl FakeAdapter {
+        async fn start(&self) -> Result<(), &'static str> {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn stop(&self) -> Result<(), &'static str> {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn calls(&self) -> (usize, usize) {
+            (
+                self.starts.load(Ordering::SeqCst),
+                self.stops.load(Ordering::SeqCst),
+            )
         }
     }
 }

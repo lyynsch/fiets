@@ -88,8 +88,8 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T3.1 | [Delete dead code and the crate-wide `allow`](#t31-dead-code) | Phases 1–2 | done (ccf1a6b) |
 | T3.2 | [App layer: move commands, channels and slot helpers](#t32-app-layer) | T3.1 | done (8792ec1) |
 | T3.3 | [Workspace crates *(optional, ask first)*](#t33-workspace-crates) | T3.2 | todo |
-| T4.1 | [Exit hook: stop the workout, release ERG, disconnect](#t41-exit-hook) | T1.3, T2.3 | done (uncommitted) |
-| T4.2 | [Discovery and adapter: races, timeouts, scan handling](#t42-discovery-and-adapter) | T2.2 | todo |
+| T4.1 | [Exit hook: stop the workout, release ERG, disconnect](#t41-exit-hook) | T1.3, T2.3 | done (6772afd) |
+| T4.2 | [Discovery and adapter: races, timeouts, scan handling](#t42-discovery-and-adapter) | T2.2 | done (uncommitted) |
 | T4.3 | [One connection record *(optional, ask first)*](#t43-one-connection-record) | T3.2 | todo |
 | T5.1 | [Parser coverage; Warmup/Cooldown blocks](#t51-parser-coverage) | – | todo |
 | T5.2 | [Property tests *(optional, ask first: new dev-dependency)*](#t52-property-tests) | T1.1 | todo |
@@ -1608,3 +1608,32 @@ next session.
     `KNOWN_ISSUES.md` for T4.3.
   - Docs: `CLAUDE.md`, `docs/ARCHITECTURE.md` (module tree, App setup step 7, the Reset step in
     `Trainer::shutdown`), `KNOWN_ISSUES.md`.
+- 2026-10-24 — T4.1 squash-merged into `main` as `6772afd` (#25).
+- 2026-10-24 — T4.2, uncommitted, on `fix/t4-2-discovery-and-adapter`. 162 tests (6 new, all
+  for `ScanState`). `cargo check --release` and `--all-targets`: 0 warnings. Not tested with a
+  real adapter or trainer. Per step:
+  1. `FmsProvider.token` is one tokio `Mutex`, held for the whole start and stop; the token is
+     set only after the listener started. Lock order `token`, then `device_context`. Checked by
+     reading only (`FmsProvider` needs a btleplug adapter).
+  2. **Deviation:** `ScanState` is a `Mutex<usize>` counting users, not a `Mutex<bool>`. With
+     a bool, step 3's "stop the scan if this call started it" breaks discovery: when
+     discovery starts while `get_devices` scans, it finds the scan running, and
+     `get_devices` then stops it under discovery. Now the adapter scans from the first start
+     to the last stop. The lock is held across the adapter call, which is bounded by
+     `SCAN_TIMEOUT` (5 s). A failed start adds no user. A failed stop still removes one.
+     `start_scan`/`stop_scan` are private now (only `DeviceContext` called them). Tested with
+     paused time against closures.
+  3. `get_devices` ends its scan after the 8 s window (`GET_DEVICES_SCAN_TIME`). Covered through
+     `ScanState`, and the call itself checked by reading only.
+  4. The emitter uses `FitnessMachineService::is_link_up` (the link has a session), the old
+     private `has_session`, now public and used everywhere. Existing session tests cover it.
+  5. `try_create_context` bounds `Manager::new` and listing adapters together by
+     `CREATE_TIMEOUT` (5 s). Reading only.
+  6. `try_connect_to_device_by_name` bounds `connect` by `CONNECT_TIMEOUT`, then disconnects
+     as a best effort (5 s), and returns `ConnectionError::Timeout`. `CONNECT_TIMEOUT` moved to
+     `bluetooth/connectivity.rs`, since `bluetooth/` must not import `fms/`. Reading only.
+  - Also bounded: the adapter's `events()` in `start_event_listener` (`SCAN_TIMEOUT`).
+  - Not done: the KNOWN_ISSUES entry about a link that drops and comes back within one
+    supervisor check named T4.2 as a candidate, but no step covers it. Still open.
+  - Docs: `docs/ARCHITECTURE.md` (Synchronization, task table line numbers), `KNOWN_ISSUES.md`
+    (two entries deleted), `CLAUDE.md` (test list).

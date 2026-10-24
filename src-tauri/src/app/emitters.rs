@@ -58,7 +58,7 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
         let mut devices = DeviceList::new();
         while let Some(info) = device_info.recv().await {
             let trainer = device_info_handle.state::<Slot<Trainer>>().get().await;
-            let is_connected = is_trainer_device(trainer.as_ref(), &info.id).await;
+            let is_connected = is_trainer_device(trainer.as_ref(), &info.id);
             let device = BluetoothDevice::new(info.name, is_connected, info.address);
             if !devices.update(info.id, device) {
                 continue;
@@ -72,12 +72,13 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
 }
 
 /**
- * Whether the peripheral is the one the trainer is connected to.
+ * Whether the peripheral is the one the trainer is connected to. Runs for every advertisement,
+ * so it uses the FMS's cached link state instead of asking the peripheral.
  */
-async fn is_trainer_device(trainer: Option<&Trainer>, id: &PeripheralId) -> bool {
+fn is_trainer_device(trainer: Option<&Trainer>, id: &PeripheralId) -> bool {
     let Some(trainer) = trainer else {
         return false;
     };
 
-    trainer.fms.peripheral_id() == *id && trainer.fms.is_connected().await
+    trainer.fms.peripheral_id() == *id && trainer.fms.is_link_up()
 }

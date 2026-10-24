@@ -89,7 +89,8 @@ emitter task (`app/emitters.rs`), which calls `handle.emit(EVENT, payload)`. The
 - Unit tests cover error, state, workout parser, workout plan, ride data, the workout runner
   and command logic (against a recording `TargetSink`, paused tokio time), the target writer
   (against a fake `TrainerControl`), the link
-  supervisor (reconnect/backoff against a fake `Link`), and the
+  supervisor (reconnect/backoff against a fake `Link`), scan start/stop counting
+  (`device_context.rs::ScanState`), and the
   FTMS protocol (`bluetooth/fms/`: Indoor Bike Data, control point payloads/responses, status,
   advertisement, byte helpers). Control point behaviour is tested against
   `fms/testing.rs::SimulatedTrainer`, a spec-checking server double behind the
