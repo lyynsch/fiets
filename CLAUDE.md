@@ -36,14 +36,14 @@ src-tauri/src/
   app/             the app layer, with commands/ the only code that uses Tauri:
                    channels.rs (mpsc channel structs managed as state), emitters.rs (tasks that
                    emit channel messages as events), session.rs (get_or_create_context/
-                   _provider, set_up_trainer, replace_trainer, stop_running_workout,
+                   _provider, connect_trainer, replace_trainer, stop_running_workout,
                    shutdown),
                    error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>),
                    events.rs (event-name constants: RIDE_DATA, DEVICE_INFO, APP_ERROR,
                    WORKOUT_FINISHED)
-  commands/        #[tauri::command]s: device.rs (scan, connect), trainer.rs (set up the
-                   trainer, POC ride data/power), workout.rs (parse/start/stop/pause/resume,
-                   WorkoutAppState)
+  commands/        #[tauri::command]s: device.rs (scan, connect, which also sets up the
+                   trainer), trainer.rs (POC ride data/power), workout.rs
+                   (parse/start/stop/pause/resume, WorkoutAppState)
   bluetooth/       BLE discovery/connection (DeviceContext), FMS protocol (fms/: control point,
                    indoor bike data parsing, UUIDs)
   ride/            RideDataProvider (streams IndoorBikeData -> RideData via mpsc channel),
@@ -66,10 +66,10 @@ src/
 ```
 
 Data flow: frontend `invoke`s a command (`commands/`), which reads services from `tauri::State`
-and leaves orchestration across services (setting up or replacing the trainer) to
+and leaves orchestration across services (connecting, setting up or replacing the trainer) to
 `app/session.rs`. Everything is managed once in `setup`. Services that may be missing or replaced live in a `Slot<T>`:
 `DeviceContext` and `FmsProvider` (created on first use, retried if Bluetooth is unavailable),
-`ConnectedFmsDevice`, and `Trainer` (set by `create_fms_for_connected_device`).
+and `Trainer` (set by `connect_to_device`, the only record of the connected device).
 Streaming data goes through tokio `mpsc` channels to an
 emitter task (`app/emitters.rs`), which calls `handle.emit(EVENT, payload)`. The frontend
 `listen`s. Only `lib.rs`, `app/` and `commands/` may use Tauri or `AppError`;

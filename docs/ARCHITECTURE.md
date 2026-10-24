@@ -53,16 +53,15 @@ src-tauri/src/
     channels.rs           RideDataChannel, DeviceInfoChannel, AppErrorChannel,
                           WorkoutFinishedChannel; manage_channels (creates and manages them)
     emitters.rs           spawn_emitters: one task per channel that emits to the frontend
-    session.rs            get_or_create_context/_provider, set_up_trainer, replace_trainer,
-                          stop_running_workout, shutdown (exit hook), ConnectedFmsDevice
+    session.rs            get_or_create_context/_provider, connect_trainer, replace_trainer,
+                          stop_running_workout, shutdown (exit hook)
     error.rs              AppError / AppResult, serialized as { kind, message }
     state.rs              Slot<T>: replaceable, possibly-empty service
     events.rs             event name constants
   commands/               #[tauri::command]s, thin: read state, call app/ and the services
     device.rs             get_fms_devices, start/stop_fms_device_listener, connect_to_device,
                           get_connected_fms_device
-    trainer.rs            create_fms_for_connected_device, start/stop_emit_ibd (POC),
-                          set_target_power (POC)
+    trainer.rs            start/stop_emit_ibd (POC), set_target_power (POC)
     workout.rs            parse/start/stop/pause/resume_workout, WorkoutAppState, WorkoutError,
                           follow_workout (the per-workout task)
   bluetooth/
@@ -164,13 +163,12 @@ backend plan.
      finished, ride data, device info) on the receivers.
    - Spawns a one-shot task that creates the `DeviceContext`. On failure it sends an
      `AppError` to the error channel and the next Bluetooth command retries.
-5. `.invoke_handler(generate_handler![...])` registers 14 commands.
+5. `.invoke_handler(generate_handler![...])` registers 13 commands.
 6. `.build(generate_context!())`. An error is logged and the process exits with code 1.
 7. `app.run(...)` with the exit hook: on `RunEvent::Exit`, `on_exit` blocks the main thread on
    `session::shutdown` for at most 3 s (`EXIT_TIMEOUT`). It stops the running workout, shuts
    the trainer down with `disconnect = true` (which sends Reset, see below) and stops
-   discovery. The main thread is outside the runtime there, so `block_on` is allowed. A peripheral
-   picked with `connect_to_device` but without a trainer yet isn't disconnected.
+   discovery. The main thread is outside the runtime there, so `block_on` is allowed.
 
 Tasks spawned in `setup`, including `spawn_emitters`, use `tauri::async_runtime::spawn`. `setup` runs on the main thread
 outside a tokio context, so `tokio::spawn` would panic there. Everywhere else (commands and the
@@ -186,12 +184,11 @@ of the same type).
 |---|---|---|---|
 | `Slot<DeviceContext>` | lazy, retried | `get_or_create_context` (setup task, any BLE command) | BLE commands |
 | `Slot<FmsProvider>` | lazy, retried | `get_or_create_provider` | `start/stop_fms_device_listener` |
-| `Slot<ConnectedFmsDevice>` | replaced | `connect_to_device` | `create_fms_for_connected_device` |
-| `Slot<Trainer>` | replaced / cleared | `create_fms_for_connected_device`; cleared by `connect_to_device`, all through `replace_trainer` | ride and workout commands, `get_fms_devices`, device info emitter |
+| `Slot<Trainer>` | replaced / cleared | `connect_to_device` (cleared first, then set), through `replace_trainer`. The only record of the connected device. | ride and workout commands, `get_fms_devices`, device info emitter |
 | `WorkoutAppState` = `Mutex<WorkoutAppStateInner>` | fixed | `parse_workout`, `start_workout`, `stop_workout` | workout commands |
-| `RideDataChannel` | fixed | setup | `create_fms_for_connected_device` |
+| `RideDataChannel` | fixed | setup | `connect_to_device` |
 | `DeviceInfoChannel` | fixed | setup | `start_fms_device_listener` |
-| `AppErrorChannel` | fixed | setup | `create_fms_for_connected_device` (the trainer's `ErrorSink`) |
+| `AppErrorChannel` | fixed | setup | `connect_to_device` (the trainer's `ErrorSink`) |
 | `WorkoutFinishedChannel` | fixed | setup | `start_workout` |
 
 ### `Slot<T>` (`app/state.rs`)
@@ -377,12 +374,13 @@ sequenceDiagram
     E->>E: update DeviceList (name, address, is_connected)
     E-->>UI: fms_devices_updated (only if the list changed)
     UI->>Cmd: connect_to_device(name)
+    Note over Cmd: session::connect_trainer
     Cmd->>T: replace_trainer(None) (stop workout, shut down + disconnect old trainer)
     Cmd->>DC: try_connect_to_device_by_name
-    Cmd->>Cmd: Slot<ConnectedFmsDevice>.set(peripheral)
-    UI->>Cmd: create_fms_for_connected_device
     Cmd->>Cmd: discover services, find FMS + control point
-    Cmd->>T: set_up_trainer: stop workout, Trainer::setup(fms) (request control), replace_trainer(new)
+    Cmd->>Cmd: Trainer::setup(fms) (request control)
+    Cmd->>T: replace_trainer(new)
+    Note over Cmd: no FMS or setup failed: disconnect_best_effort, return the error
 ```
 
 ### Ride data
@@ -501,8 +499,7 @@ recording sink under paused tokio time.
 | `get_fms_devices` | device | – | `BluetoothDevice[]` | yes |
 | `start_fms_device_listener` | device | – | – | yes |
 | `stop_fms_device_listener` | device | – | – | yes |
-| `connect_to_device` | device | `name` | – | yes |
-| `create_fms_for_connected_device` | trainer | – | – | yes |
+| `connect_to_device` | device | `name` (connects and sets up the trainer) | – | yes |
 | `get_connected_fms_device` | device | – | `BluetoothDevice` | no |
 | `start_emit_ibd` / `stop_emit_ibd` | trainer (POC) | – | – | no |
 | `set_target_power` | trainer (POC) | `power` (returns at once, failures as `APP_ERROR`) | – | no |
