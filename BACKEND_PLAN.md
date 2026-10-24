@@ -89,9 +89,9 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T3.2 | [App layer: move commands, channels and slot helpers](#t32-app-layer) | T3.1 | done (8792ec1) |
 | T3.3 | [Workspace crates *(optional, ask first)*](#t33-workspace-crates) | T3.2 | todo |
 | T4.1 | [Exit hook: stop the workout, release ERG, disconnect](#t41-exit-hook) | T1.3, T2.3 | done (6772afd) |
-| T4.2 | [Discovery and adapter: races, timeouts, scan handling](#t42-discovery-and-adapter) | T2.2 | done (uncommitted) |
+| T4.2 | [Discovery and adapter: races, timeouts, scan handling](#t42-discovery-and-adapter) | T2.2 | done (3037d53) |
 | T4.3 | [One connection record *(optional, ask first)*](#t43-one-connection-record) | T3.2 | todo |
-| T5.1 | [Parser coverage; Warmup/Cooldown blocks](#t51-parser-coverage) | – | todo |
+| T5.1 | [Parser coverage; Warmup/Cooldown blocks](#t51-parser-coverage) | – | done (uncommitted) |
 | T5.2 | [Property tests *(optional, ask first: new dev-dependency)*](#t52-property-tests) | T1.1 | todo |
 | T5.3 | [Hardware session and captured fixtures *(needs the user and a trainer)*](#t53-hardware-session) | T1.3, T4.1 | todo |
 
@@ -1637,3 +1637,12 @@ next session.
     supervisor check named T4.2 as a candidate, but no step covers it. Still open.
   - Docs: `docs/ARCHITECTURE.md` (Synchronization, task table line numbers), `KNOWN_ISSUES.md`
     (two entries deleted), `CLAUDE.md` (test list).
+- 2026-10-24 — T4.2 squash-merged into `main` as `3037d53` (#26).
+- 2026-10-24 — T5.1, uncommitted, on `test/t5-1-parser-coverage`. `<Warmup>` and `<Cooldown>`
+  parse as `Block::Ramp` (PowerLow to PowerHigh, as written, in either direction). The frontend
+  already handles `ramp`, so there is no IPC change. `Block` derives `PartialEq` for the tests.
+  The sample test is now a golden test (9 blocks, kinds, durations and powers). New tests: one
+  per block type, Warmup/Cooldown in both directions, missing or invalid attributes skipped
+  (also negative and fractional durations), `Repeat="300"` skipped, `Power="-1"` and `"NaN"`
+  parse, huge durations saturate, top-level `textevent` and unknown elements ignored. 172
+  tests (10 new). The file is still not rustfmt-clean. Left as is to keep the diff small.
