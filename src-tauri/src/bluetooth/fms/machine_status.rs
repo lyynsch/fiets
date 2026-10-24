@@ -57,6 +57,8 @@ pub fn parse_status(data: &[u8]) -> Option<FitnessMachineStatus> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     #[test]
@@ -105,5 +107,14 @@ mod tests {
     #[test]
     fn empty_status_is_ignored() {
         assert_eq!(parse_status(&[]), None);
+    }
+
+    proptest! {
+        #[test]
+        fn arbitrary_status_never_panics(
+            data in prop::collection::vec(any::<u8>(), 0..24),
+        ) {
+            let _ = parse_status(&data);
+        }
     }
 }

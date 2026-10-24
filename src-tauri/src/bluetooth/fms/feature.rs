@@ -90,6 +90,8 @@ pub fn parse_supported_power_range(data: &[u8]) -> Option<SupportedPowerRange> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     #[test]
@@ -197,5 +199,30 @@ mod tests {
         };
 
         assert_eq!(range.clamp(203), 203);
+    }
+
+    proptest! {
+        #[test]
+        fn features_parse_exactly_from_8_bytes(
+            data in prop::collection::vec(any::<u8>(), 0..16),
+        ) {
+            prop_assert_eq!(parse_features(&data).is_some(), data.len() >= 8);
+        }
+
+        #[test]
+        fn parsed_power_range_is_ordered(
+            data in prop::collection::vec(any::<u8>(), 0..16),
+            watts in any::<u16>(),
+        ) {
+            if let Some(range) = parse_supported_power_range(&data) {
+                prop_assert!(range.min <= range.max);
+                let clamped = range.clamp(watts);
+                prop_assert!(range.min <= clamped && clamped <= range.max);
+                if range.increment > 1 {
+                    let above_min = i32::from(clamped) - i32::from(range.min);
+                    prop_assert_eq!(above_min % i32::from(range.increment), 0);
+                }
+            }
+        }
     }
 }

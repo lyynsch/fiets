@@ -91,8 +91,8 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T4.1 | [Exit hook: stop the workout, release ERG, disconnect](#t41-exit-hook) | T1.3, T2.3 | done (6772afd) |
 | T4.2 | [Discovery and adapter: races, timeouts, scan handling](#t42-discovery-and-adapter) | T2.2 | done (3037d53) |
 | T4.3 | [One connection record *(optional, ask first)*](#t43-one-connection-record) | T3.2 | todo |
-| T5.1 | [Parser coverage; Warmup/Cooldown blocks](#t51-parser-coverage) | – | done (uncommitted) |
-| T5.2 | [Property tests *(optional, ask first: new dev-dependency)*](#t52-property-tests) | T1.1 | todo |
+| T5.1 | [Parser coverage; Warmup/Cooldown blocks](#t51-parser-coverage) | – | done (35e29ef) |
+| T5.2 | [Property tests *(optional, ask first: new dev-dependency)*](#t52-property-tests) | T1.1 | done (uncommitted) |
 | T5.3 | [Hardware session and captured fixtures *(needs the user and a trainer)*](#t53-hardware-session) | T1.3, T4.1 | todo |
 
 Recommended order: T0.x first, then Phase 1, which matters most to riders. Phase 2 can be done
@@ -1646,3 +1646,18 @@ next session.
   (also negative and fractional durations), `Repeat="300"` skipped, `Power="-1"` and `"NaN"`
   parse, huge durations saturate, top-level `textevent` and unknown elements ignored. 172
   tests (10 new). The file is still not rustfmt-clean. Left as is to keep the diff small.
+- 2026-10-24 — T5.1 squash-merged into `main` as `35e29ef` (#27).
+- 2026-10-24 — T5.2, uncommitted, on `test/t5-2-property-tests`. The user gave the go-ahead
+  for the optional tasks. `proptest` 1.9 is a dev-dependency without default features
+  (`std` only, so no `fork`/`timeout` deps). 1.10+ would bump `bitflags` and serde in the
+  lockfile, so it is locked at 1.9.0, which adds only 3 packages. The properties sit in each
+  module's test module: Indoor Bike Data parses exactly when the body is as long as its flags
+  need (sizes from §4.9.1), and the assembler, `parse_response` and `parse_status` never panic
+  on arbitrary bytes; Feature and service data parse exactly from 8 and 3 bytes; a parsed
+  power range is ordered and `clamp` lands in it, on the increment grid. `WorkoutPlan`:
+  contiguous non-empty segments (also with hostile durations and powers), total equals the sum
+  of block durations, ramp steps move 5 W at a time from the start value toward the end value
+  and stop within one step of it, and `segment_at` agrees with a linear scan, also at every
+  boundary and 1 ms before it. Mutating `segment_at` to `s.end < elapsed` or dropping an IBD
+  field fails them. 184 tests (12 new). Proptest saves failing cases in
+  `src-tauri/proptest-regressions/`; commit those files if one ever shows up.
