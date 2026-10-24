@@ -14,10 +14,6 @@ impl<T: Clone> Slot<T> {
         self.0.read().await.clone()
     }
 
-    pub async fn set(&self, value: T) {
-        *self.0.write().await = Some(value);
-    }
-
     /**
      * Sets or clears the value and returns the previous one, so the caller can shut it down.
      */
@@ -72,19 +68,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn set_replaces_the_value() {
-        let slot = Slot::<u8>::default();
-        slot.set(1).await;
-
-        slot.set(2).await;
-
-        assert_eq!(slot.get().await, Some(2));
-    }
-
-    #[tokio::test]
     async fn replace_returns_the_previous_value() {
         let slot = Slot::<u8>::default();
-        slot.set(1).await;
+        slot.replace(Some(1)).await;
 
         assert_eq!(slot.replace(Some(2)).await, Some(1));
         assert_eq!(slot.replace(None).await, Some(2));

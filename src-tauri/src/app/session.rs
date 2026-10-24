@@ -1,9 +1,7 @@
-use btleplug::platform::Peripheral;
-
 use crate::{
     bluetooth::{
-        device_context::{try_create_context, DeviceContext},
-        fms::{fitness_machine_service::FitnessMachineService, fms_provider::FmsProvider},
+        device_context::{disconnect_best_effort, try_create_context, DeviceContext},
+        fms::{fitness_machine_service::find_fms_in_peripheral, fms_provider::FmsProvider},
     },
     commands::workout::WorkoutAppState,
     ride::trainer::Trainer,
@@ -16,14 +14,6 @@ use super::{
 };
 
 const LOGGER_TARGET: &str = "Session";
-
-/**
- * The peripheral picked with `connect_to_device`
- */
-#[derive(Clone)]
-pub struct ConnectedFmsDevice {
-    pub peripheral: Peripheral,
-}
 
 /**
  * Returns the device context, creating it on first use. If creating it fails (e.g. no
@@ -50,20 +40,39 @@ pub async fn get_or_create_provider(
 }
 
 /**
- * Sets up a trainer on the FMS and makes it the app's trainer, replacing the old one.
+ * Connects to the named device and makes it the app's trainer. The old trainer is shut down
+ * first, which also stops the workout, so nothing writes to the trainer while the new one
+ * requests control. A device without an FMS, or one whose setup fails, is disconnected again:
+ * the trainer slot is the only record of a connection.
  */
-pub async fn set_up_trainer(
-    fms: FitnessMachineService,
+pub async fn connect_trainer(
+    name: &String,
+    device_context: &DeviceContext,
     trainer: &Slot<Trainer>,
     workout_state: &WorkoutAppState,
     ride_data: &RideDataChannel,
     app_errors: &AppErrorChannel,
 ) -> AppResult<()> {
-    // Stopped first, so the workout doesn't set targets while the new trainer requests control.
-    // Its final Free target can still overlap the setup (KNOWN_ISSUES).
-    stop_running_workout(workout_state).await;
+    // It may be the same peripheral, so shut down before connecting.
+    replace_trainer(trainer, workout_state, None).await;
+
+    let peripheral = device_context.try_connect_to_device_by_name(name).await?;
+    log::info!(target: &LOGGER_TARGET, "Connected to {name}.");
+
+    let Some(fms) = find_fms_in_peripheral(&peripheral).await else {
+        log::debug!(target: &LOGGER_TARGET, "{name} has no fitness machine service");
+        disconnect_best_effort(&peripheral).await;
+        return Err(AppError::UnsupportedDevice);
+    };
+
     let new_trainer =
-        Trainer::setup(fms, ride_data.sender.clone(), app_errors.trainer_errors()).await?;
+        match Trainer::setup(fms, ride_data.sender.clone(), app_errors.trainer_errors()).await {
+            Ok(new_trainer) => new_trainer,
+            Err(e) => {
+                disconnect_best_effort(&peripheral).await;
+                return Err(e.into());
+            }
+        };
     replace_trainer(trainer, workout_state, Some(new_trainer)).await;
     log::debug!(target: &LOGGER_TARGET, "Trainer added to app state.");
     Ok(())

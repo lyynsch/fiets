@@ -16,7 +16,7 @@ use tauri_plugin_log::{self, Target, TargetKind};
 use app::{
     channels::{manage_channels, AppErrorChannel},
     emitters::spawn_emitters,
-    session::{self, get_or_create_context, ConnectedFmsDevice},
+    session::{self, get_or_create_context},
     state::Slot,
 };
 use bluetooth::{device_context::DeviceContext, fms::fms_provider::FmsProvider};
@@ -25,7 +25,7 @@ use commands::{
         connect_to_device, get_connected_fms_device, get_fms_devices, start_fms_device_listener,
         stop_fms_device_listener,
     },
-    trainer::{create_fms_for_connected_device, set_target_power, start_emit_ibd, stop_emit_ibd},
+    trainer::{set_target_power, start_emit_ibd, stop_emit_ibd},
     workout::{
         parse_workout, pause_workout, resume_workout, start_workout, stop_workout,
         WorkoutAppState,
@@ -82,7 +82,6 @@ pub fn run() {
             // live in slots, so commands return an AppError instead of panicking.
             app.manage(Slot::<DeviceContext>::default());
             app.manage(Slot::<FmsProvider>::default());
-            app.manage(Slot::<ConnectedFmsDevice>::default());
             app.manage(Slot::<Trainer>::default());
 
             spawn_emitters(app.handle(), receivers);
@@ -118,8 +117,7 @@ pub fn run() {
             start_workout,
             stop_workout,
             pause_workout,
-            resume_workout,
-            create_fms_for_connected_device
+            resume_workout
         ])
         .build(tauri::generate_context!());
 

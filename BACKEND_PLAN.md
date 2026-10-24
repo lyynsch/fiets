@@ -90,7 +90,7 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T3.3 | [Workspace crates *(optional, ask first)*](#t33-workspace-crates) | T3.2 | todo |
 | T4.1 | [Exit hook: stop the workout, release ERG, disconnect](#t41-exit-hook) | T1.3, T2.3 | done (6772afd) |
 | T4.2 | [Discovery and adapter: races, timeouts, scan handling](#t42-discovery-and-adapter) | T2.2 | done (3037d53) |
-| T4.3 | [One connection record *(optional, ask first)*](#t43-one-connection-record) | T3.2 | todo |
+| T4.3 | [One connection record *(optional, ask first)*](#t43-one-connection-record) | T3.2 | done (uncommitted) |
 | T5.1 | [Parser coverage; Warmup/Cooldown blocks](#t51-parser-coverage) | – | done (35e29ef) |
 | T5.2 | [Property tests *(optional, ask first: new dev-dependency)*](#t52-property-tests) | T1.1 | done (uncommitted) |
 | T5.3 | [Hardware session and captured fixtures *(needs the user and a trainer)*](#t53-hardware-session) | T1.3, T4.1 | todo |
@@ -1164,6 +1164,9 @@ device-info emitter) or `app/emitters.rs`.
 `connect_to_device` also set up the trainer and drop `ConnectedFmsDevice`. That changes the IPC
 flow, so ask first. The PoC frontend calls both commands in sequence.
 
+**Decided** (the user, 2026-10-24): do it and remove `create_fms_for_connected_device`. The PoC's
+"Init FMS context" button breaks, and the frontend isn't changed (out of scope).
+
 ---
 
 ## Phase 5 — Test coverage
@@ -1661,3 +1664,19 @@ next session.
   boundary and 1 ms before it. Mutating `segment_at` to `s.end < elapsed` or dropping an IBD
   field fails them. 184 tests (12 new). Proptest saves failing cases in
   `src-tauri/proptest-regressions/`; commit those files if one ever shows up.
+- 2026-10-24 — T5.2 squash-merged into `main` as `b594b45` (#28).
+- 2026-10-24 — T4.3, uncommitted, on `refactor/t4-3-one-connection-record`. The user chose to
+  remove `create_fms_for_connected_device` (Decision under T4.3). New
+  `session::connect_trainer` (called by `connect_to_device`): `replace_trainer(None)`, connect,
+  find the FMS, `Trainer::setup`, `replace_trainer(new)`. A device without an FMS or with a
+  failed setup is disconnected again (`device_context::disconnect_best_effort`, which the
+  connect timeout path now uses too), so `Slot<Trainer>` is the only record of a connection.
+  Deleted: `ConnectedFmsDevice` and its slot, `set_up_trainer`, the command, and `Slot::set`
+  (no callers left; its test went with it). 13 commands. KNOWN_ISSUES: deleted "stopping a
+  workout for a trainer change can overlap the new trainer's setup" (the old trainer is now
+  fully shut down, Reset and disconnect included, before the new connect) and "on exit, a
+  peripheral without a trainer isn't disconnected". Added: the PoC's "Init FMS context" button
+  calls the removed command, and an exit during `connect_to_device` can leave the new link
+  up. No unit test: `connect_trainer` needs btleplug's `DeviceContext`, which has no seam.
+  183 tests (one fewer). `how-to-connect.md` drops the init step. Docs: `docs/ARCHITECTURE.md`
+  (module tree, startup, app state, connect sequence, IPC table), `CLAUDE.md`.

@@ -3,11 +3,9 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::{
     app::{
-        channels::DeviceInfoChannel,
+        channels::{AppErrorChannel, DeviceInfoChannel, RideDataChannel},
         error::{AppError, AppResult},
-        session::{
-            get_or_create_context, get_or_create_provider, replace_trainer, ConnectedFmsDevice,
-        },
+        session::{connect_trainer, get_or_create_context, get_or_create_provider},
         state::Slot,
     },
     bluetooth::{
@@ -109,29 +107,27 @@ pub async fn get_connected_fms_device(
 }
 
 /**
- * Try connecting to a device by its name
+ * Connect to a device by its name and set it up as the trainer, replacing the old one
  */
 #[tauri::command(async)]
 pub async fn connect_to_device(
     name: String,
     device_context: State<'_, Slot<DeviceContext>>,
-    connected_device: State<'_, Slot<ConnectedFmsDevice>>,
     trainer: State<'_, Slot<Trainer>>,
     workout_state: State<'_, WorkoutAppState>,
+    ride_data: State<'_, RideDataChannel>,
+    app_errors: State<'_, AppErrorChannel>,
 ) -> AppResult<()> {
     let device_context = get_or_create_context(&device_context).await?;
-
-    // A trainer set up for a previously connected device is stale now. Shut down before
-    // connecting: it may be the same peripheral.
-    replace_trainer(&trainer, &workout_state, None).await;
-
-    let peripheral = device_context.try_connect_to_device_by_name(&name).await?;
-    log::info!(target: &LOGGER_TARGET, "Connected to {name}.");
-
-    connected_device
-        .set(ConnectedFmsDevice { peripheral })
-        .await;
-    Ok(())
+    connect_trainer(
+        &name,
+        &device_context,
+        &trainer,
+        &workout_state,
+        &ride_data,
+        &app_errors,
+    )
+    .await
 }
 
 async fn is_connected(trainer: Option<&Trainer>, address: &BDAddr) -> bool {
