@@ -7,14 +7,16 @@ mod commands;
 mod ride;
 mod workout;
 
+use std::time::Duration;
+
 use log::LevelFilter;
-use tauri::Manager;
+use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_log::{self, Target, TargetKind};
 
 use app::{
     channels::{manage_channels, AppErrorChannel},
     emitters::spawn_emitters,
-    session::{get_or_create_context, ConnectedFmsDevice},
+    session::{self, get_or_create_context, ConnectedFmsDevice},
     state::Slot,
 };
 use bluetooth::{device_context::DeviceContext, fms::fms_provider::FmsProvider};
@@ -30,6 +32,11 @@ use commands::{
     },
 };
 use ride::trainer::Trainer;
+
+/**
+ * How long the exit hook may take to stop the workout, release the trainer and disconnect.
+ */
+const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /**
  * Panics in spawned tasks don't exit the app, they end the task. Log them through the log
@@ -114,10 +121,36 @@ pub fn run() {
             resume_workout,
             create_fms_for_connected_device
         ])
-        .run(tauri::generate_context!());
+        .build(tauri::generate_context!());
 
-    if let Err(e) = result {
-        log::error!("Error while running tauri application: {e}");
-        std::process::exit(1);
+    let app = match result {
+        Ok(app) => app,
+        Err(e) => {
+            log::error!("Error while running tauri application: {e}");
+            std::process::exit(1);
+        }
+    };
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            on_exit(handle);
+        }
+    });
+}
+
+/**
+ * Leaves the trainer as another app would expect it: no workout setting targets, out of ERG,
+ * not controlled and disconnected. Runs on the main thread, outside the async runtime, so it
+ * may block on it. Gives up after `EXIT_TIMEOUT`, so a hanging trainer can't keep the app open.
+ */
+fn on_exit(handle: &AppHandle) {
+    log::info!("Exiting, shutting the session down.");
+    let workout_state = handle.state::<WorkoutAppState>();
+    let trainer = handle.state::<Slot<Trainer>>();
+    let fms_provider = handle.state::<Slot<FmsProvider>>();
+    let shutdown = session::shutdown(&workout_state, &trainer, &fms_provider);
+
+    let result = tauri::async_runtime::block_on(tokio::time::timeout(EXIT_TIMEOUT, shutdown));
+    if result.is_err() {
+        log::warn!("Shutting the session down timed out");
     }
 }

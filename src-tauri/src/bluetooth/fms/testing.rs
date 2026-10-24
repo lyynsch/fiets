@@ -286,6 +286,13 @@ impl FakePeripheral {
         self
     }
 
+    /**
+     * Leaves later control point writes unanswered, like a trainer that hangs.
+     */
+    pub fn stop_answering_control_point(&self) {
+        self.state().responds_to_control_point = false;
+    }
+
     pub fn set_connect(&self, behaviour: ConnectBehaviour) {
         self.state().connect = behaviour;
     }

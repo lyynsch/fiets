@@ -48,13 +48,13 @@ Known bugs are tracked in [`../KNOWN_ISSUES.md`](../KNOWN_ISSUES.md). BLE protoc
 src-tauri/src/
   main.rs                 binary entry, calls app_lib::run()
   lib.rs                  run(): plugins, manage(), spawn_emitters, Bluetooth init task,
-                          handler list
+                          handler list, exit hook (on_exit)
   app/                    the app layer: the only code besides commands/ that uses Tauri
     channels.rs           RideDataChannel, DeviceInfoChannel, AppErrorChannel,
                           WorkoutFinishedChannel; manage_channels (creates and manages them)
     emitters.rs           spawn_emitters: one task per channel that emits to the frontend
     session.rs            get_or_create_context/_provider, set_up_trainer, replace_trainer,
-                          stop_running_workout, ConnectedFmsDevice
+                          stop_running_workout, shutdown (exit hook), ConnectedFmsDevice
     error.rs              AppError / AppResult, serialized as { kind, message }
     state.rs              Slot<T>: replaceable, possibly-empty service
     events.rs             event name constants
@@ -165,7 +165,12 @@ backend plan.
    - Spawns a one-shot task that creates the `DeviceContext`. On failure it sends an
      `AppError` to the error channel and the next Bluetooth command retries.
 5. `.invoke_handler(generate_handler![...])` registers 14 commands.
-6. `.run(generate_context!())`. An error is logged and the process exits with code 1.
+6. `.build(generate_context!())`. An error is logged and the process exits with code 1.
+7. `app.run(...)` with the exit hook: on `RunEvent::Exit`, `on_exit` blocks the main thread on
+   `session::shutdown` for at most 3 s (`EXIT_TIMEOUT`). It stops the running workout, shuts
+   the trainer down with `disconnect = true` (which sends Reset, see below) and stops
+   discovery. The main thread is outside the runtime there, so `block_on` is allowed. A peripheral
+   picked with `connect_to_device` but without a trainer yet isn't disconnected.
 
 Tasks spawned in `setup`, including `spawn_emitters`, use `tauri::async_runtime::spawn`. `setup` runs on the main thread
 outside a tokio context, so `tokio::spawn` would panic there. Everywhere else (commands and the
@@ -232,6 +237,11 @@ calls `Trainer::shutdown` on the old trainer:
    command with `ConnectionError::Closed`, also through `Trainer` clones that commands took
    earlier. Each trainer has its own `FitnessMachineService` (`find_fms_in_peripheral` creates
    one per call), so a same-peripheral replace doesn't close the new one.
+   Before that, when it disconnects (step 4) and Velo has control, it sends Reset (`0x01`)
+   once, at most 2 s (`RESET_TIMEOUT`): the trainer leaves ERG and Velo gives up control, so
+   another app can take over. Without control there is no target of Velo's to release, and
+   requesting control only to reset could take it from another app. This is the only place
+   Velo sends Reset (D2 in `BACKEND_PLAN.md`): on exit and when switching to another trainer.
 4. Disconnect, unless the new trainer uses the same peripheral.
 
 ## Async runtime and tasks
