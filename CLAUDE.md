@@ -31,11 +31,13 @@ manual flow is in `how-to-connect.md`.
 
 ```
 src-tauri/src/
-  lib.rs           composition root: plugins, manage(), spawn_emitters, generate_handler! list
+  lib.rs           composition root: plugins, manage(), spawn_emitters, generate_handler! list,
+                   exit hook (RunEvent::Exit -> session::shutdown, 3 s limit)
   app/             the app layer, with commands/ the only code that uses Tauri:
                    channels.rs (mpsc channel structs managed as state), emitters.rs (tasks that
                    emit channel messages as events), session.rs (get_or_create_context/
-                   _provider, set_up_trainer, replace_trainer, stop_running_workout),
+                   _provider, set_up_trainer, replace_trainer, stop_running_workout,
+                   shutdown),
                    error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>),
                    events.rs (event-name constants: RIDE_DATA, DEVICE_INFO, APP_ERROR,
                    WORKOUT_FINISHED)
@@ -50,7 +52,8 @@ src-tauri/src/
                    after reconnects by one task per trainer),
                    Trainer (FMS + provider + target writer, set up and replaced together;
                    events(): TrainerEvent, pause/resume pressed on the trainer; shutdown
-                   awaits its tasks and closes the FMS, so stale clones can't reconnect)
+                   awaits its tasks, sends Reset when it disconnects, and closes the FMS,
+                   so stale clones can't reconnect)
   workout/         WorkoutParser (XML -> Vec<Block>), WorkoutPlan (blocks -> target segments at
                    absolute offsets), runner.rs (WorkoutHandle: runner task that sets each
                    segment's Target on the trainer's TargetWriter)

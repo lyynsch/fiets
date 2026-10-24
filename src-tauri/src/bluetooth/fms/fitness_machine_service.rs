@@ -395,6 +395,14 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
     }
 
     /**
+     * Whether Velo has control over the trainer. It is lost on disconnect, after Reset and when
+     * a status revokes it.
+     */
+    pub fn has_control(&self) -> bool {
+        self.control_point.has_control()
+    }
+
+    /**
      * Requests control over the trainer and waits until it is granted.
      */
     pub async fn request_control(&self) -> Result<(), ControlPointError> {

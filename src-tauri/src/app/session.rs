@@ -98,7 +98,23 @@ pub async fn replace_trainer(
 pub async fn stop_running_workout(workout_state: &WorkoutAppState) {
     let handle = workout_state.lock().await.take_running();
     if let Some(handle) = handle {
-        log::info!(target: &LOGGER_TARGET, "Stopping the workout, the trainer is replaced.");
+        log::info!(target: &LOGGER_TARGET, "Stopping the running workout.");
         handle.stop().await;
     }
+}
+
+/**
+ * Ends the session when the app exits: stops the workout, shuts the trainer down (which takes
+ * it out of ERG, gives up control and disconnects) and stops discovery.
+ */
+pub async fn shutdown(
+    workout_state: &WorkoutAppState,
+    trainer: &Slot<Trainer>,
+    fms_provider: &Slot<FmsProvider>,
+) {
+    replace_trainer(trainer, workout_state, None).await;
+    if let Some(fms_provider) = fms_provider.get().await {
+        fms_provider.stop_fms_discovery().await;
+    }
+    log::info!(target: &LOGGER_TARGET, "Session shut down.");
 }
