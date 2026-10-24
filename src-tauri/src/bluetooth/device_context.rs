@@ -14,7 +14,7 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::connectivity::{ConnectionError, CONNECT_TIMEOUT};
+use velo_ftms::connectivity::{ConnectionError, CONNECT_TIMEOUT};
 
 static CONTEXT_LOGGER_TARGET: &str = "DeviceContext";
 

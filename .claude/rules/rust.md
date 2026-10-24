@@ -1,15 +1,16 @@
 ---
 paths:
   - "src-tauri/**/*.rs"
+  - "crates/**/*.rs"
 ---
 
-# Rust conventions (src-tauri)
+# Rust conventions (src-tauri and crates/)
 
 ## Before committing
 
 - Run `devtools/verify_backend.sh` before every commit that touches backend code (`src-tauri/`,
-  `Cargo.toml`, `Cargo.lock`) and commit only if it passes. It runs `cargo check`, `cargo clippy`
-  and `cargo test` with `--locked`, after checking for the system libraries. If it fails, fix
+  `crates/`, `Cargo.toml`, `Cargo.lock`) and commit only if it passes. It runs `cargo check`,
+  `cargo clippy` and `cargo test` with `--locked`, after checking for the system libraries. If it fails, fix
   the cause instead of committing anyway, and don't skip it because a change looks trivial.
 - A clean run doesn't cover BLE behaviour. Say that it wasn't tested on a trainer.
 
@@ -26,9 +27,16 @@ paths:
 ## Layers
 
 - Only `lib.rs`, `app/` and `commands/` use `tauri`, `AppError`, `Slot` and the channel
-  structs. `bluetooth/`, `ride/` and `workout/` never import from `app/` or `commands/`; they
-  return their own `{Thing}Error` and take callbacks such as `ErrorSink`. The "layering" step of
+  structs. `bluetooth/` and `ride/` never import from `app/` or `commands/`; they return their
+  own `{Thing}Error` and take callbacks such as `ErrorSink`. The "layering" step of
   `devtools/verify_backend.sh` checks this. See "Ground rules" in `BACKEND_PLAN.md`.
+- `crates/velo-ftms` (FTMS protocol) and `crates/velo-workout` (workout and `Target`) are
+  libraries the app crate depends on. They don't depend on Tauri, on each other, or on the
+  app crate (the compiler enforces the last two). Test doubles another crate needs live in
+  their `testing` module behind `#[cfg(any(test, feature = "testing"))]`. They are compiled
+  outside `cfg(test)` then, so they can't `unwrap` either.
+- Crate items are `pub` API now, so the compiler no longer warns about unused `pub` items in
+  them. Delete what the app stops using.
 - Commands go in `commands/<area>.rs` and stay thin. Logic that combines several services
   (setting up or replacing the trainer) goes in `app/session.rs`.
 
@@ -41,10 +49,10 @@ paths:
   they came from (`#[from]` or a `String` with its text) instead of dropping it.
 - A new module error gets a `#[from]` variant and a `kind()` arm in `AppError`, plus the same
   kind in `AppErrorKind` (`src/errors.ts`).
-- No `unwrap()`/`expect()`/`panic!`/`todo!` outside tests. `[lints.clippy]` in
-  `src-tauri/Cargo.toml` denies them (tests are allowed via `clippy.toml`). Use `?`, `let ... else`,
-  `.get()` instead of indexing untrusted data, and checked/saturating arithmetic on values from
-  files or BLE packets.
+- No `unwrap()`/`expect()`/`panic!`/`todo!` outside tests. `[workspace.lints.clippy]` in the
+  root `Cargo.toml` denies them in every crate (tests are allowed via the root `clippy.toml`).
+  Use `?`, `let ... else`, `.get()` instead of indexing untrusted data, and checked/saturating
+  arithmetic on values from files or BLE packets.
 - A spawned task has no caller to return an error to. Log it, and if the user should know,
   send an `AppError` to `AppErrorChannel` (emitted as `APP_ERROR`). A task below the app layer
   gets an `ErrorSink` callback instead (see `AppErrorChannel::trainer_errors`). Log `emit`
@@ -76,11 +84,13 @@ paths:
 ## BLE / FMS
 
 - Protocol details (byte order, field layouts, control point) are in `.claude/rules/bluetooth.md`.
-- UUIDs belong in `bluetooth/fms/uuids.rs`. Byte parsing helpers belong in `byte_utility.rs`.
+- UUIDs belong in `crates/velo-ftms/src/uuids.rs`. Byte parsing helpers belong in its
+  `byte_utility.rs`.
 
 ## File layout (top-to-bottom reading order)
 
-1. Imports grouped: std, external crates, `crate::`/`super::`. Prefer `use` over inline paths
+1. Imports grouped: std, external crates (including `velo_ftms` and `velo_workout`),
+   `crate::`/`super::`. Prefer `use` over inline paths
    when a symbol is used more than once.
 2. Constants.
 3. The primary public type of the file, then supporting types below it.

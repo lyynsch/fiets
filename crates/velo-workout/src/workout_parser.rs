@@ -24,7 +24,7 @@ pub enum Block {
     FreeRide { duration_ms: u64 },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct WorkoutParser {
 }
 
@@ -331,6 +331,6 @@ mod tests {
     }
 
     fn sample_path() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/workouts/sample.xml")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/workouts/sample.xml")
     }
 }

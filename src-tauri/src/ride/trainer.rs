@@ -7,8 +7,7 @@ use tokio::sync::mpsc::Sender;
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
-
-use crate::bluetooth::fms::{
+use velo_ftms::{
     control_point::ControlPointCommand, fitness_machine_service::FitnessMachineService,
     gatt::GattPeripheral, link_supervisor::supervise_link, machine_status::FitnessMachineStatus,
 };
@@ -228,18 +227,14 @@ mod tests {
     use tokio::sync::mpsc;
     use tokio::task::AbortHandle;
     use tokio::time::{sleep, timeout};
+    use velo_ftms::connectivity::ConnectionError;
+    use velo_ftms::control_point::{ControlPointError, StopOrPause};
+    use velo_ftms::testing::{fitness_machine_service, Call, FakePeripheral};
+    use velo_ftms::uuids::{FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID};
+    use velo_workout::target::{Target, TargetSink};
 
     use super::*;
-    use crate::bluetooth::connectivity::ConnectionError;
-    use crate::bluetooth::fms::control_point::{
-        ControlPointCommand, ControlPointError, StopOrPause,
-    };
-    use crate::bluetooth::fms::testing::{fitness_machine_service, Call, FakePeripheral};
-    use crate::bluetooth::fms::uuids::{
-        FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID,
-    };
     use crate::ride::ride_data_provider::RideDataProviderError;
-    use crate::ride::target::{Target, TargetSink};
 
     #[test]
     fn pause_stop_and_safety_key_pause_and_start_resumes() {

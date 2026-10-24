@@ -7,6 +7,12 @@ use thiserror::Error;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::{error::TrySendError, Sender};
 use tokio::sync::{mpsc, watch, Mutex};
+use velo_workout::{
+    plan::WorkoutPlan,
+    runner::{Command, Phase, WorkoutHandle, WorkoutStatus},
+    target::TargetSink,
+    workout_parser::{Block, WorkoutParser},
+};
 
 use crate::{
     app::{
@@ -14,15 +20,7 @@ use crate::{
         error::{AppError, AppResult},
         state::Slot,
     },
-    ride::{
-        target::TargetSink,
-        trainer::{Trainer, TrainerEvent},
-    },
-    workout::{
-        plan::WorkoutPlan,
-        runner::{Command, Phase, WorkoutHandle, WorkoutStatus},
-        workout_parser::{Block, WorkoutParser},
-    },
+    ride::trainer::{Trainer, TrainerEvent},
 };
 
 const LOGGER_TARGET: &str = "WorkoutCommands";
@@ -292,10 +290,9 @@ mod tests {
 
     use tokio::sync::mpsc;
     use tokio::time::{sleep, timeout};
+    use velo_workout::{runner::PAUSE_TARGET, target::Target, testing::RecordingSink};
 
     use super::*;
-    use crate::ride::target::Target;
-    use crate::workout::{runner::PAUSE_TARGET, testing::RecordingSink};
 
     #[tokio::test(start_paused = true)]
     async fn finished_message_comes_after_the_workout_ended() {

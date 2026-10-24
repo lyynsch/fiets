@@ -1,8 +1,8 @@
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::bluetooth::byte_utility::ByteReader;
-use crate::bluetooth::connectivity::ConnectionError;
+use crate::byte_utility::ByteReader;
+use crate::connectivity::ConnectionError;
 
 /**
  * First byte of every control point indication (§4.16.2.22).

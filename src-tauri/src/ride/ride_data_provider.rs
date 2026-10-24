@@ -5,13 +5,11 @@ use thiserror::Error;
 use tokio::sync::{mpsc::Sender, RwLock};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-
-use crate::bluetooth::{
+use velo_ftms::{
     connectivity::{ConnectionError, SubscriptionError},
-    fms::{
-        fitness_machine_service::FitnessMachineService, gatt::GattPeripheral,
-        indoor_bike_data::IndoorBikeData,
-    },
+    fitness_machine_service::FitnessMachineService,
+    gatt::GattPeripheral,
+    indoor_bike_data::IndoorBikeData,
 };
 
 use super::ride_data::{unix_time_ms, RideData};

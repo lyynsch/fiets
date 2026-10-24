@@ -1,14 +1,12 @@
 use tauri::State;
+use velo_workout::target::{Target, TargetSink as _};
 
 use crate::{
     app::{
         error::{AppError, AppResult},
         state::Slot,
     },
-    ride::{
-        target::{Target, TargetSink as _},
-        trainer::Trainer,
-    },
+    ride::trainer::Trainer,
 };
 
 /**

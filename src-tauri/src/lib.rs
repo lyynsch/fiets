@@ -5,7 +5,6 @@ mod app;
 mod bluetooth;
 mod commands;
 mod ride;
-mod workout;
 
 use std::time::Duration;
 
@@ -19,7 +18,7 @@ use app::{
     session::{self, get_or_create_context},
     state::Slot,
 };
-use bluetooth::{device_context::DeviceContext, fms::fms_provider::FmsProvider};
+use bluetooth::{device_context::DeviceContext, fms_provider::FmsProvider};
 use commands::{
     device::{
         connect_to_device, get_connected_fms_device, get_fms_devices, start_fms_device_listener,

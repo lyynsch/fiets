@@ -1,11 +1,11 @@
-use crate::bluetooth::connectivity::ConnectionError;
 use crate::bluetooth::device_context::{DeviceContext, DeviceInfo};
 use std::sync::Arc;
 use tokio::sync::mpsc::{channel, Sender};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use super::advertisement::advertises_indoor_bike;
+use velo_ftms::advertisement::advertises_indoor_bike;
+use velo_ftms::connectivity::ConnectionError;
 
 static FMS_LOGGER_TARGET: &str = "FMS PROVIDER";
 

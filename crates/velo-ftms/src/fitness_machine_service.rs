@@ -13,11 +13,9 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::bluetooth::connectivity::{
-    ConnectionError, ReadError, SubscriptionError, CONNECT_TIMEOUT,
-};
-use crate::bluetooth::fms::control_point::ControlPointError;
-use crate::bluetooth::utils::get_peripheral_name;
+use crate::connectivity::{ConnectionError, ReadError, SubscriptionError, CONNECT_TIMEOUT};
+use crate::control_point::ControlPointError;
+use crate::utils::get_peripheral_name;
 
 use super::control_point::ControlPointCommand;
 use super::control_point_client::{ControlPointClient, ControlPointTransport};
@@ -823,10 +821,8 @@ mod tests {
     use tokio::time::{sleep, timeout, Instant};
 
     use super::*;
-    use crate::bluetooth::fms::control_point::StopOrPause;
-    use crate::bluetooth::fms::testing::{
-        fitness_machine_service, Call, ConnectBehaviour, FakePeripheral,
-    };
+    use crate::control_point::StopOrPause;
+    use crate::testing::{fitness_machine_service, Call, ConnectBehaviour, FakePeripheral};
 
     /** More Data 0, speed 10 km/h, power 200 W */
     const FULL_RECORD: [u8; 6] = [0x40, 0x00, 0xE8, 0x03, 0xC8, 0x00];

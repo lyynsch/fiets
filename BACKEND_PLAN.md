@@ -87,7 +87,7 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T2.4 | [One notification dispatcher per link; detect OS reconnects](#t24-notification-dispatcher) | T2.2 | done (94b8d14) |
 | T3.1 | [Delete dead code and the crate-wide `allow`](#t31-dead-code) | Phases 1–2 | done (ccf1a6b) |
 | T3.2 | [App layer: move commands, channels and slot helpers](#t32-app-layer) | T3.1 | done (8792ec1) |
-| T3.3 | [Workspace crates *(optional, ask first)*](#t33-workspace-crates) | T3.2 | todo |
+| T3.3 | [Workspace crates *(optional, ask first)*](#t33-workspace-crates) | T3.2 | done (uncommitted) |
 | T4.1 | [Exit hook: stop the workout, release ERG, disconnect](#t41-exit-hook) | T1.3, T2.3 | done (6772afd) |
 | T4.2 | [Discovery and adapter: races, timeouts, scan handling](#t42-discovery-and-adapter) | T2.2 | done (3037d53) |
 | T4.3 | [One connection record *(optional, ask first)*](#t43-one-connection-record) | T3.2 | done (uncommitted) |
@@ -177,19 +177,21 @@ it away.
 ```
 lib.rs, app/, commands/    Tauri: State, emit, AppError, Slot, channels      (only layer that uses tauri)
         │
-workout/                   parser, plan, runner                              (no tauri, no btleplug)
-        │
 ride/                      Trainer, TargetWriter, RideController, RideDataProvider, RideData
         │
-bluetooth/fms/             FTMS protocol: link, control point, parsers, supervisor, units
+bluetooth/                 platform: DeviceContext (adapter), FmsProvider (discovery)
         │
-bluetooth/                 platform: DeviceContext (adapter), discovery, byte utils, errors
-        │
+crates/velo-workout        Target, TargetSink, parser, plan, runner          (no tauri, no btleplug)
+crates/velo-ftms           FTMS protocol: link, control point, parsers, supervisor, units,
+        │                  connectivity errors, byte utils
 btleplug
 ```
 
+Since T3.3 the bottom two are crates, independent of each other. Before T3.3 they were
+`workout/` (above `ride/`, importing `Target` from it) and `bluetooth/fms/`.
+
 - Imports only point **down**. Skipping a layer is fine, for example `ride` using
-  `bluetooth::fms::units`. Nothing imports items defined in `lib.rs`.
+  `velo_ftms::units`. Nothing imports items defined in `lib.rs`.
 - Only `lib.rs`, `app/` and `commands/` use `tauri`, `AppError`, `Slot` and the channel
   structs.
 - Lower layers return their own `{Thing}Error` enums.
@@ -1087,6 +1089,8 @@ Tauri.
 Only do this if the user wants it. It's a large diff for a structure that T3.2's grep check
 already protects.
 
+**Decided** (the user, 2026-10-24): do it.
+
 ---
 
 ## Phase 4 — Lifecycle and discovery
@@ -1680,3 +1684,34 @@ next session.
   up. No unit test: `connect_trainer` needs btleplug's `DeviceContext`, which has no seam.
   183 tests (one fewer). `how-to-connect.md` drops the init step. Docs: `docs/ARCHITECTURE.md`
   (module tree, startup, app state, connect sequence, IPC table), `CLAUDE.md`.
+- 2026-10-24 — T4.3 squash-merged into `main` as `0c2dc20` (#29).
+- 2026-10-24 — T3.3, uncommitted, on `refactor/t3-3-workspace-crates`. The user chose to do it.
+  Files moved with `git mv`, so history follows them.
+  - `crates/velo-ftms`: all of `bluetooth/fms/` except `fms_provider.rs`, plus
+    `byte_utility.rs` (private), `connectivity.rs` and `utils.rs` (private). Modules are flat
+    (`velo_ftms::control_point`, ...). `fms_provider.rs` stays in the app as
+    `bluetooth/fms_provider.rs`, because it is built on `DeviceContext`.
+  - `crates/velo-workout`: `workout_parser`, `plan`, `runner`, `testing`, plus a new `target.rs`
+    with `Target` and `TargetSink` from `ride/target.rs`. `TargetWriter`, `TrainerControl` and
+    `ErrorSink` stay in `ride/target.rs`, since they need `RideControllerError`. So `ride`
+    imports `Target` from the workout crate, and the two crates don't know each other. The
+    layer diagram in Ground rules is updated.
+  - Test doubles: `testing` is `#[cfg(any(test, feature = "testing"))]`, and `src-tauri` turns
+    on the `testing` feature in its dev-dependencies. Clippy's test exemption doesn't cover
+    the feature build, so `RecordingSink` locks with `unwrap_or_else(PoisonError::into_inner)`.
+  - Clippy lints moved to `[workspace.lints.clippy]` in the root `Cargo.toml`, and
+    `clippy.toml` moved to the root. Each crate sets `[lints] workspace = true`.
+  - `WorkoutParser` derives `Default`: as public API it hit `new_without_default`.
+  - `src-tauri` dropped `roxmltree`, `tokio-stream` and `proptest`, now unused there. Lockfile:
+    only the two path crates added.
+  - `verify_backend.sh`: the layering grep covers `bluetooth/` and `ride/`, and a second grep
+    checks that `crates/` don't mention tauri.
+  - Same 183 tests: 53 app, 93 velo-ftms, 37 velo-workout.
+    `cargo test -p velo-ftms -p velo-workout` builds without Tauri.
+  - Follow-ups:
+    - `pub` items in the crates no longer get dead-code warnings, so unused API can hide there.
+    - `chrono`, `enum-iterator`, `enum-map` and `num-traits` were already unused in
+      `src-tauri/Cargo.toml`. Left as is.
+  - Docs: `CLAUDE.md`, `docs/ARCHITECTURE.md` (module tree, graph, layers, line refs),
+    `.claude/rules/rust.md` and `bluetooth.md` (paths and scopes), the rust-backend agent, the
+    add-tauri-command skill, `KNOWN_ISSUES.md` (one path).

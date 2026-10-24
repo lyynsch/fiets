@@ -1,6 +1,6 @@
 # Backend architecture
 
-How the Rust backend in `src-tauri/` is put together: modules, app state, the async runtime and
+How the Rust backend (`src-tauri/` and the crates in `crates/`) is put together: modules, app state, the async runtime and
 its tasks, and the main data flows. This describes the code as it is. What's wrong with it and
 the work plan to change it are in [`../BACKEND_PLAN.md`](../BACKEND_PLAN.md).
 
@@ -28,9 +28,9 @@ Known bugs are tracked in [`../KNOWN_ISSUES.md`](../KNOWN_ISSUES.md). BLE protoc
  #[tauri::command]s ──────────► mpsc channels ──► emitter tasks (app/) ───► handle.emit
    │  read services from tauri::State          ▲
    ▼                                           │
- workout ──► ride (Trainer) ──► bluetooth::fms ┘  (notification / discovery tasks send into channels)
-                                     │
-                                     ▼
+ workout ──► ride (Trainer) ──► velo-ftms ┘  (notification / discovery tasks send into channels)
+ (velo-workout crate)            │  (crate)
+                                 ▼
                                  btleplug (BlueZ / CoreBluetooth / WinRT)
 ```
 
@@ -65,43 +65,50 @@ src-tauri/src/
     workout.rs            parse/start/stop/pause/resume_workout, WorkoutAppState, WorkoutError,
                           follow_workout (the per-workout task)
   bluetooth/
-    device_context.rs     DeviceContext: btleplug Manager + Adapter, scanning, central events
-    connectivity.rs       ConnectionError, SubscriptionError
+    device_context.rs     DeviceContext: btleplug Manager + Adapter, scanning, central events;
+                          disconnect_best_effort
+    fms_provider.rs       FmsProvider: filters central events down to FMS devices
     dto.rs                BluetoothDevice (IPC payload)
-    byte_utility.rs       little-endian helpers, ByteReader (bounds-checked cursor)
-    utils.rs              peripheral name helper
-    fms/
-      fitness_machine_service.rs  FitnessMachineService<P: GattPeripheral = Peripheral>: GATT
-                                  connection, subscribe, control point/status listener task,
-                                  Indoor Bike Data stream task, BLE control point transport;
-                                  find_fms_in_peripheral (btleplug only)
-      gatt.rs             GattPeripheral trait: the GATT calls the FMS makes, implemented
-                          for btleplug's Peripheral (and FakePeripheral in tests)
-      fms_provider.rs     FmsProvider: filters central events down to FMS devices
-      advertisement.rs    FTMS service data (§3.1): indoor bike filter before connecting
-      control_point.rs    ControlPointCommand (op code + typed parameter), response parsing,
-                          ControlPointError
-      control_point_client.rs  ControlPointClient: one procedure at a time, write and await
-                          the 0x80 response, tracks control; ControlPointTransport trait
-      machine_status.rs   Fitness Machine Status parser (control lost / reset)
-      indoor_bike_data.rs Indoor Bike Data parser, split-record assembler
-      testing.rs          (tests only) SimulatedTrainer: control point server double;
-                          FakePeripheral: scripted GATT peripheral (link, call log, reads,
-                          notifications, control point responder) for FitnessMachineService
-      uuids.rs, units.rs  UUID constants, unit type aliases (Power, Speed, ...)
   ride/
     trainer.rs            Trainer = FMS + RideDataProvider + TargetWriter (over RideController)
     ride_controller.rs    RideController: target power via the control point,
                           TrainerControl impl, release_command (leaving ERG, D2)
     ride_data_provider.rs RideDataProvider: start/stop the Indoor Bike Data stream
     ride_data.rs          RideData (IPC payload of RIDE_DATA)
-    target.rs             Target: Power(W) or Free; TargetWriter: desired target, applied by
-                          a task that retries and re-applies
-  workout/
-    workout_parser.rs     .zwo-style XML -> Vec<Block>
-    plan.rs               WorkoutPlan: blocks -> segments at absolute offsets
-    runner.rs             WorkoutHandle + runner task: state machine on one clock, sets each
-                          segment's Target on the trainer's TargetWriter
+    target.rs             TargetWriter: desired target, applied by a task that retries and
+                          re-applies; TrainerControl, ErrorSink
+
+crates/velo-ftms/src/     the FTMS client, Tauri-free (lib.rs: module list)
+  fitness_machine_service.rs  FitnessMachineService<P: GattPeripheral = Peripheral>: GATT
+                              connection, subscribe, control point/status listener task,
+                              Indoor Bike Data stream task, BLE control point transport;
+                              find_fms_in_peripheral (btleplug only)
+  gatt.rs                 GattPeripheral trait: the GATT calls the FMS makes, implemented
+                          for btleplug's Peripheral (and FakePeripheral in tests)
+  link_supervisor.rs      supervise_link: reconnect with backoff
+  connectivity.rs         ConnectionError, SubscriptionError, ReadError, CONNECT_TIMEOUT
+  advertisement.rs        FTMS service data (§3.1): indoor bike filter before connecting
+  control_point.rs        ControlPointCommand (op code + typed parameter), response parsing,
+                          ControlPointError
+  control_point_client.rs ControlPointClient: one procedure at a time, write and await
+                          the 0x80 response, tracks control; ControlPointTransport trait
+  feature.rs              Feature and Supported Power Range parsers
+  machine_status.rs       Fitness Machine Status parser (control lost / reset)
+  indoor_bike_data.rs     Indoor Bike Data parser, split-record assembler
+  byte_utility.rs         little-endian helpers, ByteReader (bounds-checked cursor) (private)
+  utils.rs                peripheral name helper (private)
+  testing.rs              (tests and feature `testing`) SimulatedTrainer: control point
+                          server double; FakePeripheral: scripted GATT peripheral (link, call
+                          log, reads, notifications, control point responder)
+  uuids.rs, units.rs      UUID constants, unit type aliases (Power, Speed, ...)
+
+crates/velo-workout/src/  workouts, Tauri-free and BLE-free
+  target.rs               Target: Power(W) or Free; TargetSink: where a workout puts it
+  workout_parser.rs       .zwo-style XML -> Vec<Block>
+  plan.rs                 WorkoutPlan: blocks -> segments at absolute offsets
+  runner.rs               WorkoutHandle + runner task: state machine on one clock, sets each
+                          segment's Target on a TargetSink (the trainer's TargetWriter)
+  testing.rs              (tests and feature `testing`) RecordingSink
 ```
 
 ### Dependencies between modules
@@ -111,10 +118,10 @@ graph TD
     lib[lib.rs<br/>composition root]
     app[app<br/>channels, emitters, session,<br/>error, state, events]
     cmd[commands<br/>device, trainer, workout]
-    dc[bluetooth::device_context]
-    fms[bluetooth::fms]
+    dc[bluetooth<br/>device_context, fms_provider]
     ride[ride]
-    wo[workout<br/>parser, plan, runner]
+    fms[[velo-ftms crate]]
+    wo[[velo-workout crate<br/>target, parser, plan, runner]]
 
     lib --> app
     lib --> cmd
@@ -127,15 +134,18 @@ graph TD
     app --> ride
     app --> fms
     app --> dc
-    wo --> ride
+    ride --> wo
     ride --> fms
-    fms --> dc
+    dc --> fms
 ```
 
 Imports point down, except the dotted edge, which stays inside the app layer: `app::session`
 stops the running workout through `commands::workout::WorkoutAppState`. Nothing below the app
-layer uses Tauri or imports from `app` or `commands`. `devtools/verify_backend.sh` checks that
-with a grep (its "layering" step). See [Ground rules](../BACKEND_PLAN.md#ground-rules) in the
+layer uses Tauri or imports from `app` or `commands`. For `bluetooth/` and `ride/`,
+`devtools/verify_backend.sh` checks that with a grep (its "layering" step). The two crates
+can't import the app crate or each other (the compiler enforces it), and the same script checks
+they don't depend on Tauri. Their test doubles (`testing.rs`) are behind a `testing` feature,
+which the app crate turns on in its dev-dependencies. See [Ground rules](../BACKEND_PLAN.md#ground-rules) in the
 backend plan.
 
 ### Layers
@@ -143,13 +153,13 @@ backend plan.
 | Layer | Modules | Knows about |
 |---|---|---|
 | App / IPC | `lib.rs`, `app/`, `commands/` | everything below, Tauri |
-| Domain | `workout`, `ride` | the layers below |
-| Protocol | `bluetooth::fms` (control point, Indoor Bike Data, UUIDs) | btleplug |
-| Platform | `bluetooth::device_context` | btleplug |
+| Domain | `ride`; `velo-workout` (knows only `Target`/`TargetSink`) | the layers below |
+| Platform | `bluetooth::device_context`, `bluetooth::fms_provider` | btleplug, `velo-ftms` |
+| Protocol | `velo-ftms` (control point, Indoor Bike Data, UUIDs, link) | btleplug |
 
 ## App setup
 
-`lib.rs::run()` (`src-tauri/src/lib.rs:51`) runs once on the main thread:
+`lib.rs::run()` (`src-tauri/src/lib.rs:57`) runs once on the main thread:
 
 1. `fix_path_env::fix()`: gives a GUI-launched app the user's shell `PATH` (macOS/Linux).
 2. `install_panic_hook()`: panics are logged through `log` before the default hook runs. A panic
@@ -251,15 +261,15 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 
 | # | Task | Spawned in | Spawn API | Lives until | Stopped by |
 |---|---|---|---|---|---|
-| 1 | Bluetooth init | `setup` (`lib.rs:87`) | `tauri::async_runtime` | `DeviceContext` created or failed | finishes |
+| 1 | Bluetooth init | `setup` (`lib.rs:92`) | `tauri::async_runtime` | `DeviceContext` created or failed | finishes |
 | 2 | APP_ERROR emitter | `setup` → `spawn_emitters` (`app/emitters.rs`) | `tauri::async_runtime` | app exit | channel never closes |
 | 2b | WORKOUT_FINISHED emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 3 | RIDE_DATA emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 4 | DEVICE_INFO emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
-| 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:326`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
+| 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:340`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
 | 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:59`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
 | 7 | Indoor Bike Data stream | `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | `stop_stream` or `Trainer::shutdown`. Survives link loss: takes the next session's channel and subscribes again after every new link | `CancellationToken` (child of the trainer token, `select!`); the provider keeps the `JoinHandle` |
-| 8 | Workout runner | `WorkoutHandle::start` (`workout/runner.rs`) | `tokio::spawn` | all segments done, or Stop | `Command::Stop`, then `JoinHandle::abort` after 1 s (`WorkoutHandle::stop`); abort on drop |
+| 8 | Workout runner | `WorkoutHandle::start` (`velo-workout/src/runner.rs`) | `tokio::spawn` | all segments done, or Stop | `Command::Stop`, then `JoinHandle::abort` after 1 s (`WorkoutHandle::stop`); abort on drop |
 | 8b | Per-workout task | `start_workout` → `follow_workout` (`commands/workout.rs`) | `tokio::spawn` | a terminal phase, or the runner is gone | ends by itself |
 | 9 | Notification session (one per link) | `FitnessMachineService::adopt_link` (on connect, or when a link without a session is found) | `tokio::spawn` | reset (connect, disconnect, link down, close), or stream end | `CancellationToken` in `LinkState` (`select!`) |
 | 10 | Link supervisor | `Trainer::setup` → `link_supervisor::supervise_link` | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
@@ -489,7 +499,8 @@ recording sink under paused tokio time.
   (`src/errors.ts`), `message` is the `Display` text including the cause.
 - Commands return errors. Spawned tasks have no caller, so they log and, when the user should
   know, send an `AppError` to `AppErrorChannel` (→ `app_error` event).
-- `unwrap`/`expect`/`panic!`/`todo!` are denied by clippy outside tests (`Cargo.toml [lints.clippy]`).
+- `unwrap`/`expect`/`panic!`/`todo!` are denied by clippy outside tests (root `Cargo.toml`,
+  `[workspace.lints.clippy]`, for every crate).
   The panic hook is a last resort that logs.
 
 ## IPC surface

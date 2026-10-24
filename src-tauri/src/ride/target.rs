@@ -1,4 +1,3 @@
-use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,6 +6,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep_until, timeout, Instant};
 use tokio_util::sync::CancellationToken;
+use velo_workout::target::{Target, TargetSink};
 
 use super::ride_controller::RideControllerError;
 
@@ -19,24 +19,6 @@ const LOGGER_TARGET: &str = "TargetWriter";
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 const RETRY_DELAY_MIN: Duration = Duration::from_secs(1);
 const RETRY_DELAY_MAX: Duration = Duration::from_secs(30);
-
-/**
- * What the trainer should do: hold a power (ERG), or let the rider ride freely (see D2 in
- * BACKEND_PLAN.md for how "free" is applied).
- */
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    /** W */
-    Power(u16),
-    Free,
-}
-
-/**
- * Where a workout puts its target. Never blocks: the writer task does the BLE work.
- */
-pub trait TargetSink: Send + Sync + fmt::Debug {
-    fn set(&self, target: Target);
-}
 
 /**
  * Applies one target to the trainer: `RideController` in the app, a fake in tests.
