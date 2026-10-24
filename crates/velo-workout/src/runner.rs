@@ -5,7 +5,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep_until, timeout, Instant};
 
-use crate::ride::target::{Target, TargetSink};
+use crate::target::{Target, TargetSink};
 
 use super::plan::WorkoutPlan;
 
@@ -242,7 +242,7 @@ mod tests {
     use tokio::time::sleep;
 
     use super::*;
-    use crate::workout::{testing::RecordingSink, workout_parser::Block};
+    use crate::{testing::RecordingSink, workout_parser::Block};
 
     #[tokio::test(start_paused = true)]
     async fn intervals_set_targets_exactly_at_segment_boundaries() {

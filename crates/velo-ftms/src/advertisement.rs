@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use uuid::Uuid;
 
-use crate::bluetooth::byte_utility::{is_flag_set_u16, is_flag_set_u8, ByteReader};
+use crate::byte_utility::{is_flag_set_u16, is_flag_set_u8, ByteReader};
 
 use super::uuids::FITNESS_MACHINE_SERVICE_UUID;
 

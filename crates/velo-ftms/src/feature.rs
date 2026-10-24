@@ -1,4 +1,4 @@
-use crate::bluetooth::byte_utility::{is_flag_set_u32, ByteReader};
+use crate::byte_utility::{is_flag_set_u32, ByteReader};
 
 const RESISTANCE_TARGET_SETTING_BIT: u8 = 2;
 const POWER_TARGET_SETTING_BIT: u8 = 3;

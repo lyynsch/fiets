@@ -1,7 +1,7 @@
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::bluetooth::byte_utility::{is_flag_set_u16, ByteReader};
+use crate::byte_utility::{is_flag_set_u16, ByteReader};
 
 use super::units::{Cadence, Power, Resistance, Speed};
 

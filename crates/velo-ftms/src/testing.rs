@@ -1,4 +1,4 @@
-//! Test doubles for the FTMS protocol code. Compiled for tests only.
+//! Test doubles for the FTMS protocol code. Compiled for tests and the `testing` feature only.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};

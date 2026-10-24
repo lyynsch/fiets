@@ -1,14 +1,14 @@
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 use thiserror::Error;
+use velo_ftms::{
+    connectivity::{ConnectionError, SubscriptionError},
+    control_point::ControlPointError,
+};
+use velo_workout::workout_parser::WorkoutParserError;
 
 use crate::{
-    bluetooth::{
-        connectivity::{ConnectionError, SubscriptionError},
-        fms::control_point::ControlPointError,
-    },
     commands::workout::WorkoutError,
     ride::{ride_controller::RideControllerError, ride_data_provider::RideDataProviderError},
-    workout::workout_parser::WorkoutParserError,
 };
 
 pub type AppResult<T> = Result<T, AppError>;

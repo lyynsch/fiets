@@ -2,18 +2,16 @@ use async_trait::async_trait;
 use btleplug::platform::Peripheral;
 use thiserror::Error;
 use tokio::sync::RwLock;
-
-use crate::bluetooth::{
+use velo_ftms::{
     connectivity::ConnectionError,
-    fms::{
-        control_point::{ControlPointCommand, ControlPointError},
-        feature::{FitnessMachineFeatures, SupportedPowerRange},
-        fitness_machine_service::FitnessMachineService,
-        gatt::GattPeripheral,
-    },
+    control_point::{ControlPointCommand, ControlPointError},
+    feature::{FitnessMachineFeatures, SupportedPowerRange},
+    fitness_machine_service::FitnessMachineService,
+    gatt::GattPeripheral,
 };
+use velo_workout::target::Target;
 
-use super::target::{Target, TrainerControl};
+use super::target::TrainerControl;
 
 const LOGGER_TARGET: &str = "RideController";
 

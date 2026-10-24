@@ -12,7 +12,7 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 `.claude/rules/bluetooth.md`.
 
 - **Not verified on a trainer.** The control point, status and Indoor Bike Data code follows the
-  spec and is tested against byte fixtures and `fms/testing.rs::SimulatedTrainer`, but not
+  spec and is tested against byte fixtures and `velo_ftms::testing::SimulatedTrainer`, but not
   against real hardware yet. Resistance Level is read as s16 per GSS. Check it against captured
   bytes from a trainer that sends it.
 - Only the power target is checked against Feature (`0x2ACC`) and clamped to its Supported

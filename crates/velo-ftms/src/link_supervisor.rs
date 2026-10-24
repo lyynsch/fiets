@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 // `FitnessMachineService::connect` bounds itself with `CONNECT_TIMEOUT` too. Here it's a second
 // bound, for any `Link`.
-use crate::bluetooth::connectivity::{ConnectionError, CONNECT_TIMEOUT};
+use crate::connectivity::{ConnectionError, CONNECT_TIMEOUT};
 
 const LOGGER_TARGET: &str = "LinkSupervisor";
 

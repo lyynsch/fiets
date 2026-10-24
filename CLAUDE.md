@@ -5,14 +5,18 @@ trainer via the **Fitness Machine Service (FMS)**, streams ride data (power, cad
 UI, and runs structured workouts (Zwift `.zwo`-style XML, see `assets/workouts/sample.xml`) by
 setting target power block by block.
 
-- Backend: Rust in `src-tauri/` (`btleplug` for BLE, `tokio` async, `roxmltree` for workouts)
+- Backend: Rust in `src-tauri/` (the Tauri app) and two Tauri-free crates in `crates/`:
+  `velo-ftms` (FTMS protocol over `btleplug`) and `velo-workout` (`roxmltree` parser, plan,
+  runner). `tokio` async throughout.
 - Frontend: React 18 + TypeScript + Vite in `src/`, Chakra UI v3, TanStack Query, React Router 6
 - Mobile is planned (`#[cfg_attr(mobile, tauri::mobile_entry_point)]` is already in `lib.rs`)
 
 ## Commands
 
-Run everything from the repo root. The root `Cargo.toml` is a workspace with `src-tauri` as its
-only member, so `target/` lives at the root.
+Run everything from the repo root. The root `Cargo.toml` is a workspace (`src-tauri`,
+`crates/velo-ftms`, `crates/velo-workout`) that also holds the shared clippy lints, so
+`target/` and `clippy.toml` live at the root. `cargo test -p velo-ftms` or `-p velo-workout`
+builds and tests that crate without Tauri.
 
 | Task | Command |
 |---|---|
@@ -44,8 +48,8 @@ src-tauri/src/
   commands/        #[tauri::command]s: device.rs (scan, connect, which also sets up the
                    trainer), trainer.rs (POC ride data/power), workout.rs
                    (parse/start/stop/pause/resume, WorkoutAppState)
-  bluetooth/       BLE discovery/connection (DeviceContext), FMS protocol (fms/: control point,
-                   indoor bike data parsing, UUIDs)
+  bluetooth/       BLE discovery/connection (DeviceContext), fms_provider.rs (FTMS discovery
+                   on top of DeviceContext)
   ride/            RideDataProvider (streams IndoorBikeData -> RideData via mpsc channel),
                    RideController (sets target power through the FMS control point),
                    TargetWriter (target.rs: desired Target, applied, retried and re-applied
@@ -54,9 +58,16 @@ src-tauri/src/
                    events(): TrainerEvent, pause/resume pressed on the trainer; shutdown
                    awaits its tasks, sends Reset when it disconnects, and closes the FMS,
                    so stale clones can't reconnect)
-  workout/         WorkoutParser (XML -> Vec<Block>), WorkoutPlan (blocks -> target segments at
-                   absolute offsets), runner.rs (WorkoutHandle: runner task that sets each
-                   segment's Target on the trainer's TargetWriter)
+crates/
+  velo-ftms/       the FTMS client: control point (+ client), indoor bike data parsing,
+                   feature, status, advertisement, UUIDs, FitnessMachineService (generic over
+                   GattPeripheral), link supervisor, connectivity errors, byte helpers;
+                   testing.rs fakes (feature `testing`)
+  velo-workout/    target.rs (Target, TargetSink), WorkoutParser (XML -> Vec<Block>),
+                   WorkoutPlan (blocks -> target segments at absolute offsets), runner.rs
+                   (WorkoutHandle: runner task that sets each segment's Target on a
+                   TargetSink, the trainer's TargetWriter in the app); testing.rs
+                   RecordingSink (feature `testing`)
 src/
   routing.tsx      routes: /device, /workout (children of App.tsx layout)
   device/          scan + connect UI
@@ -73,7 +84,9 @@ and `Trainer` (set by `connect_to_device`, the only record of the connected devi
 Streaming data goes through tokio `mpsc` channels to an
 emitter task (`app/emitters.rs`), which calls `handle.emit(EVENT, payload)`. The frontend
 `listen`s. Only `lib.rs`, `app/` and `commands/` may use Tauri or `AppError`;
-`devtools/verify_backend.sh` checks that `bluetooth/`, `ride/` and `workout/` don't.
+`devtools/verify_backend.sh` checks that `bluetooth/` and `ride/` don't. The crates in
+`crates/` can't see the app crate at all, and the same script checks they don't depend on
+Tauri.
 
 ## Current state / gotchas
 
@@ -91,12 +104,13 @@ emitter task (`app/emitters.rs`), which calls `handle.emit(EVENT, payload)`. The
   (against a fake `TrainerControl`), the link
   supervisor (reconnect/backoff against a fake `Link`), scan start/stop counting
   (`device_context.rs::ScanState`), and the
-  FTMS protocol (`bluetooth/fms/`: Indoor Bike Data, control point payloads/responses, status,
-  advertisement, byte helpers). Control point behaviour is tested against
-  `fms/testing.rs::SimulatedTrainer`, a spec-checking server double behind the
+  FTMS protocol (`crates/velo-ftms`: Indoor Bike Data, control point payloads/responses,
+  status, advertisement, byte helpers). Control point behaviour is tested against
+  `velo_ftms::testing::SimulatedTrainer`, a spec-checking server double behind the
   `ControlPointTransport` trait. Use it for new control point tests instead of BLE.
-  `FitnessMachineService` is generic over `GattPeripheral` (`fms/gatt.rs`) and is tested
-  against `fms/testing.rs::FakePeripheral` (link drops, notifications, call log).
+  `FitnessMachineService` is generic over `GattPeripheral` (`velo-ftms/src/gatt.rs`) and is
+  tested against `velo_ftms::testing::FakePeripheral` (link drops, notifications, call log).
+  The app crate's tests reach the fakes through the `testing` feature (dev-dependencies).
   `proptest` property tests (in the modules' own test modules) cover the FTMS byte parsers
   (no panics on arbitrary bytes, length rules) and `WorkoutPlan` invariants.
 - **Known bugs and spec deviations are tracked in `KNOWN_ISSUES.md`.** Read the relevant section

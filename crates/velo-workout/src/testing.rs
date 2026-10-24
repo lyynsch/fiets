@@ -1,11 +1,11 @@
-//! Test doubles for the workout code. Compiled for tests only.
+//! Test doubles for the workout code. Compiled for tests and the `testing` feature only.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::ride::target::{Target, TargetSink};
+use crate::target::{Target, TargetSink};
 
 /**
  * Records each change of the target with its offset from the start.
@@ -25,21 +25,22 @@ impl RecordingSink {
     }
 
     pub fn targets(&self) -> Vec<(Duration, Target)> {
-        self.targets.lock().unwrap().clone()
+        self.lock().clone()
     }
 
     pub fn last(&self) -> Option<Target> {
-        self.targets
-            .lock()
-            .unwrap()
-            .last()
-            .map(|(_, target)| *target)
+        self.lock().last().map(|(_, target)| *target)
+    }
+
+    // Not `unwrap`: the `testing` feature compiles this outside `cfg(test)`, where clippy denies it.
+    fn lock(&self) -> MutexGuard<'_, Vec<(Duration, Target)>> {
+        self.targets.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl TargetSink for RecordingSink {
     fn set(&self, target: Target) {
-        let mut targets = self.targets.lock().unwrap();
+        let mut targets = self.lock();
         if targets.last().map(|(_, last)| *last) != Some(target) {
             targets.push((self.start.elapsed(), target));
         }
