@@ -61,5 +61,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   event task whose consumer is gone.
 - `Slot::get_or_try_init` holds the write lock while `Manager::new()` runs. If D-Bus hangs,
   every Bluetooth command hangs.
-- No exit hook. Closing the window doesn't stop the workout, release control or disconnect, so
-  the trainer stays at the last ERG target.
+- On exit, a peripheral picked with `connect_to_device` but without a trainer set up yet isn't
+  disconnected: `session::shutdown` only shuts the trainer down. Nothing holds it in ERG, but
+  the link may stay up until the OS drops it. T4.3's connection record would cover it.

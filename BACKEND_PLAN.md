@@ -86,9 +86,9 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T2.3 | [A shut-down trainer stays down](#t23-trainer-lifetime) | T1.2, T2.2 | done (bf1f682) |
 | T2.4 | [One notification dispatcher per link; detect OS reconnects](#t24-notification-dispatcher) | T2.2 | done (94b8d14) |
 | T3.1 | [Delete dead code and the crate-wide `allow`](#t31-dead-code) | Phases 1–2 | done (ccf1a6b) |
-| T3.2 | [App layer: move commands, channels and slot helpers](#t32-app-layer) | T3.1 | done (uncommitted) |
+| T3.2 | [App layer: move commands, channels and slot helpers](#t32-app-layer) | T3.1 | done (8792ec1) |
 | T3.3 | [Workspace crates *(optional, ask first)*](#t33-workspace-crates) | T3.2 | todo |
-| T4.1 | [Exit hook: stop the workout, release ERG, disconnect](#t41-exit-hook) | T1.3, T2.3 | todo |
+| T4.1 | [Exit hook: stop the workout, release ERG, disconnect](#t41-exit-hook) | T1.3, T2.3 | done (uncommitted) |
 | T4.2 | [Discovery and adapter: races, timeouts, scan handling](#t42-discovery-and-adapter) | T2.2 | todo |
 | T4.3 | [One connection record *(optional, ask first)*](#t43-one-connection-record) | T3.2 | todo |
 | T5.1 | [Parser coverage; Warmup/Cooldown blocks](#t51-parser-coverage) | – | todo |
@@ -129,8 +129,11 @@ There's no "clear target" here either. The options are the same as in D1.
   0.51 kg/m, which is `[0x11, 0x00,0x00, 0x00,0x00, 0x28, 0x33]`. Resistance then follows
   speed and the rider uses gears. Velo keeps control, so the next target needs no new Request
   Control.
-- **Reset (`0x01`) is sent only on app exit** ([T4.1](#t41-exit-hook)), where giving up control
-  is the point. It is never part of `Target::Free`.
+- **Reset (`0x01`) is sent only when Velo leaves a trainer** ([T4.1](#t41-exit-hook)), where
+  giving up control is the point: on app exit and when switching to another trainer, both
+  through `Trainer::shutdown` with `disconnect = true`. It is skipped when Velo has no control,
+  so it never takes control from another app (the user, 2026-10-24). It is never part of
+  `Target::Free`.
 - Fallbacks when Feature bit 13 (indoor bike simulation) isn't set:
   1. the minimum resistance level when bit 2 is set;
   2. otherwise a power target at the minimum of the Supported Power Range (0 W when it is
@@ -1584,3 +1587,24 @@ next session.
     commands; it is 14 since T3.1), `.claude/rules/rust.md` (new "Layers" section, spawn rule),
     the `add-tauri-command` skill, the agents, `KNOWN_ISSUES.md`, and three path comments in
     the frontend (`App.tsx`, `WorkoutPage.tsx`, `errors.ts`).
+- 2026-10-24 — T3.2 squash-merged into `main` as `8792ec1` (#24).
+- 2026-10-24 — T4.1, uncommitted, on `fix/t4-1-exit-hook`. `lib.rs` builds the app and runs it
+  with an exit hook: on `RunEvent::Exit`, `on_exit` blocks on `session::shutdown` for at most
+  `EXIT_TIMEOUT` (3 s). `session::shutdown` is `replace_trainer(None)` (stops the workout, then
+  `Trainer::shutdown(true)`) plus `stop_fms_discovery`. `Trainer::shutdown` sends Reset after
+  stopping its tasks and before `close`/disconnect, at most `RESET_TIMEOUT` (2 s). 156 tests
+  (3 new). `cargo check --release` and `--all-targets`: 0 warnings. Not tested on a trainer:
+  closing the window during a workout is in T5.3. Deviations and notes:
+  - Reset is skipped without control (new `FitnessMachineService::has_control`). Then no
+    target of Velo's is active, and `send_command` would request control first, which could
+    take it from another app. Tested.
+  - `Trainer::shutdown(true)` also runs when `connect_to_device` replaces the trainer, so
+    switching trainers now resets the old one too.
+  - The user approved both on 2026-10-24. D2 records them.
+  - The time limits nest: tasks 2 s, then Reset 2 s, then disconnect, inside the 3 s exit limit.
+    With tasks that hang, Reset gets only the remaining second.
+  - New fake API: `FakePeripheral::stop_answering_control_point`.
+  - A peripheral connected without a trainer isn't disconnected on exit. Added to
+    `KNOWN_ISSUES.md` for T4.3.
+  - Docs: `CLAUDE.md`, `docs/ARCHITECTURE.md` (module tree, App setup step 7, the Reset step in
+    `Trainer::shutdown`), `KNOWN_ISSUES.md`.

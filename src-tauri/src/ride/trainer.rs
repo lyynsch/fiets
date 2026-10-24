@@ -5,12 +5,12 @@ use btleplug::platform::Peripheral;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::Sender;
 use tokio::task::JoinHandle;
-use tokio::time::{timeout_at, Instant};
+use tokio::time::{timeout, timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::bluetooth::fms::{
-    fitness_machine_service::FitnessMachineService, gatt::GattPeripheral,
-    link_supervisor::supervise_link, machine_status::FitnessMachineStatus,
+    control_point::ControlPointCommand, fitness_machine_service::FitnessMachineService,
+    gatt::GattPeripheral, link_supervisor::supervise_link, machine_status::FitnessMachineStatus,
 };
 
 use super::{
@@ -27,6 +27,8 @@ const EVENT_BUFFER: usize = 16;
  * Tasks still running then are aborted.
  */
 const TASK_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+/** How long `shutdown` waits for the trainer to answer Reset. */
+const RESET_TIMEOUT: Duration = Duration::from_secs(2);
 
 /**
  * The services for the trainer in use. They are created and replaced together (in a
@@ -112,17 +114,22 @@ impl<P: GattPeripheral> Trainer<P> {
 
     /**
      * Stops the trainer's tasks and the ride data stream, waits for them (at most
-     * `TASK_STOP_TIMEOUT`), closes the FMS and disconnects. With `disconnect` false the
-     * peripheral stays connected (another trainer uses it now). Afterwards nothing connects or
-     * streams through this trainer, also through clones taken earlier.
+     * `TASK_STOP_TIMEOUT`), releases the trainer, closes the FMS and disconnects. With
+     * `disconnect` false the peripheral stays connected and keeps its target (another trainer
+     * uses it now). Afterwards nothing connects or streams through this trainer, also through
+     * clones taken earlier.
      */
     pub async fn shutdown(&self, disconnect: bool) {
-        // Stopped first, or they would reconnect right after the disconnect.
+        // Stopped first, or they would reconnect right after the disconnect, and the target
+        // writer would apply a target after the Reset.
         self.token.cancel();
         let mut tasks = std::mem::take(&mut *self.tasks());
         tasks.extend(self.ride_data_provider.stop_stream().await);
         stop_tasks(tasks).await;
 
+        if disconnect {
+            self.release().await;
+        }
         self.fms.close();
         if disconnect {
             if let Err(e) = self.fms.disconnect().await {
@@ -130,6 +137,25 @@ impl<P: GattPeripheral> Trainer<P> {
             }
         }
         log::debug!(target: &LOGGER_TARGET, "Trainer shut down.");
+    }
+
+    /**
+     * Sends Reset, the only place Velo does (D2). It takes the trainer out of ERG and gives up
+     * control, so another app can take over. Skipped without control: then no target of Velo's
+     * is active, and requesting control just to reset could take it from another app. Waits at
+     * most `RESET_TIMEOUT`.
+     */
+    async fn release(&self) {
+        if !self.fms.has_control() {
+            log::debug!(target: &LOGGER_TARGET, "No control over the trainer, not resetting it.");
+            return;
+        }
+        let reset = self.fms.send_command(&ControlPointCommand::Reset);
+        match timeout(RESET_TIMEOUT, reset).await {
+            Ok(Ok(_)) => log::debug!(target: &LOGGER_TARGET, "Trainer reset."),
+            Ok(Err(e)) => log::warn!(target: &LOGGER_TARGET, "Could not reset the trainer: {e}"),
+            Err(_) => log::warn!(target: &LOGGER_TARGET, "The trainer didn't answer Reset in time"),
+        }
     }
 
     fn tasks(&self) -> MutexGuard<'_, Vec<JoinHandle<()>>> {
@@ -209,7 +235,9 @@ mod tests {
         ControlPointCommand, ControlPointError, StopOrPause,
     };
     use crate::bluetooth::fms::testing::{fitness_machine_service, Call, FakePeripheral};
-    use crate::bluetooth::fms::uuids::{FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID};
+    use crate::bluetooth::fms::uuids::{
+        FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID,
+    };
     use crate::ride::ride_data_provider::RideDataProviderError;
     use crate::ride::target::{Target, TargetSink};
 
@@ -314,7 +342,59 @@ mod tests {
             trainer.shutdown(false).await;
 
             assert_eq!(peripheral.count(&Call::Disconnect), 0);
+            assert_eq!(peripheral.count(&reset()), 0);
             assert!(trainer.fms.is_connected().await);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_resets_the_trainer_before_disconnecting() {
+        guard(async {
+            let (trainer, peripheral) = set_up().await;
+            trainer.targets.set(Target::Power(200));
+            let set_power = Call::Write(FMC_CONTROL_POINT_UUID, vec![0x05, 0xC8, 0x00]);
+            until(|| peripheral.count(&set_power) == 1).await;
+
+            trainer.shutdown(true).await;
+
+            let calls = peripheral.calls();
+            let reset_at = calls.iter().position(|c| *c == reset()).unwrap();
+            let disconnect_at = calls.iter().position(|c| *c == Call::Disconnect).unwrap();
+            assert!(reset_at < disconnect_at, "{calls:?}");
+            assert_eq!(peripheral.count(&reset()), 1);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_gives_up_on_an_unanswered_reset_and_disconnects() {
+        guard(async {
+            let (trainer, peripheral) = set_up().await;
+            peripheral.stop_answering_control_point();
+            let start = Instant::now();
+
+            trainer.shutdown(true).await;
+
+            assert_eq!(start.elapsed(), RESET_TIMEOUT);
+            assert_eq!(peripheral.count(&reset()), 1);
+            assert_eq!(peripheral.count(&Call::Disconnect), 1);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_does_not_reset_a_trainer_it_has_no_control_over() {
+        guard(async {
+            let (trainer, peripheral) = set_up().await;
+            // Control Permission Lost, e.g. another app took over.
+            peripheral.notify(FMC_STATUS_UUID, &[0xFF]);
+            until(|| !trainer.fms.has_control()).await;
+
+            trainer.shutdown(true).await;
+
+            assert_eq!(peripheral.count(&reset()), 0);
+            assert_eq!(peripheral.count(&Call::Disconnect), 1);
         })
         .await;
     }
@@ -386,6 +466,10 @@ mod tests {
             .await
             .unwrap();
         (trainer, peripheral)
+    }
+
+    fn reset() -> Call {
+        Call::Write(FMC_CONTROL_POINT_UUID, vec![0x01])
     }
 
     async fn task_handles(trainer: &Trainer<FakePeripheral>) -> Vec<AbortHandle> {
