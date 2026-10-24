@@ -256,6 +256,8 @@ fn merge(
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     // Flags 0x0044: Instantaneous Speed (bit 0 = 0), Instantaneous Cadence, Instantaneous Power
@@ -445,5 +447,71 @@ mod tests {
             .unwrap();
 
         assert_eq!(data.power, Some(210));
+    }
+
+    proptest! {
+        #[test]
+        fn arbitrary_bytes_never_panic(
+            data in prop::collection::vec(any::<u8>(), 0..40),
+        ) {
+            let _ = parse_indoor_bike_data(&data);
+        }
+
+        #[test]
+        fn parses_exactly_when_long_enough_for_its_flags(
+            flags in any::<u16>(),
+            body in prop::collection::vec(any::<u8>(), 0..40),
+        ) {
+            let mut data = flags.to_le_bytes().to_vec();
+            data.extend(&body);
+
+            let parsed = parse_indoor_bike_data(&data);
+
+            prop_assert_eq!(parsed.is_ok(), body.len() >= field_bytes(flags));
+            if let Ok(notification) = parsed {
+                prop_assert_eq!(notification.flags, flags);
+            }
+        }
+
+        #[test]
+        fn assembler_never_panics(
+            notifications in prop::collection::vec(
+                prop::collection::vec(any::<u8>(), 0..40),
+                0..10,
+            ),
+        ) {
+            let mut assembler = IndoorBikeDataAssembler::new();
+            for data in notifications {
+                if let Ok(notification) = parse_indoor_bike_data(&data) {
+                    assembler.push(notification);
+                }
+            }
+        }
+    }
+
+    /** Bytes after the flags that `flags` asks for, from the table in §4.9.1. */
+    fn field_bytes(flags: u16) -> usize {
+        // (bit, size). Bit 0 (More Data) is inverted: speed is present when it is 0.
+        const SIZES: [(u16, usize); 12] = [
+            (1, 2),
+            (2, 2),
+            (3, 2),
+            (4, 3),
+            (5, 2),
+            (6, 2),
+            (7, 2),
+            (8, 5),
+            (9, 1),
+            (10, 1),
+            (11, 2),
+            (12, 2),
+        ];
+        let speed = if flags & 1 == 0 { 2 } else { 0 };
+        speed
+            + SIZES
+                .iter()
+                .filter(|(bit, _)| flags & (1 << bit) != 0)
+                .map(|(_, size)| size)
+                .sum::<usize>()
     }
 }

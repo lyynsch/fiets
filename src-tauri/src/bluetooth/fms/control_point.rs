@@ -235,6 +235,8 @@ pub fn parse_response(data: &[u8]) -> Result<ControlPointResponse, ControlPointE
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     #[test]
@@ -342,5 +344,14 @@ mod tests {
         assert!(parse_response(&[]).is_err());
         assert!(parse_response(&[0x80, 0x05]).is_err());
         assert!(parse_response(&[0x05, 0x05, 0x01]).is_err());
+    }
+
+    proptest! {
+        #[test]
+        fn arbitrary_responses_never_panic(
+            data in prop::collection::vec(any::<u8>(), 0..24),
+        ) {
+            let _ = parse_response(&data);
+        }
     }
 }

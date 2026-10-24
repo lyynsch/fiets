@@ -57,6 +57,8 @@ pub fn advertises_indoor_bike(service_data: &HashMap<Uuid, Vec<u8>>, services: &
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     const INDOOR_BIKE: [u8; 3] = [0x01, 0x20, 0x00];
@@ -97,5 +99,14 @@ mod tests {
             &[FITNESS_MACHINE_SERVICE_UUID]
         ));
         assert!(!advertises_indoor_bike(&HashMap::new(), &[]));
+    }
+
+    proptest! {
+        #[test]
+        fn service_data_parses_exactly_from_3_bytes(
+            data in prop::collection::vec(any::<u8>(), 0..8),
+        ) {
+            prop_assert_eq!(parse_service_data(&data).is_some(), data.len() >= 3);
+        }
     }
 }
