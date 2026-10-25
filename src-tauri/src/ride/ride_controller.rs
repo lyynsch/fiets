@@ -16,7 +16,7 @@ use super::target::TrainerControl;
 const LOGGER_TARGET: &str = "RideController";
 
 /**
- * A flat road (D2 in BACKEND_PLAN.md): no wind, 0 % grade, Crr 0.004, Cw 0.51 kg/m.
+ * A flat road: no wind, 0 % grade, Crr 0.004, Cw 0.51 kg/m.
  */
 const FLAT_ROAD: ControlPointCommand = ControlPointCommand::SetIndoorBikeSimulation {
     wind_speed: 0,
@@ -134,7 +134,7 @@ impl<P: GattPeripheral> TrainerControl for RideController<P> {
 }
 
 /**
- * The command that takes the trainer out of ERG (D2 in BACKEND_PLAN.md). FTMS has no op code
+ * The command that takes the trainer out of ERG. FTMS has no op code
  * that clears a target, and Reset would revoke control, so in this order:
  * 1. a flat road in simulation mode, also when the features are unknown, since practically
  *    every FTMS smart trainer supports it;

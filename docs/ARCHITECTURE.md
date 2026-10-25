@@ -1,8 +1,8 @@
 # Backend architecture
 
 How the Rust backend (`src-tauri/` and the crates in `crates/`) is put together: modules, app state, the async runtime and
-its tasks, and the main data flows. This describes the code as it is. What's wrong with it and
-the work plan to change it are in [`../BACKEND_PLAN.md`](../BACKEND_PLAN.md).
+its tasks, and the main data flows. This describes the code as it is. Known bugs and spec
+deviations are in [`../KNOWN_ISSUES.md`](../KNOWN_ISSUES.md).
 
 Known bugs are tracked in [`../KNOWN_ISSUES.md`](../KNOWN_ISSUES.md). BLE protocol details are in
 [`../.claude/rules/bluetooth.md`](../.claude/rules/bluetooth.md).
@@ -84,7 +84,7 @@ src-tauri/src/
   ride/
     trainer.rs            Trainer = FMS + RideDataProvider + TargetWriter (over RideController)
     ride_controller.rs    RideController: target power via the control point,
-                          TrainerControl impl, release_command (leaving ERG, D2)
+                          TrainerControl impl, release_command (leaving ERG)
     ride_data_provider.rs RideDataProvider: start/stop the Indoor Bike Data stream
     ride_data.rs          RideData (IPC payload of RIDE_DATA)
     target.rs             TargetWriter: desired target, applied by a task that retries and
@@ -154,8 +154,7 @@ Imports point down. Nothing below the app layer uses Tauri or imports from `app`
 `devtools/verify_backend.sh` checks that with a grep (its "layering" step). The two crates
 can't import the app crate or each other (the compiler enforces it), and the same script checks
 they don't depend on Tauri. Their test doubles (`testing.rs`) are behind a `testing` feature,
-which the app crate turns on in its dev-dependencies. See [Ground rules](../BACKEND_PLAN.md#ground-rules) in the
-backend plan.
+which the app crate turns on in its dev-dependencies.
 
 ### Layers
 
@@ -266,7 +265,7 @@ calls `Trainer::shutdown` on the old trainer:
    once, at most 2 s (`RESET_TIMEOUT`): the trainer leaves ERG and Velo gives up control, so
    another app can take over. Without control there is no target of Velo's to release, and
    requesting control only to reset could take it from another app. This is the only place
-   Velo sends Reset (D2 in `BACKEND_PLAN.md`): on exit and when switching to another trainer.
+   Velo sends Reset: on exit and when switching to another trainer.
 4. Disconnect, unless the new trainer uses the same peripheral.
 
 ## Async runtime and tasks
@@ -499,7 +498,7 @@ resume, on tokio's `Instant`). Targets change exactly at segment boundaries, whi
 absolute offsets from `WorkoutPlan`. When the workout ends, task 8 sets `Target::Free` (a flat
 road, see [Control point](#control-point)) and publishes the terminal phase.
 
-Pausing on the trainer pauses the workout (D3). Task 9 passes every Fitness Machine Status to
+Pausing on the trainer pauses the workout. Task 9 passes every Fitness Machine Status to
 `ControlPointClient::on_status`, which publishes it on a `broadcast` (`statuses()`, capacity
 16). Task 12 maps them to `TrainerEvent`s: Stopped or Paused by the User (`0x02`) and Stopped
 by Safety Key (`0x03`) give `PausedByUser`, Started or Resumed by the User (`0x04`) gives

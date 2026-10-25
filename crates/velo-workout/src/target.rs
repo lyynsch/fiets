@@ -1,8 +1,8 @@
 use std::fmt;
 
 /**
- * What the trainer should do: hold a power (ERG), or let the rider ride freely (see D2 in
- * BACKEND_PLAN.md for how "free" is applied).
+ * What the trainer should do: hold a power (ERG), or let the rider ride freely (the app's
+ * `release_command` in `ride_controller.rs` applies "free").
  */
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
