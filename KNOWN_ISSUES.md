@@ -55,4 +55,5 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   `replace_trainer(None)`, but a `connect_trainer` that is still connecting or setting up
   isn't in the slot yet, so nothing shuts it down. The 3 s exit limit ends the process anyway,
   and the OS drops the link then. A trainer only gets a target after setup, so it isn't left
-  in ERG.
+  in ERG. Pinned by the ignored test `an_exit_during_a_connect_leaves_no_trainer_and_no_link`
+  in `app/session.rs`.
