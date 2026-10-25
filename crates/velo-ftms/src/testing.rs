@@ -24,6 +24,8 @@ use super::uuids::{
  */
 const TEST_RESPONSE_TIMEOUT: Duration = Duration::from_millis(100);
 const INDICATION_DELAY: Duration = Duration::from_millis(1);
+/** The id of a `FakePeripheral` that didn't get one with `with_id`. */
+const DEFAULT_FAKE_ID: &str = "fake-trainer";
 
 /**
  * A trainer that implements the server side of the Fitness Machine Control Point (§4.16):
@@ -227,10 +229,12 @@ fn parameter_size(op_code: u8) -> Option<usize> {
 /**
  * A GATT peripheral for `FitnessMachineService<FakePeripheral>`. Clones share their state, so
  * a test keeps one clone to script the link and inspect calls while the service uses another.
- * It starts disconnected, and `connect` succeeds.
+ * It starts disconnected, and `connect` succeeds. Fakes count as the same peripheral unless
+ * one gets another id with `with_id`.
  */
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct FakePeripheral {
+    id: &'static str,
     state: Arc<StdMutex<FakeState>>,
     // Releases a connect scripted to hang.
     release_connect: Arc<Notify>,
@@ -256,7 +260,6 @@ pub enum Call {
 pub enum ConnectBehaviour {
     #[default]
     Succeed,
-    #[allow(dead_code)] // fake API that no test uses yet
     Fail,
     /** Waits for `release_connect`, then succeeds */
     Hang,
@@ -275,7 +278,19 @@ struct FakeState {
 
 impl FakePeripheral {
     pub fn new() -> FakePeripheral {
-        FakePeripheral::default()
+        FakePeripheral {
+            id: DEFAULT_FAKE_ID,
+            state: Arc::default(),
+            release_connect: Arc::default(),
+        }
+    }
+
+    /**
+     * Gives the fake its own id, so it counts as another peripheral, e.g. a second trainer.
+     */
+    pub fn with_id(mut self, id: &'static str) -> FakePeripheral {
+        self.id = id;
+        self
     }
 
     /**
@@ -379,12 +394,18 @@ impl FakePeripheral {
     }
 }
 
+impl Default for FakePeripheral {
+    fn default() -> FakePeripheral {
+        FakePeripheral::new()
+    }
+}
+
 #[async_trait]
 impl GattPeripheral for FakePeripheral {
     type Id = &'static str;
 
     fn id(&self) -> &'static str {
-        "fake-trainer"
+        self.id
     }
 
     async fn is_connected(&self) -> btleplug::Result<bool> {

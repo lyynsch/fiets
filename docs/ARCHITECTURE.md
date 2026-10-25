@@ -66,7 +66,8 @@ src-tauri/src/
                           follow_workout (the per-workout task)
   bluetooth/
     device_context.rs     DeviceContext: btleplug Manager + Adapter, scanning, central events;
-                          disconnect_best_effort
+                          TrainerConnector (connect by name, find the FMS; DeviceContext in
+                          the app, a fake in tests), disconnect_best_effort
     fms_provider.rs       FmsProvider: filters central events down to FMS devices
     dto.rs                BluetoothDevice (IPC payload)
   ride/
@@ -99,7 +100,7 @@ crates/velo-ftms/src/     the FTMS client, Tauri-free (lib.rs: module list)
   utils.rs                peripheral name helper (private)
   testing.rs              (tests and feature `testing`) SimulatedTrainer: control point
                           server double; FakePeripheral: scripted GATT peripheral (link, call
-                          log, reads, notifications, control point responder)
+                          log, reads, notifications, control point responder, id)
   uuids.rs, units.rs      UUID constants, unit type aliases (Power, Speed, ...)
 
 crates/velo-workout/src/  workouts, Tauri-free and BLE-free
@@ -227,6 +228,9 @@ Trainer<P: GattPeripheral = Peripheral>
 
 `Trainer`, `RideController` and `RideDataProvider` are generic over the peripheral, so tests
 run them on `FakePeripheral`. The app uses the default, btleplug's `Peripheral`.
+`replace_trainer` and `shutdown` (`app/session.rs`) are generic over the peripheral as well, and
+`connect_trainer` connects through a `TrainerConnector`, so the session's tests run on
+`FakePeripheral` too.
 
 `Trainer::setup` creates the services, requests control (`RideController::initialize`), and
 starts the link supervisor (task 10), which reconnects whenever the link drops, the target
@@ -386,8 +390,8 @@ sequenceDiagram
     UI->>Cmd: connect_to_device(name)
     Note over Cmd: session::connect_trainer
     Cmd->>T: replace_trainer(None) (stop workout, shut down + disconnect old trainer)
-    Cmd->>DC: try_connect_to_device_by_name
-    Cmd->>Cmd: discover services, find FMS + control point
+    Cmd->>DC: connect_by_name (TrainerConnector: try_connect_to_device_by_name)
+    Cmd->>DC: find_fms (discover services, find FMS + control point)
     Cmd->>Cmd: Trainer::setup(fms) (request control)
     Cmd->>T: replace_trainer(new)
     Note over Cmd: no FMS or setup failed: disconnect_best_effort, return the error

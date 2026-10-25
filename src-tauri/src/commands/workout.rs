@@ -66,6 +66,14 @@ impl WorkoutAppStateInner {
     }
 
     /**
+     * Makes `handle` the running workout, for tests of code that stops it.
+     */
+    #[cfg(test)]
+    pub fn set_running(&mut self, handle: WorkoutHandle) {
+        self.running = Some(handle);
+    }
+
+    /**
      * The running (or paused) workout. A workout that has ended is cleared here, so it doesn't
      * block the next one.
      */

@@ -94,6 +94,7 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T5.1 | [Parser coverage; Warmup/Cooldown blocks](#t51-parser-coverage) | – | done (35e29ef) |
 | T5.2 | [Property tests *(optional, ask first: new dev-dependency)*](#t52-property-tests) | T1.1 | done (uncommitted) |
 | T5.3 | [Hardware session and captured fixtures *(needs the user and a trainer)*](#t53-hardware-session) | T1.3, T4.1 | todo |
+| T5.4 | [Session tests: connect, replace and shut down the trainer](#t54-session-tests) | T4.3 | done (uncommitted) |
 
 Recommended order: T0.x first, then Phase 1, which matters most to riders. Phase 2 can be done
 alongside it. T5.1 can be done at any time. Phase 3 comes after Phases 1 and 2, so code isn't
@@ -1222,6 +1223,41 @@ Add `proptest` as a dev-dependency and test these:
    status, and check Resistance Level as s16. Then update or delete the "Not verified on a
    trainer" entry.
 
+### T5.4 Session tests
+
+**Depends on:** T4.3, where `connect_to_device` started setting up the trainer.
+
+Goal: test `app/session.rs` without BLE. `connect_trainer`, `replace_trainer` and `shutdown`
+had no tests, because they took btleplug types: `Slot<Trainer>` is
+`Slot<Trainer<Peripheral>>`, and connecting went through `DeviceContext`.
+
+**Files:** `app/session.rs`, `bluetooth/device_context.rs`, `commands/workout.rs`,
+`crates/velo-ftms/src/testing.rs`.
+
+**Steps:**
+1. Make `replace_trainer` and `shutdown` generic over the trainer's `GattPeripheral`. The
+   default type parameter of `Trainer` keeps the call sites as they are.
+2. Add `TrainerConnector` (`bluetooth/device_context.rs`): connect to a device by name and
+   find its FMS. `DeviceContext` implements it, and `connect_trainer` takes one.
+3. Make `disconnect_best_effort` generic over `GattPeripheral`, so a fake records it.
+4. Add `FakePeripheral::with_id`. Every fake has the same id, so two fakes count as one
+   peripheral otherwise.
+5. Add `WorkoutAppStateInner::set_running` (`cfg(test)`), so tests can put a running workout
+   into the state.
+
+**Tests** (`FakePeripheral`, a `FakeConnector` in `session.rs`'s test module, paused time):
+- `stop_running_workout` stops the workout and clears it.
+- `replace_trainer`: another peripheral resets and disconnects the old one and stops the
+  workout. The same peripheral keeps the link and the new trainer's control.
+- `connect_trainer`: sets up the trainer; a reconnect shuts the old trainer down before it
+  connects; a failed connect, a device without an FMS and a failed setup each return the
+  error, disconnect the device and leave no trainer.
+- `shutdown` stops the workout, resets and disconnects the trainer and empties the slot.
+- Pin "An exit during `connect_to_device` can leave the new link up" with an ignored test.
+
+Not covered: `get_or_create_context`/`_provider` and the `FmsProvider` part of `shutdown`. They
+need a real adapter, since `DeviceContext` can't be built without one.
+
 ---
 
 ## Testing plan
@@ -1233,7 +1269,7 @@ Add `proptest` as a dev-dependency and test these:
 | Pure | `WorkoutPlan`, parser, byte parsers, `release_command`, status parsing, `PowerLimits` | `#[test]` | T1.1, T1.2, T1.4, T5.1, T5.2 |
 | Async with fakes | runner (`RecordingSink`), `TargetWriter` (`FakeControl`), link supervisor (`FakeLink`, exists), `ControlPointClient` (`SimulatedTrainer`, exists) | `#[tokio::test(start_paused = true)]` | T1.2, T1.3, T1.4 |
 | Protocol integration | `FitnessMachineService<FakePeripheral>`: IBD, listener/dispatcher, reconnect, timeouts, shutdown | paused time + `timeout` around concurrency | T2.1–T2.4, T4.1 |
-| Command logic | plain async fns over `WorkoutAppState`, `Slot<Trainer>` | `#[tokio::test]` | T1.3, T3.2 |
+| Command logic | plain async fns over `WorkoutAppState`, `Slot<Trainer>` | `#[tokio::test]` | T1.3, T3.2, T5.4 |
 | Hardware | the checklist below | manual, with the user | T5.3 |
 
 Command-level IPC tests with Tauri's `test` feature (`tauri::test::mock_builder`) aren't
@@ -1715,3 +1751,27 @@ next session.
   - Docs: `CLAUDE.md`, `docs/ARCHITECTURE.md` (module tree, graph, layers, line refs),
     `.claude/rules/rust.md` and `bluetooth.md` (paths and scopes), the rust-backend agent, the
     add-tauri-command skill, `KNOWN_ISSUES.md` (one path).
+- 2026-10-25 — T5.4, uncommitted, on `chore/improve-test-coverage` (the user's branch). The
+  user asked how to test `app/session.rs`, then for this task.
+  - `replace_trainer` and `shutdown` are generic over the peripheral. `connect_trainer` takes a
+    `TrainerConnector` (new, in `bluetooth/device_context.rs`, implemented by `DeviceContext`)
+    and `name: &str`. `disconnect_best_effort` is generic and logs the peripheral id instead
+    of the address. `try_connect_to_device_by_name` takes `&str` and calls
+    `ApiPeripheral::connect` by path, since `GattPeripheral` is in scope there now and has a
+    `connect` too.
+  - `FakePeripheral::with_id`. The stale `allow(dead_code)` on `ConnectBehaviour::Fail` is
+    gone: a session test uses it now.
+  - `WorkoutAppStateInner::set_running` (`cfg(test)`).
+  - 9 new tests and 1 ignored known-issue test: 63 app tests pass (1 ignored), 193 in total.
+    The ignored one fails on its slot assertion with `--ignored`. 30 repeated runs of the
+    session tests were green. Each of these mutations of `session.rs` failed at least one
+    test: no shutdown before connecting, no disconnect without an FMS or after a failed
+    setup, always or never disconnecting the old trainer, not stopping the workout.
+  - Finding: `connect_trainer` empties the slot before it connects, so the same-peripheral
+    branch of `replace_trainer` only runs when two `connect_to_device` calls overlap. It is
+    tested on `replace_trainer` directly.
+  - The ordering inside `replace_trainer` (workout stopped before the trainer shuts down)
+    isn't observable through the fake: a target set after the shutdown reaches no task. The
+    tests check that the workout ends and nothing is written after the Reset.
+  - Docs: `CLAUDE.md` (test list), `docs/ARCHITECTURE.md` (module tree, testing note,
+    connect sequence), `KNOWN_ISSUES.md` (pointer to the pinned test).
