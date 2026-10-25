@@ -29,7 +29,7 @@ paths:
 - Only `lib.rs`, `app/` and `commands/` use `tauri`, `AppError`, `Slot` and the channel
   structs. `bluetooth/` and `ride/` never import from `app/` or `commands/`; they return their
   own `{Thing}Error` and take callbacks such as `ErrorSink`. The "layering" step of
-  `devtools/verify_backend.sh` checks this. See "Ground rules" in `BACKEND_PLAN.md`.
+  `devtools/verify_backend.sh` checks this.
 - `crates/velo-ftms` (FTMS protocol) and `crates/velo-workout` (workout and `Target`) are
   libraries the app crate depends on. They don't depend on Tauri, on each other, or on the
   app crate (the compiler enforces the last two). Test doubles another crate needs live in

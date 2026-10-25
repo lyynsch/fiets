@@ -170,7 +170,7 @@ impl WorkoutStateInner {
 
 /**
  * The per-workout task.
- * - Pauses and resumes the workout when the rider does that on the trainer (D3).
+ * - Pauses and resumes the workout when the rider does that on the trainer.
  * - Sends on `finished` once the workout is Finished. The status is terminal before that, so
  *   the workout no longer counts as active when the frontend hears it.
  *

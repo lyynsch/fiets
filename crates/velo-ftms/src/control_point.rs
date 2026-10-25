@@ -58,7 +58,7 @@ pub enum FMControlPointOpCode {
 pub enum ControlPointCommand {
     RequestControl,
     /** Resets targets and the training session, and revokes control */
-    #[allow(dead_code)] // sent by the exit hook (T4.1)
+    #[allow(dead_code)] // sent by the exit hook
     Reset,
     /** 0.01 km/h */
     #[allow(dead_code)]

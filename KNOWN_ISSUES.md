@@ -56,8 +56,8 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## Frontend (PoC)
 
-- **The "Init FMS context" button calls a removed command.** T4.3 removed
-  `create_fms_for_connected_device`: `connect_to_device` sets up the trainer itself, so the
+- **The "Init FMS context" button calls a removed command.**
+  `create_fms_for_connected_device` is gone: `connect_to_device` sets up the trainer itself, so the
   button isn't needed and shows a "Failed to set up the trainer" toast. Delete it and `initFms`
   in `DevicePage.tsx` when the frontend is reworked.
 
@@ -83,7 +83,7 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   before the next check is taken for the old one. Subscriptions and control are then stale:
   Indoor Bike Data stops until the next link change, and the next command gets Control Not
   Permitted and requests control again. The adapter's `DeviceDisconnected`/`DeviceConnected`
-  events (central event loop, task 5) would catch it. T4.2's steps didn't cover it.
+  events (central event loop, task 5) would catch it.
 - **An exit during `connect_to_device` can leave the new link up.** `session::shutdown` runs
   `replace_trainer(None)`, but a `connect_trainer` that is still connecting or setting up
   isn't in the slot yet, so nothing shuts it down. The 3 s exit limit ends the process anyway,
