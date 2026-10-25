@@ -19,7 +19,8 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   Range. Speed, incline, resistance and cadence targets are sent unchecked (golden rule 7).
   That includes `release_command` (`ride_controller.rs`): on a trainer without simulation
   support, it sends resistance level 0 without reading the Supported Resistance Level Range
-  (`0x2AD6`). If the trainer rejects it, the target writer retries every 30 s.
+  (`0x2AD6`). If the trainer rejects it, the error is reported once and the trainer stays at
+  its last target.
 
 ## Bluetooth status
 
@@ -83,9 +84,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## Async / lifecycle
 
-- **The target writer retries errors that can't go away.** `write_targets` (`ride/target.rs`)
-  retries every failure, up to every 30 s, for as long as the target is wanted:
-  `PowerTargetUnsupported`, `OpCodeNotSupported` and `InvalidParameter` included.
 
 - **A connect that `shutdown` cancels may still complete in the OS.** `Trainer::shutdown`
   cancels the link supervisor, which drops a running `connect`. Dropping btleplug's connect
