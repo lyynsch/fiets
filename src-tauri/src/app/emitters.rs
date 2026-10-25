@@ -118,7 +118,8 @@ async fn follow_devices<P: GattPeripheral>(
         };
         let mut changed = false;
         if let Some(info) = found {
-            let device = BluetoothDevice::new(info.name, is_connected(&info.id), info.address);
+            let device =
+                BluetoothDevice::new(&info.id, info.name, is_connected(&info.id), info.address);
             changed |= devices.update(info.id, device);
         }
         changed |= devices.set_connected(is_connected);

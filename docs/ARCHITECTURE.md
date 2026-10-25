@@ -74,7 +74,7 @@ src-tauri/src/
     device_context.rs     DeviceContext: btleplug Manager + Adapter, scanning, central events,
                           find_devices (short scan), watch_adapter_state (follows on/off,
                           restarts the scan when it's on); DeviceInfo<Id = PeripheralId> and
-                          device_info (a peripheral's); TrainerConnector (connect by name,
+                          device_info (a peripheral's); TrainerConnector (connect by id,
                           find the FMS) and DeviceEventSource (the central event listener),
                           each DeviceContext in the app and a fake in tests;
                           disconnect_best_effort
@@ -331,7 +331,7 @@ Tasks 7, 8 and 10–12 keep their `JoinHandle`s: `Trainer::shutdown` awaits 7 an
     Indoor Bike Data sender, and a generation that every reset bumps, so a subscribe that
     finishes after a reset doesn't record a subscription for the new link.
 - Every BLE call has a timeout: connect 10 s (`CONNECT_TIMEOUT` in `connectivity.rs`, then a
-  best-effort `disconnect`; also for `try_connect_to_device_by_name`), `discover_services`
+  best-effort `disconnect`; also for `try_connect_to_device`), `discover_services`
   10 s, subscribe, read, control point write, disconnect and getting the notification stream
   5 s (`GATT_TIMEOUT`), `is_connected` 2 s (then `false`). Creating the `DeviceContext`
   (`Manager::new` and listing adapters) 5 s (`CREATE_TIMEOUT`), so a hanging D-Bus doesn't keep
@@ -424,12 +424,12 @@ sequenceDiagram
     Cmd->>FP: spawn task 6
     DC-->>FP: DeviceInfo (discovered / advertisement)
     FP-->>E: DeviceInfo of an FTMS indoor bike
-    E->>E: update DeviceList (name, address, is_connected)
+    E->>E: update DeviceList (id, name, address, is_connected)
     E-->>UI: fms_devices_updated (only if the list changed)
-    UI->>Cmd: connect_to_device(name)
+    UI->>Cmd: connect_to_device(deviceId)
     Note over Cmd: session::connect_trainer
     Cmd->>T: replace_trainer(None) (stop workout, shut down + disconnect old trainer)
-    Cmd->>DC: connect_by_name (TrainerConnector: try_connect_to_device_by_name)
+    Cmd->>DC: connect (TrainerConnector: try_connect_to_device, the PeripheralId as text)
     Cmd->>DC: find_fms (discover services, find FMS + control point)
     Cmd->>Cmd: Trainer::setup(fms) (request control)
     Cmd->>T: replace_trainer(new)
@@ -563,7 +563,7 @@ recording sink under paused tokio time.
 | `get_fms_devices` | device | – | `BluetoothDevice[]` | yes |
 | `start_fms_device_listener` | device | – | – | yes |
 | `stop_fms_device_listener` | device | – | – | yes |
-| `connect_to_device` | device | `name` (connects and sets up the trainer) | – | yes |
+| `connect_to_device` | device | `deviceId` (`BluetoothDevice.id`; connects and sets up the trainer) | – | yes |
 | `get_connected_fms_device` | device | – | `BluetoothDevice` | no |
 | `start_emit_ibd` / `stop_emit_ibd` | trainer (POC) | – | – | no |
 | `set_target_power` | trainer (POC) | `power` (returns at once, failures as `APP_ERROR`) | – | no |
