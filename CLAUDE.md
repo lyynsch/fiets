@@ -44,10 +44,10 @@ src-tauri/src/
                    connect_trainer, replace_trainer, stop_running_workout, shutdown),
                    error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>),
                    events.rs (event-name constants: RIDE_DATA, DEVICE_INFO, APP_ERROR,
-                   WORKOUT_FINISHED, BLUETOOTH_STATUS)
+                   WORKOUT_STATUS, BLUETOOTH_STATUS)
   commands/        #[tauri::command]s: device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer), trainer.rs (POC ride data/power), workout.rs
-                   (parse/start/stop/pause/resume)
+                   (parse/start/stop/pause/resume, get_workout_status)
   bluetooth/       BLE discovery/connection (DeviceContext), adapter_state.rs (BluetoothStatus
                    on/off/unknown/unavailable/unauthorized, followed by a DeviceContext task
                    that also restarts the scan when Bluetooth comes back on),

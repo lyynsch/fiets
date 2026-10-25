@@ -69,15 +69,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   button isn't needed and shows a "Failed to set up the trainer" toast. Delete it and `initFms`
   in `DevicePage.tsx` when the frontend is reworked.
 
-## Workout
-
-- **The frontend doesn't see pauses and resumes made on the trainer.** `WorkoutPage.tsx` keeps
-  its own `'running' | 'paused'` state, set only by its own buttons, and the backend emits no
-  event when `follow_workout` (`ride/workout.rs`) pauses the workout for the trainer. After
-  a pause on the trainer the page still shows "running": Pause does nothing and Resume is
-  disabled. The fix is an event with the runner's `WorkoutStatus`. The same goes for a workout
-  that `replace_trainer` (`app/session.rs`) stops because a trainer is connected.
-
 ## Async / lifecycle
 
 

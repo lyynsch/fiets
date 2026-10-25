@@ -7,8 +7,11 @@ use velo_workout::{
 };
 
 use crate::{
-    app::{channels::WorkoutFinishedChannel, error::AppResult, session, state::Slot},
-    ride::{trainer::Trainer, workout::WorkoutState},
+    app::{error::AppResult, session, state::Slot},
+    ride::{
+        trainer::Trainer,
+        workout::{WorkoutProgress, WorkoutState},
+    },
 };
 
 const LOGGER_TARGET: &str = "WorkoutCommands";
@@ -39,9 +42,8 @@ pub async fn start_workout(
     base_ftp: u16,
     workout_state: State<'_, WorkoutState>,
     trainer: State<'_, Slot<Trainer>>,
-    workout_finished: State<'_, WorkoutFinishedChannel>,
 ) -> AppResult<()> {
-    session::start_workout(base_ftp, &workout_state, &trainer, &workout_finished).await
+    session::start_workout(base_ftp, &workout_state, &trainer).await
 }
 
 /**
@@ -63,4 +65,14 @@ pub async fn pause_workout(workout_state: State<'_, WorkoutState>) -> AppResult<
 pub async fn resume_workout(workout_state: State<'_, WorkoutState>) -> AppResult<()> {
     workout_state.send_command(Command::Resume).await?;
     Ok(())
+}
+
+/**
+ * The latest workout's progress, None before the first one. WORKOUT_STATUS sends each change.
+ */
+#[tauri::command(async)]
+pub async fn get_workout_status(
+    workout_state: State<'_, WorkoutState>,
+) -> AppResult<Option<WorkoutProgress>> {
+    Ok(workout_state.progress())
 }

@@ -4,12 +4,12 @@ use velo_ftms::gatt::GattPeripheral;
 
 use crate::{
     bluetooth::{device_context::DeviceInfo, device_list::DeviceList, dto::BluetoothDevice},
-    ride::trainer::Trainer,
+    ride::{trainer::Trainer, workout::WorkoutState},
 };
 
 use super::{
     channels::Receivers,
-    events::{APP_ERROR, BLUETOOTH_STATUS, DEVICE_INFO, RIDE_DATA, WORKOUT_FINISHED},
+    events::{APP_ERROR, BLUETOOTH_STATUS, DEVICE_INFO, RIDE_DATA, WORKOUT_STATUS},
     state::Slot,
 };
 
@@ -23,7 +23,6 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
         mut ride_data,
         device_info,
         mut app_errors,
-        mut workout_finished,
         mut bluetooth_status,
     } = receivers;
 
@@ -36,11 +35,17 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
         }
     });
 
-    let workout_finished_handle = handle.clone();
+    // A watch, like the Bluetooth status: progress that comes in faster than it's emitted is
+    // skipped, the latest is always emitted.
+    let workout_handle = handle.clone();
+    let mut workout_progress = handle.state::<WorkoutState>().progress_changes();
     tauri::async_runtime::spawn(async move {
-        while workout_finished.recv().await.is_some() {
-            if let Err(e) = workout_finished_handle.emit(WORKOUT_FINISHED, ()) {
-                log::error!("Failed to emit workout finished: {e}");
+        while workout_progress.changed().await.is_ok() {
+            let Some(progress) = workout_progress.borrow_and_update().clone() else {
+                continue;
+            };
+            if let Err(e) = workout_handle.emit(WORKOUT_STATUS, progress) {
+                log::error!("Failed to emit the workout status: {e}");
             }
         }
     });

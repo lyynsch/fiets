@@ -27,13 +27,6 @@ pub struct AppErrorChannel {
 }
 
 /**
- * Sent when a workout ran all its blocks, emitted to the frontend as WORKOUT_FINISHED
- */
-pub struct WorkoutFinishedChannel {
-    pub sender: Sender<()>,
-}
-
-/**
  * Whether Bluetooth can be used. Holds the latest status for `get_bluetooth_status`, and each
  * change is emitted to the frontend as BLUETOOTH_STATUS. `DeviceContext` sends the adapter's
  * state, `session::get_or_create_context` why there is no adapter.
@@ -49,7 +42,6 @@ pub struct Receivers {
     pub ride_data: Receiver<RideData>,
     pub device_info: Receiver<DeviceInfo>,
     pub app_errors: Receiver<AppError>,
-    pub workout_finished: Receiver<()>,
     pub bluetooth_status: watch::Receiver<BluetoothStatus>,
 }
 
@@ -75,7 +67,6 @@ pub fn manage_channels(app: &App) -> Receivers {
     let (ride_data_sender, ride_data) = channel::<RideData>(32);
     let (device_info_sender, device_info) = channel::<DeviceInfo>(32);
     let (app_error_sender, app_errors) = channel::<AppError>(32);
-    let (workout_finished_sender, workout_finished) = channel::<()>(4);
     let (bluetooth_status_sender, bluetooth_status) = watch::channel(BluetoothStatus::Unknown);
 
     app.manage(RideDataChannel {
@@ -87,9 +78,6 @@ pub fn manage_channels(app: &App) -> Receivers {
     app.manage(AppErrorChannel {
         sender: app_error_sender,
     });
-    app.manage(WorkoutFinishedChannel {
-        sender: workout_finished_sender,
-    });
     app.manage(BluetoothStatusChannel {
         sender: bluetooth_status_sender,
     });
@@ -98,7 +86,6 @@ pub fn manage_channels(app: &App) -> Receivers {
         ride_data,
         device_info,
         app_errors,
-        workout_finished,
         bluetooth_status,
     }
 }

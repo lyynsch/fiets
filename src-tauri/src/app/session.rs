@@ -18,7 +18,7 @@ use crate::{
 };
 
 use super::{
-    channels::{AppErrorChannel, BluetoothStatusChannel, RideDataChannel, WorkoutFinishedChannel},
+    channels::{AppErrorChannel, BluetoothStatusChannel, RideDataChannel},
     error::{AppError, AppResult},
     state::Slot,
 };
@@ -175,13 +175,10 @@ pub async fn start_workout<P: GattPeripheral>(
     ftp: u16,
     workout_state: &WorkoutState,
     trainer: &Slot<Trainer<P>>,
-    workout_finished: &WorkoutFinishedChannel,
 ) -> AppResult<()> {
     let trainer = trainer.read().await;
     let trainer = trainer.as_ref().map(WorkoutTrainer::from);
-    workout_state
-        .start(ftp, trainer, workout_finished.sender.clone())
-        .await?;
+    workout_state.start(ftp, trainer).await?;
     Ok(())
 }
 
@@ -281,9 +278,7 @@ mod tests {
             let slot = slot_with(&peripheral).await;
             let workout_state = selected_workout().await;
 
-            start_workout(200, &workout_state, &slot, &workout_finished())
-                .await
-                .unwrap();
+            start_workout(200, &workout_state, &slot).await.unwrap();
 
             until(|| peripheral.count(&set_power_200()) == 1).await;
         })
@@ -302,10 +297,7 @@ mod tests {
                 // The replace below is waiting for the slot by now.
                 sleep(Duration::from_millis(10)).await;
                 let trainer = read_trainer.as_ref().map(WorkoutTrainer::from);
-                workout_state
-                    .start(200, trainer, mpsc::channel(1).0)
-                    .await
-                    .unwrap();
+                workout_state.start(200, trainer).await.unwrap();
                 drop(read_trainer);
             };
 
@@ -708,12 +700,6 @@ mod tests {
         };
         workout_state.select(vec![block]).await.unwrap();
         workout_state
-    }
-
-    fn workout_finished() -> WorkoutFinishedChannel {
-        WorkoutFinishedChannel {
-            sender: mpsc::channel(4).0,
-        }
     }
 
     fn request_control() -> Call {
