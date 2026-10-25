@@ -62,8 +62,7 @@ src-tauri/src/
     device.rs             get_fms_devices, start/stop_fms_device_listener, connect_to_device,
                           get_connected_fms_device
     trainer.rs            start/stop_emit_ibd (POC), set_target_power (POC)
-    workout.rs            parse/start/stop/pause/resume_workout, WorkoutAppState, WorkoutError,
-                          follow_workout (the per-workout task)
+    workout.rs            parse/start/stop/pause/resume_workout
   bluetooth/
     device_context.rs     DeviceContext: btleplug Manager + Adapter, scanning, central events;
                           DeviceInfo<Id = PeripheralId>; TrainerConnector (connect by name,
@@ -131,7 +130,6 @@ graph TD
     lib --> app
     lib --> cmd
     cmd --> app
-    app -. "WorkoutAppState<br/>(stop_running_workout)" .-> cmd
     cmd --> wo
     cmd --> ride
     cmd --> fms
@@ -144,9 +142,7 @@ graph TD
     dc --> fms
 ```
 
-Imports point down, except the dotted edge, which stays inside the app layer: `app::session`
-stops the running workout through `commands::workout::WorkoutAppState`. Nothing below the app
-layer uses Tauri or imports from `app` or `commands`. For `bluetooth/` and `ride/`,
+Imports point down. Nothing below the app layer uses Tauri or imports from `app` or `commands`. For `bluetooth/` and `ride/`,
 `devtools/verify_backend.sh` checks that with a grep (its "layering" step). The two crates
 can't import the app crate or each other (the compiler enforces it), and the same script checks
 they don't depend on Tauri. Their test doubles (`testing.rs`) are behind a `testing` feature,
@@ -200,7 +196,7 @@ of the same type).
 | `Slot<DeviceContext>` | lazy, retried | `get_or_create_context` (setup task, any BLE command) | BLE commands |
 | `Slot<FmsProvider>` | lazy, retried | `get_or_create_provider` | `start/stop_fms_device_listener` |
 | `Slot<Trainer>` | replaced / cleared | `connect_to_device` (cleared first, then set), through `replace_trainer`. The only record of the connected device. | ride and workout commands, `get_fms_devices`, device info emitter |
-| `WorkoutAppState` = `Mutex<WorkoutAppStateInner>` | fixed | `parse_workout`, `start_workout`, `stop_workout` | workout commands |
+| `WorkoutState` (`ride/workout.rs`, a `Mutex` inside) | fixed | `parse_workout`, `start_workout`, `stop_workout` | workout commands, `stop_running_workout` |
 | `RideDataChannel` | fixed | setup | `connect_to_device` |
 | `DeviceInfoChannel` | fixed | setup | `start_fms_device_listener` |
 | `AppErrorChannel` | fixed | setup | `connect_to_device` (the trainer's `ErrorSink`) |
@@ -280,7 +276,7 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:62`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
 | 7 | Indoor Bike Data stream | `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | `stop_stream` or `Trainer::shutdown`. Survives link loss: takes the next session's channel and subscribes again after every new link | `CancellationToken` (child of the trainer token, `select!`); the provider keeps the `JoinHandle` |
 | 8 | Workout runner | `WorkoutHandle::start` (`velo-workout/src/runner.rs`) | `tokio::spawn` | all segments done, or Stop | `Command::Stop`, then `JoinHandle::abort` after 1 s (`WorkoutHandle::stop`); abort on drop |
-| 8b | Per-workout task | `start_workout` → `follow_workout` (`commands/workout.rs`) | `tokio::spawn` | a terminal phase, or the runner is gone | ends by itself |
+| 8b | Per-workout task | `WorkoutState::start` → `follow_workout` (`ride/workout.rs`) | `tokio::spawn` | a terminal phase, or the runner is gone | ends by itself |
 | 9 | Notification session (one per link) | `FitnessMachineService::adopt_link` (on connect, or when a link without a session is found) | `tokio::spawn` | reset (connect, disconnect, link down, close), or stream end | `CancellationToken` in `LinkState` (`select!`) |
 | 10 | Link supervisor | `Trainer::setup` → `link_supervisor::supervise_link` | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
 | 11 | Target writer | `Trainer::setup` → `TargetWriter::start` (`ride/target.rs`) | `tokio::spawn` | `Trainer::shutdown`, or the `TargetWriter` is dropped | `CancellationToken` (`select!`, also during a write); `shutdown` awaits it, aborts after 2 s |
@@ -464,8 +460,8 @@ Velo keeps control.
 
 ```
 parse_workout(file)   WorkoutParser: XML -> Vec<Block> (before taking the lock), stored in
-                      WorkoutAppState unless a workout is active
-start_workout(ftp)    rejects ftp 0, then
+                      WorkoutState unless a workout is active
+start_workout(ftp)    rejects ftp 0, no selected workout, then no trainer, then
                       WorkoutHandle::start(WorkoutPlan::new(blocks, ftp), trainer.targets)
                         └ task 8: segment_at(clock.elapsed()) -> set the segment's Target
                           (PAUSE_TARGET = Free while paused), sleep until the segment ends
@@ -496,8 +492,10 @@ the Workout page goes back to idle). The status is terminal before that, so
 `parse_workout` / `start_workout` works without `stop_workout`.
 
 The runner only calls `TargetSink::set`, which never blocks. Retries and errors are task 11's
-job. The command logic lives in plain async fns over `WorkoutAppState` (`select_blocks`,
-`start`, `send_command`, `stop`), so tests drive it without Tauri. Runner tests use a
+job. The command logic lives in `WorkoutState` (`ride/workout.rs`: `select`, `start`,
+`send_command`, `stop`), so tests drive it without Tauri. Its errors are `WorkoutError`,
+including its own `NoTrainer`, since `ride/` can't use `AppError`. `From<WorkoutError>`
+(`app/error.rs`) maps that one to `AppError::NoTrainer`, so the frontend gets `noTrainer`. Runner tests use a
 recording sink under paused tokio time.
 
 ## Error handling
