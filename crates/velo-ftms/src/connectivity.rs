@@ -46,29 +46,13 @@ pub enum ReadError {
 }
 
 /**
- * Failure reasons when something related to a peripheral's connection
- * failed.
+ * Failures of a peripheral's link: connecting, disconnecting, and the notification session.
+ * The adapter's own failures (no adapter, scanning, finding a device) are the app's.
  */
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Error)]
 pub enum ConnectionError {
     #[error("Bluetooth error: {0}")]
     Unknown(String),
-    #[error("Could not start the Bluetooth manager: {0}")]
-    ManagerUnavailable(String),
-    #[error("No Bluetooth adapter found.")]
-    NoAdapter,
-    #[error("Velo is not allowed to use Bluetooth. Allow it in the system settings.")]
-    PermissionDenied,
-    #[error("Could not start scanning for devices.")]
-    StartScanFailed,
-    #[error("Could not stop scanning for devices.")]
-    StopScanFailed,
-    #[error("Could not list Bluetooth devices.")]
-    GettingPeripheralsFailed,
-    #[error("Device not found.")]
-    DeviceNotFound,
-    #[error("Could not connect to the device.")]
-    DeviceConnectionFailed,
     #[error("The device did not respond in time.")]
     Timeout,
     #[error("The trainer was shut down.")]
