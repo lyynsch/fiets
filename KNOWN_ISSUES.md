@@ -60,7 +60,13 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 - **Discovered devices are never removed from the list.** The DEVICE_INFO emitter's
   `DeviceList` (`follow_devices`, `app/emitters.rs`) only adds and updates devices, also across
   a stop and restart of discovery. A trainer that was switched off stays listed, and connecting
-  to it runs into the connect timeout.
+  to it runs into the connect timeout. What btleplug 0.11 reports (from its source, not
+  verified on hardware): BlueZ's `events()` starts with a `DeviceDiscovered` for every device
+  BlueZ has cached, in range or not. Later sightings come only as `DeviceUpdated` (an RSSI
+  change; CoreBluetooth sends it on rediscovery too), which `discovered_device` ignores. No
+  event says a device is gone. A fix would mark a device seen on `DeviceUpdated` and drop it
+  after some time without a sighting, but not the connected trainer, which stops advertising.
+  How often each platform reports a sighting decides that time, and needs a trainer to measure.
 
 ## Frontend (PoC)
 
