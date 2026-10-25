@@ -6,9 +6,9 @@ use velo_ftms::{
 };
 use velo_workout::workout_parser::WorkoutParserError;
 
-use crate::{
-    commands::workout::WorkoutError,
-    ride::{ride_controller::RideControllerError, ride_data_provider::RideDataProviderError},
+use crate::ride::{
+    ride_controller::RideControllerError, ride_data_provider::RideDataProviderError,
+    workout::WorkoutError,
 };
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -40,7 +40,7 @@ pub enum AppError {
     #[error(transparent)]
     WorkoutParser(#[from] WorkoutParserError),
     #[error(transparent)]
-    Workout(#[from] WorkoutError),
+    Workout(WorkoutError),
 }
 
 impl AppError {
@@ -60,6 +60,19 @@ impl AppError {
             AppError::RideDataProvider(_) => "rideDataProvider",
             AppError::WorkoutParser(_) => "workoutParser",
             AppError::Workout(_) => "workout",
+        }
+    }
+}
+
+/**
+ * A missing trainer is the same error whether a workout or a command noticed it, so the
+ * frontend gets one `noTrainer` kind for both.
+ */
+impl From<WorkoutError> for AppError {
+    fn from(error: WorkoutError) -> Self {
+        match error {
+            WorkoutError::NoTrainer => AppError::NoTrainer,
+            error => AppError::Workout(error),
         }
     }
 }
@@ -104,6 +117,14 @@ mod tests {
             json,
             serde_json::json!({ "kind": "workout", "message": "No workout is running." })
         );
+    }
+
+    #[test]
+    fn a_workout_without_a_trainer_is_a_no_trainer_error() {
+        let error = AppError::from(WorkoutError::NoTrainer);
+
+        assert_eq!(error.kind(), "noTrainer");
+        assert_eq!(error.to_string(), AppError::NoTrainer.to_string());
     }
 
     #[test]

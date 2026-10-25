@@ -47,7 +47,7 @@ src-tauri/src/
                    WORKOUT_FINISHED)
   commands/        #[tauri::command]s: device.rs (scan, connect, which also sets up the
                    trainer), trainer.rs (POC ride data/power), workout.rs
-                   (parse/start/stop/pause/resume, WorkoutAppState)
+                   (parse/start/stop/pause/resume)
   bluetooth/       BLE discovery/connection (DeviceContext), fms_provider.rs (FTMS discovery
                    on top of a DeviceEventSource: DeviceContext in the app), testing.rs
                    (FakeDeviceEvents, tests only)
@@ -58,7 +58,9 @@ src-tauri/src/
                    Trainer (FMS + provider + target writer, set up and replaced together;
                    events(): TrainerEvent, pause/resume pressed on the trainer; shutdown
                    awaits its tasks, sends Reset when it disconnects, and closes the FMS,
-                   so stale clones can't reconnect)
+                   so stale clones can't reconnect),
+                   WorkoutState (workout.rs: selected blocks + running WorkoutHandle,
+                   select/start/stop/send_command, follow_workout forwards trainer pauses)
 crates/
   velo-ftms/       the FTMS client: control point (+ client), indoor bike data parsing,
                    feature, status, advertisement, UUIDs, FitnessMachineService (generic over
@@ -101,7 +103,7 @@ Tauri.
   Background tasks report errors as the `APP_ERROR` event. `cargo clippy` denies
   `unwrap`/`expect`/`panic!` outside tests.
 - Unit tests cover error, state, workout parser, workout plan, ride data, the workout runner
-  and command logic (against a recording `TargetSink`, paused tokio time), the target writer
+  and `WorkoutState` (against a recording `TargetSink`, paused tokio time), the target writer
   (against a fake `TrainerControl`), the link
   supervisor (reconnect/backoff against a fake `Link`), scan start/stop counting
   (`device_context.rs::ScanState`), the session (`app/session.rs`: connecting, replacing and
