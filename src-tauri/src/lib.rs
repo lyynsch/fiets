@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_log::{self, Target, TargetKind};
 
 use app::{
-    channels::{manage_channels, AppErrorChannel},
+    channels::{manage_channels, AppErrorChannel, BluetoothStatusChannel},
     emitters::spawn_emitters,
     session::{self, get_or_create_context},
     state::Slot,
@@ -21,8 +21,8 @@ use app::{
 use bluetooth::{device_context::DeviceContext, fms_provider::FmsProvider};
 use commands::{
     device::{
-        connect_to_device, get_connected_fms_device, get_fms_devices, start_fms_device_listener,
-        stop_fms_device_listener,
+        connect_to_device, get_bluetooth_status, get_connected_fms_device, get_fms_devices,
+        start_fms_device_listener, stop_fms_device_listener,
     },
     trainer::{set_target_power, start_emit_ibd, stop_emit_ibd},
     workout::{parse_workout, pause_workout, resume_workout, start_workout, stop_workout},
@@ -82,13 +82,14 @@ pub fn run() {
 
             spawn_emitters(app.handle(), receivers);
 
-            // Set up Bluetooth eagerly. If it fails the app keeps running and the next
-            // Bluetooth command tries again.
+            // Set up Bluetooth eagerly, which also starts following its status. If it fails
+            // the app keeps running and the next Bluetooth command tries again.
             let bluetooth_handle = app.handle().clone();
             let bluetooth_errors = app.state::<AppErrorChannel>().sender.clone();
             tauri::async_runtime::spawn(async move {
                 let device_context = bluetooth_handle.state::<Slot<DeviceContext>>();
-                match get_or_create_context(&device_context).await {
+                let status = bluetooth_handle.state::<BluetoothStatusChannel>();
+                match get_or_create_context(&device_context, &status).await {
                     Ok(_) => log::info!("Initialized Bluetooth"),
                     Err(e) => {
                         log::error!("{e}");
@@ -101,6 +102,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_bluetooth_status,
             get_fms_devices,
             start_emit_ibd,
             stop_emit_ibd,

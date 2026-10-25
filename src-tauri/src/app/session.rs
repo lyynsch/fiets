@@ -1,18 +1,20 @@
-use velo_ftms::gatt::GattPeripheral;
+use velo_ftms::{connectivity::ConnectionError, gatt::GattPeripheral};
 
 use crate::{
     bluetooth::{
+        adapter_state::status_after_failed_setup,
         device_context::{
             disconnect_best_effort, try_create_context, DeviceContext, DeviceEventSource,
             TrainerConnector,
         },
+        dto::BluetoothStatus,
         fms_provider::FmsProvider,
     },
     ride::{trainer::Trainer, workout::WorkoutState},
 };
 
 use super::{
-    channels::{AppErrorChannel, RideDataChannel},
+    channels::{AppErrorChannel, BluetoothStatusChannel, RideDataChannel},
     error::{AppError, AppResult},
     state::Slot,
 };
@@ -20,27 +22,75 @@ use super::{
 const LOGGER_TARGET: &str = "Session";
 
 /**
- * Returns the device context, creating it on first use. If creating it fails (e.g. no
- * adapter), the app keeps running and the next call tries again.
+ * Returns the device context, creating it on first use. A new context keeps `status` up to
+ * date with the adapter's state. If creating it fails (e.g. no adapter), `status` says why,
+ * the app keeps running, and the next call tries again.
  */
-pub async fn get_or_create_context(slot: &Slot<DeviceContext>) -> AppResult<DeviceContext> {
-    slot.get_or_try_init(try_create_context)
-        .await
-        .map_err(AppError::BluetoothUnavailable)
+pub async fn get_or_create_context(
+    slot: &Slot<DeviceContext>,
+    status: &BluetoothStatusChannel,
+) -> AppResult<DeviceContext> {
+    slot.get_or_try_init(|| async {
+        match try_create_context().await {
+            Ok(context) => {
+                context.watch_adapter_state(status.sender.clone()).await;
+                Ok(context)
+            }
+            Err(e) => {
+                status.sender.send_replace(status_after_failed_setup(&e));
+                Err(e)
+            }
+        }
+    })
+    .await
+    .map_err(AppError::BluetoothUnavailable)
 }
 
 /**
- * Returns the FMS provider, creating it (and the device context it needs) on first use.
+ * Returns the device context for a command that uses Bluetooth, creating it on first use.
+ * Fails right away while Bluetooth is off or not allowed, instead of letting the command run
+ * into a timeout.
+ */
+pub async fn get_usable_context(
+    slot: &Slot<DeviceContext>,
+    status: &BluetoothStatusChannel,
+) -> AppResult<DeviceContext> {
+    let context = get_or_create_context(slot, status).await?;
+    check_usable(*status.sender.borrow())?;
+    Ok(context)
+}
+
+/**
+ * Returns the FMS provider, creating it (and the device context it needs) on first use. Fails
+ * like `get_usable_context` while Bluetooth is off or not allowed.
  */
 pub async fn get_or_create_provider(
     slot: &Slot<FmsProvider>,
     device_context: &Slot<DeviceContext>,
+    status: &BluetoothStatusChannel,
 ) -> AppResult<FmsProvider> {
-    slot.get_or_try_init(|| async {
-        let device_context = get_or_create_context(device_context).await?;
-        Ok::<_, AppError>(FmsProvider::new(device_context))
-    })
-    .await
+    let provider = slot
+        .get_or_try_init(|| async {
+            let device_context = get_or_create_context(device_context, status).await?;
+            Ok::<_, AppError>(FmsProvider::new(device_context))
+        })
+        .await?;
+    check_usable(*status.sender.borrow())?;
+    Ok(provider)
+}
+
+/**
+ * Whether a command may use Bluetooth with this status. `Unknown` and `Unavailable` don't
+ * stop it: some platforms never report the state, and a missing adapter fails on its own.
+ */
+fn check_usable(status: BluetoothStatus) -> AppResult<()> {
+    match status {
+        BluetoothStatus::Off => Err(AppError::BluetoothOff),
+        BluetoothStatus::Unauthorized => Err(AppError::BluetoothUnavailable(
+            ConnectionError::PermissionDenied,
+        )),
+        BluetoothStatus::On | BluetoothStatus::Unknown | BluetoothStatus::Unavailable => Ok(()),
+    }
 }
 
 /**
@@ -154,6 +204,31 @@ mod tests {
 
     use super::*;
     use crate::bluetooth::testing::FakeDeviceEvents;
+
+    #[test]
+    fn bluetooth_that_is_off_or_not_allowed_is_not_usable() {
+        assert!(matches!(
+            check_usable(BluetoothStatus::Off),
+            Err(AppError::BluetoothOff)
+        ));
+        assert!(matches!(
+            check_usable(BluetoothStatus::Unauthorized),
+            Err(AppError::BluetoothUnavailable(
+                ConnectionError::PermissionDenied
+            ))
+        ));
+    }
+
+    #[test]
+    fn bluetooth_in_any_other_status_is_tried() {
+        for status in [
+            BluetoothStatus::On,
+            BluetoothStatus::Unknown,
+            BluetoothStatus::Unavailable,
+        ] {
+            assert!(check_usable(status).is_ok(), "{status:?}");
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn stopping_the_running_workout_stops_it_and_clears_it() {

@@ -40,15 +40,18 @@ src-tauri/src/
   app/             the app layer, with commands/ the only code that uses Tauri:
                    channels.rs (mpsc channel structs managed as state), emitters.rs (tasks that
                    emit channel messages as events), session.rs (get_or_create_context/
-                   _provider, connect_trainer, replace_trainer, stop_running_workout,
-                   shutdown),
+                   _provider, get_usable_context (fails fast while Bluetooth is off),
+                   connect_trainer, replace_trainer, stop_running_workout, shutdown),
                    error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>),
                    events.rs (event-name constants: RIDE_DATA, DEVICE_INFO, APP_ERROR,
-                   WORKOUT_FINISHED)
-  commands/        #[tauri::command]s: device.rs (scan, connect, which also sets up the
-                   trainer), trainer.rs (POC ride data/power), workout.rs
+                   WORKOUT_FINISHED, BLUETOOTH_STATUS)
+  commands/        #[tauri::command]s: device.rs (Bluetooth status, scan, connect, which also
+                   sets up the trainer), trainer.rs (POC ride data/power), workout.rs
                    (parse/start/stop/pause/resume)
-  bluetooth/       BLE discovery/connection (DeviceContext), fms_provider.rs (FTMS discovery
+  bluetooth/       BLE discovery/connection (DeviceContext), adapter_state.rs (BluetoothStatus
+                   on/off/unknown/unavailable/unauthorized, followed by a DeviceContext task
+                   that also restarts the scan when Bluetooth comes back on),
+                   fms_provider.rs (FTMS discovery
                    on top of a DeviceEventSource: DeviceContext in the app), testing.rs
                    (FakeDeviceEvents, tests only)
   ride/            RideDataProvider (streams IndoorBikeData -> RideData via mpsc channel),
@@ -84,7 +87,8 @@ and leaves orchestration across services (connecting, setting up or replacing th
 `app/session.rs`. Everything is managed once in `setup`. Services that may be missing or replaced live in a `Slot<T>`:
 `DeviceContext` and `FmsProvider` (created on first use, retried if Bluetooth is unavailable),
 and `Trainer` (set by `connect_to_device`, the only record of the connected device).
-Streaming data goes through tokio `mpsc` channels to an
+Streaming data goes through tokio `mpsc` channels (the Bluetooth status through a `watch`,
+which `get_bluetooth_status` also reads) to an
 emitter task (`app/emitters.rs`), which calls `handle.emit(EVENT, payload)`. The frontend
 `listen`s. Only `lib.rs`, `app/` and `commands/` may use Tauri or `AppError`;
 `devtools/verify_backend.sh` checks that `bluetooth/` and `ride/` don't. The crates in
@@ -105,8 +109,9 @@ Tauri.
 - Unit tests cover error, state, workout parser, workout plan, ride data, the workout runner
   and `WorkoutState` (against a recording `TargetSink`, paused tokio time), the target writer
   (against a fake `TrainerControl`), the link
-  supervisor (reconnect/backoff against a fake `Link`), scan start/stop counting
-  (`device_context.rs::ScanState`), the session (`app/session.rs`: connecting, replacing and
+  supervisor (reconnect/backoff against a fake `Link`), scan start/stop/restart counting
+  (`device_context.rs::ScanState`), following the adapter's on/off state
+  (`bluetooth/adapter_state.rs`), the session (`app/session.rs`: connecting, replacing and
   shutting down the trainer, against `FakePeripheral` and a fake `TrainerConnector`), FTMS
   discovery (`FmsProvider` against `bluetooth::testing::FakeDeviceEvents`), and the
   FTMS protocol (`crates/velo-ftms`: Indoor Bike Data, control point payloads/responses,

@@ -1828,3 +1828,21 @@ next session.
   - Docs: `CLAUDE.md` (architecture block, test list), `docs/ARCHITECTURE.md` (module tree,
     testing note, task table line refs, lock note, token storage, which was stale for
     `FmsProvider` and `RideDataProvider`).
+- 2026-10-25 — Bluetooth status, outside the task list (the user asked for it), on
+  `feat/bluetooth-status` off `main`, squash-merged by PR. Backend only, the frontend comes next.
+  - New `BluetoothStatus` (`bluetooth/dto.rs`: on, off, unknown, unavailable, unauthorized)
+    in a `watch` (`BluetoothStatusChannel`), emitted as `bluetooth_status` (task 4b) and read
+    by the new `get_bluetooth_status` command. `DeviceContext::watch_adapter_state` sets it
+    and starts the follower (task 5b, `adapter_state.rs`); a failed setup sets `unavailable`,
+    or `unauthorized` for the new `ConnectionError::PermissionDenied`.
+  - Follow-ups done in the same change: the follower restarts the scan when Bluetooth comes
+    back on (`ScanState::restart`), and `get_fms_devices`, `start_fms_device_listener` and
+    `connect_to_device` fail fast with the new `AppError::BluetoothOff` (kind `bluetoothOff`,
+    added to `src/errors.ts`) or with `PermissionDenied` (`session::check_usable`).
+  - Platform work: BlueZ's `adapter_state` reports a failed query as off, so an off is
+    confirmed with `adapter_info`. Apple: `objc2-core-bluetooth` (target dependency, the
+    version btleplug uses) asks for the permission when the state is unknown, and
+    `src-tauri/Info.plist` adds `NSBluetoothAlwaysUsageDescription`, without which macOS
+    kills the bundled app when it uses Bluetooth. Android and Windows gaps are in
+    `KNOWN_ISSUES.md` ("Bluetooth status").
+  - Not run on hardware or on macOS/Windows; the Apple code has never been compiled.

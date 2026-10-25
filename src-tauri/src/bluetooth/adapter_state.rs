@@ -1,0 +1,255 @@
+use std::future::Future;
+use std::pin::pin;
+
+use btleplug::api::CentralState;
+use futures::{Stream, StreamExt};
+#[cfg(target_vendor = "apple")]
+use objc2_core_bluetooth::{CBManager, CBManagerAuthorization};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+use velo_ftms::connectivity::ConnectionError;
+
+use super::dto::BluetoothStatus;
+
+static LOGGER_TARGET: &str = "AdapterState";
+
+/**
+ * The status for an adapter state. btleplug reports every CoreBluetooth state other than on
+ * and off as `Unknown`, denied access among them, so on Apple platforms it asks CoreBluetooth.
+ */
+pub fn status_of(state: CentralState) -> BluetoothStatus {
+    match state {
+        CentralState::PoweredOn => BluetoothStatus::On,
+        CentralState::PoweredOff => BluetoothStatus::Off,
+        CentralState::Unknown => unknown_status(),
+    }
+}
+
+/**
+ * The status after setting up the adapter failed with `error`.
+ */
+pub fn status_after_failed_setup(error: &ConnectionError) -> BluetoothStatus {
+    match error {
+        ConnectionError::PermissionDenied => BluetoothStatus::Unauthorized,
+        _ => BluetoothStatus::Unavailable,
+    }
+}
+
+/**
+ * Publishes the status for each of the adapter's `states` until the stream ends or `token` is
+ * cancelled. Calls `powered_on` when Bluetooth comes on after it was anything else. When the
+ * stream ends, nothing tells the state any more, so the status becomes `Unknown`.
+ */
+pub async fn follow_adapter_state<F, Fut>(
+    states: impl Stream<Item = CentralState>,
+    status: &watch::Sender<BluetoothStatus>,
+    token: &CancellationToken,
+    mut powered_on: F,
+) where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let mut states = pin!(states);
+    loop {
+        let state = tokio::select! {
+            _ = token.cancelled() => return,
+            state = states.next() => state,
+        };
+        let Some(state) = state else {
+            break;
+        };
+
+        let new_status = status_of(state);
+        let changed = status.send_if_modified(|current| {
+            let changed = *current != new_status;
+            *current = new_status;
+            changed
+        });
+        if !changed {
+            continue;
+        }
+        log::info!(target: &LOGGER_TARGET, "Bluetooth is {new_status:?}");
+        if new_status == BluetoothStatus::On {
+            powered_on().await;
+        }
+    }
+
+    log::warn!(target: &LOGGER_TARGET, "The adapter's event stream ended, its state is unknown.");
+    status.send_replace(BluetoothStatus::Unknown);
+}
+
+#[cfg(target_vendor = "apple")]
+fn unknown_status() -> BluetoothStatus {
+    // SAFETY: a class property without arguments. btleplug reads it the same way before it
+    // sets up CoreBluetooth.
+    let authorization = unsafe { CBManager::authorization_class() };
+    if authorization == CBManagerAuthorization::Denied
+        || authorization == CBManagerAuthorization::Restricted
+    {
+        BluetoothStatus::Unauthorized
+    } else {
+        BluetoothStatus::Unknown
+    }
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn unknown_status() -> BluetoothStatus {
+    BluetoothStatus::Unknown
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use futures::channel::mpsc;
+    use futures::stream;
+    use tokio::time::timeout;
+
+    use super::*;
+
+    #[test]
+    fn on_and_off_map_to_their_status() {
+        assert_eq!(status_of(CentralState::PoweredOn), BluetoothStatus::On);
+        assert_eq!(status_of(CentralState::PoweredOff), BluetoothStatus::Off);
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    #[test]
+    fn an_unknown_state_is_unknown() {
+        assert_eq!(status_of(CentralState::Unknown), BluetoothStatus::Unknown);
+    }
+
+    #[test]
+    fn a_denied_permission_is_unauthorized_and_other_setup_errors_unavailable() {
+        assert_eq!(
+            status_after_failed_setup(&ConnectionError::PermissionDenied),
+            BluetoothStatus::Unauthorized
+        );
+        assert_eq!(
+            status_after_failed_setup(&ConnectionError::NoAdapter),
+            BluetoothStatus::Unavailable
+        );
+        assert_eq!(
+            status_after_failed_setup(&ConnectionError::Timeout),
+            BluetoothStatus::Unavailable
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_state_change_is_published() {
+        guard(async {
+            let (states, events) = mpsc::unbounded();
+            let (status, mut published) = watch::channel(BluetoothStatus::Unknown);
+            let token = CancellationToken::new();
+            let follow = follow_adapter_state(events, &status, &token, || async {});
+            let check = async {
+                states.unbounded_send(CentralState::PoweredOff).unwrap();
+                published
+                    .wait_for(|s| *s == BluetoothStatus::Off)
+                    .await
+                    .unwrap();
+                states.unbounded_send(CentralState::PoweredOn).unwrap();
+                published
+                    .wait_for(|s| *s == BluetoothStatus::On)
+                    .await
+                    .unwrap();
+                token.cancel();
+            };
+
+            tokio::join!(follow, check);
+
+            assert_eq!(*status.borrow(), BluetoothStatus::On);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn coming_back_on_calls_powered_on_once() {
+        guard(async {
+            let states = [
+                CentralState::PoweredOff,
+                CentralState::PoweredOn,
+                CentralState::PoweredOn,
+            ];
+            let (status, _published) = watch::channel(BluetoothStatus::On);
+            let mut powered_on = 0;
+
+            follow_adapter_state(
+                stream::iter(states),
+                &status,
+                &CancellationToken::new(),
+                || {
+                    powered_on += 1;
+                    async {}
+                },
+            )
+            .await;
+
+            assert_eq!(powered_on, 1);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn staying_on_does_not_call_powered_on() {
+        guard(async {
+            let (status, _published) = watch::channel(BluetoothStatus::On);
+            let mut powered_on = 0;
+
+            follow_adapter_state(
+                stream::iter([CentralState::PoweredOn]),
+                &status,
+                &CancellationToken::new(),
+                || {
+                    powered_on += 1;
+                    async {}
+                },
+            )
+            .await;
+
+            assert_eq!(powered_on, 0);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_status_is_unknown_when_the_stream_ends() {
+        guard(async {
+            let (status, _published) = watch::channel(BluetoothStatus::On);
+
+            follow_adapter_state(
+                stream::iter([CentralState::PoweredOff]),
+                &status,
+                &CancellationToken::new(),
+                || async {},
+            )
+            .await;
+
+            assert_eq!(*status.borrow(), BluetoothStatus::Unknown);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_follow_keeps_the_status() {
+        guard(async {
+            let (status, _published) = watch::channel(BluetoothStatus::Off);
+            let token = CancellationToken::new();
+            token.cancel();
+
+            follow_adapter_state(stream::pending(), &status, &token, || async {}).await;
+
+            assert_eq!(*status.borrow(), BluetoothStatus::Off);
+        })
+        .await;
+    }
+
+    /**
+     * Fails a test that deadlocks instead of hanging the suite.
+     */
+    async fn guard(test: impl std::future::Future<Output = ()>) {
+        timeout(Duration::from_secs(60), test)
+            .await
+            .expect("deadlock or hang");
+    }
+}

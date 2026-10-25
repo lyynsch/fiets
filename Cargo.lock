@@ -4775,6 +4775,7 @@ dependencies = [
  "futures",
  "log",
  "num-traits",
+ "objc2-core-bluetooth",
  "serde",
  "serde_json",
  "tauri",

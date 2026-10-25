@@ -3,6 +3,7 @@ import { toaster } from '@/components/ui/toaster';
 /** `AppError::kind()` in src-tauri/src/app/error.rs. Keep in sync. */
 export type AppErrorKind =
   | 'bluetoothUnavailable'
+  | 'bluetoothOff'
   | 'notConnected'
   | 'noTrainer'
   | 'unsupportedDevice'
