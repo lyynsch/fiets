@@ -10,10 +10,8 @@ use crate::{
         state::Slot,
     },
     bluetooth::{device_context::DeviceContext, dto::BluetoothDevice, fms_provider::FmsProvider},
-    ride::trainer::Trainer,
+    ride::{trainer::Trainer, workout::WorkoutState},
 };
-
-use super::workout::WorkoutAppState;
 
 const LOGGER_TARGET: &str = "DeviceCommands";
 
@@ -110,7 +108,7 @@ pub async fn connect_to_device(
     name: String,
     device_context: State<'_, Slot<DeviceContext>>,
     trainer: State<'_, Slot<Trainer>>,
-    workout_state: State<'_, WorkoutAppState>,
+    workout_state: State<'_, WorkoutState>,
     ride_data: State<'_, RideDataChannel>,
     app_errors: State<'_, AppErrorChannel>,
 ) -> AppResult<()> {

@@ -221,7 +221,7 @@ bluetooth. Both come from `bluetooth/commands.rs`.
 
 1. **Don't hold a lock across a BLE await.** The exception is a lock that exists to serialize
    that operation: `connecting`, and the control point procedure lock in
-   `ControlPointClient`. Never hold `WorkoutAppState` or a `Slot` write lock across anything
+   `ControlPointClient`. Never hold `WorkoutState`'s lock or a `Slot` write lock across anything
    that can wait for BLE.
 2. **Every BLE call that can hang has a timeout:**
    - connect: 10 s;
@@ -1299,7 +1299,7 @@ Linux, and its serde form differs per platform).
 | Pure | `WorkoutPlan`, parser, byte parsers, `release_command`, status parsing, `PowerLimits` | `#[test]` | T1.1, T1.2, T1.4, T5.1, T5.2 |
 | Async with fakes | runner (`RecordingSink`), `TargetWriter` (`FakeControl`), link supervisor (`FakeLink`, exists), `ControlPointClient` (`SimulatedTrainer`, exists), `FmsProvider` (`FakeDeviceEvents`) | `#[tokio::test(start_paused = true)]` | T1.2, T1.3, T1.4, T5.5 |
 | Protocol integration | `FitnessMachineService<FakePeripheral>`: IBD, listener/dispatcher, reconnect, timeouts, shutdown | paused time + `timeout` around concurrency | T2.1–T2.4, T4.1 |
-| Command logic | plain async fns over `WorkoutAppState`, `Slot<Trainer>` | `#[tokio::test]` | T1.3, T3.2, T5.4 |
+| Command logic | `WorkoutState` methods (`ride/workout.rs`), session fns over `Slot<Trainer>` | `#[tokio::test]` | T1.3, T3.2, T5.4 |
 | Hardware | the checklist below | manual, with the user | T5.3 |
 
 Command-level IPC tests with Tauri's `test` feature (`tauri::test::mock_builder`) aren't

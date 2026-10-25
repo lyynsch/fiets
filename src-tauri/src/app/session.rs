@@ -8,8 +8,7 @@ use crate::{
         },
         fms_provider::FmsProvider,
     },
-    commands::workout::WorkoutAppState,
-    ride::trainer::Trainer,
+    ride::{trainer::Trainer, workout::WorkoutState},
 };
 
 use super::{
@@ -54,7 +53,7 @@ pub async fn connect_trainer<C: TrainerConnector>(
     name: &str,
     connector: &C,
     trainer: &Slot<Trainer<C::Peripheral>>,
-    workout_state: &WorkoutAppState,
+    workout_state: &WorkoutState,
     ride_data: &RideDataChannel,
     app_errors: &AppErrorChannel,
 ) -> AppResult<()> {
@@ -89,7 +88,7 @@ pub async fn connect_trainer<C: TrainerConnector>(
  */
 pub async fn replace_trainer<P: GattPeripheral>(
     slot: &Slot<Trainer<P>>,
-    workout_state: &WorkoutAppState,
+    workout_state: &WorkoutState,
     new_trainer: Option<Trainer<P>>,
 ) {
     stop_running_workout(workout_state).await;
@@ -109,8 +108,8 @@ pub async fn replace_trainer<P: GattPeripheral>(
  * Stops the running workout, if any. It sets targets on the current trainer, so this has to
  * happen before the trainer is replaced.
  */
-pub async fn stop_running_workout(workout_state: &WorkoutAppState) {
-    let handle = workout_state.lock().await.take_running();
+pub async fn stop_running_workout(workout_state: &WorkoutState) {
+    let handle = workout_state.take_running().await;
     if let Some(handle) = handle {
         log::info!(target: &LOGGER_TARGET, "Stopping the running workout.");
         handle.stop().await;
@@ -122,7 +121,7 @@ pub async fn stop_running_workout(workout_state: &WorkoutAppState) {
  * it out of ERG, gives up control and disconnects) and stops discovery.
  */
 pub async fn shutdown<P: GattPeripheral, E: DeviceEventSource>(
-    workout_state: &WorkoutAppState,
+    workout_state: &WorkoutState,
     trainer: &Slot<Trainer<P>>,
     fms_provider: &Slot<FmsProvider<E>>,
 ) {
@@ -164,7 +163,7 @@ mod tests {
             stop_running_workout(&workout_state).await;
 
             assert_eq!(status.borrow().phase, Phase::Stopped);
-            assert!(workout_state.lock().await.take_running().is_none());
+            assert!(workout_state.take_running().await.is_none());
         })
         .await;
     }
@@ -201,7 +200,7 @@ mod tests {
             let slot = slot_with(&peripheral).await;
             let new_trainer = trainer_on(&peripheral).await;
 
-            replace_trainer(&slot, &WorkoutAppState::default(), Some(new_trainer)).await;
+            replace_trainer(&slot, &WorkoutState::default(), Some(new_trainer)).await;
 
             assert_eq!(peripheral.count(&reset()), 0);
             assert_eq!(peripheral.count(&Call::Disconnect), 0);
@@ -220,7 +219,7 @@ mod tests {
             connect(
                 &FakeConnector::new(&peripheral),
                 &slot,
-                &WorkoutAppState::default(),
+                &WorkoutState::default(),
             )
             .await
             .unwrap();
@@ -237,7 +236,7 @@ mod tests {
             let peripheral = FakePeripheral::new().with_control_point_responder();
             let connector = FakeConnector::new(&peripheral);
             let slot = Slot::default();
-            connect(&connector, &slot, &WorkoutAppState::default())
+            connect(&connector, &slot, &WorkoutState::default())
                 .await
                 .unwrap();
             let (workout_state, status) = running_workout(slot.get().await.unwrap().targets).await;
@@ -265,12 +264,7 @@ mod tests {
             let new = FakePeripheral::new().with_id("other-trainer");
             new.set_connect(ConnectBehaviour::Fail);
 
-            let result = connect(
-                &FakeConnector::new(&new),
-                &slot,
-                &WorkoutAppState::default(),
-            )
-            .await;
+            let result = connect(&FakeConnector::new(&new), &slot, &WorkoutState::default()).await;
 
             assert!(
                 matches!(
@@ -296,7 +290,7 @@ mod tests {
             let result = connect(
                 &FakeConnector::new(&peripheral).without_fms(),
                 &slot,
-                &WorkoutAppState::default(),
+                &WorkoutState::default(),
             )
             .await;
 
@@ -321,7 +315,7 @@ mod tests {
             let result = connect(
                 &FakeConnector::new(&peripheral),
                 &slot,
-                &WorkoutAppState::default(),
+                &WorkoutState::default(),
             )
             .await;
 
@@ -355,7 +349,7 @@ mod tests {
             );
             assert!(after_reset.contains(&Call::Disconnect), "{calls:?}");
             assert_eq!(status.borrow().phase, Phase::Stopped);
-            assert!(workout_state.lock().await.take_running().is_none());
+            assert!(workout_state.take_running().await.is_none());
             assert!(slot.get().await.is_none());
         })
         .await;
@@ -374,7 +368,7 @@ mod tests {
             discovery.replace(Some(provider)).await;
             let no_trainer = Slot::<Trainer<FakePeripheral>>::default();
 
-            shutdown(&WorkoutAppState::default(), &no_trainer, &discovery).await;
+            shutdown(&WorkoutState::default(), &no_trainer, &discovery).await;
 
             assert_eq!(events.stops(), 1);
             assert!(!events.is_listening());
@@ -390,7 +384,7 @@ mod tests {
             peripheral.set_connect(ConnectBehaviour::Hang);
             let connector = FakeConnector::new(&peripheral);
             let slot = Slot::default();
-            let workout_state = WorkoutAppState::default();
+            let workout_state = WorkoutState::default();
             let exit = async {
                 until(|| peripheral.count(&Call::Connect) == 1).await;
                 shutdown(&workout_state, &slot, &no_discovery()).await;
@@ -458,7 +452,7 @@ mod tests {
     async fn connect(
         connector: &FakeConnector,
         trainer: &Slot<Trainer<FakePeripheral>>,
-        workout_state: &WorkoutAppState,
+        workout_state: &WorkoutState,
     ) -> AppResult<()> {
         let ride_data = RideDataChannel {
             sender: mpsc::channel(8).0,
@@ -503,15 +497,15 @@ mod tests {
      */
     async fn running_workout(
         sink: Arc<dyn TargetSink>,
-    ) -> (WorkoutAppState, watch::Receiver<WorkoutStatus>) {
+    ) -> (WorkoutState, watch::Receiver<WorkoutStatus>) {
         let block = Block::SteadyState {
             duration_ms: 600_000,
             power: 1.0,
         };
         let handle = WorkoutHandle::start(WorkoutPlan::new(&[block], 200), sink);
         let status = handle.status();
-        let workout_state = WorkoutAppState::default();
-        workout_state.lock().await.set_running(handle);
+        let workout_state = WorkoutState::default();
+        workout_state.set_running(handle).await;
         (workout_state, status)
     }
 

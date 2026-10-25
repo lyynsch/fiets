@@ -25,12 +25,9 @@ use commands::{
         stop_fms_device_listener,
     },
     trainer::{set_target_power, start_emit_ibd, stop_emit_ibd},
-    workout::{
-        parse_workout, pause_workout, resume_workout, start_workout, stop_workout,
-        WorkoutAppState,
-    },
+    workout::{parse_workout, pause_workout, resume_workout, start_workout, stop_workout},
 };
-use ride::trainer::Trainer;
+use ride::{trainer::Trainer, workout::WorkoutState};
 
 /**
  * How long the exit hook may take to stop the workout, release the trainer and disconnect.
@@ -74,7 +71,7 @@ pub fn run() {
         )
         .setup(|app| {
             log::debug!("Initializing app state.");
-            app.manage(WorkoutAppState::default());
+            app.manage(WorkoutState::default());
             let receivers = manage_channels(app);
 
             // Services that can be missing (no Bluetooth adapter, no trainer yet) or replaced
@@ -141,7 +138,7 @@ pub fn run() {
  */
 fn on_exit(handle: &AppHandle) {
     log::info!("Exiting, shutting the session down.");
-    let workout_state = handle.state::<WorkoutAppState>();
+    let workout_state = handle.state::<WorkoutState>();
     let trainer = handle.state::<Slot<Trainer>>();
     let fms_provider = handle.state::<Slot<FmsProvider>>();
     let shutdown = session::shutdown(&workout_state, &trainer, &fms_provider);
