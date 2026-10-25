@@ -48,7 +48,7 @@ pub struct Trainer<P: GattPeripheral = Peripheral> {
 }
 
 /**
- * What the rider did on the trainer itself (D3 in BACKEND_PLAN.md).
+ * What the rider did on the trainer itself.
  */
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrainerEvent {
@@ -139,7 +139,7 @@ impl<P: GattPeripheral> Trainer<P> {
     }
 
     /**
-     * Sends Reset, the only place Velo does (D2). It takes the trainer out of ERG and gives up
+     * Sends Reset, the only place Velo does. It takes the trainer out of ERG and gives up
      * control, so another app can take over. Skipped without control: then no target of Velo's
      * is active, and requesting control just to reset could take it from another app. Waits at
      * most `RESET_TIMEOUT`.

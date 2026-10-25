@@ -12,7 +12,7 @@ use super::plan::WorkoutPlan;
 const LOGGER_TARGET: &str = "WorkoutRunner";
 
 /**
- * What the trainer does while the workout is paused (D1 in BACKEND_PLAN.md): leave ERG, like
+ * What the trainer does while the workout is paused: leave ERG, like
  * FreeRide. Resume sets the segment's target again.
  */
 pub const PAUSE_TARGET: Target = Target::Free;
