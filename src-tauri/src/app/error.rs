@@ -75,8 +75,25 @@ impl Serialize for AppError {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
+    const ERRORS_TS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../src/errors.ts"));
+
+    #[test]
+    fn kinds_match_the_frontend_app_error_kind() {
+        let errors = one_of_each_variant();
+        let rust_kinds: Vec<&str> = errors.iter().map(AppError::kind).collect();
+        let unique_kinds: BTreeSet<&str> = rust_kinds.iter().copied().collect();
+
+        assert_eq!(
+            unique_kinds.len(),
+            rust_kinds.len(),
+            "duplicate kinds: {rust_kinds:?}"
+        );
+        assert_eq!(unique_kinds, frontend_kinds());
+    }
     #[test]
     fn serializes_kind_and_message() {
         let error = AppError::from(WorkoutError::NotRunning);
@@ -97,5 +114,49 @@ mod tests {
             error.to_string(),
             "Bluetooth is unavailable. No Bluetooth adapter found."
         );
+    }
+
+    /// One error per `AppError` variant. The match fails to compile when a variant is added,
+    /// as a reminder to add it to the list as well.
+    fn one_of_each_variant() -> Vec<AppError> {
+        let _exhaustive = |error: &AppError| match error {
+            AppError::BluetoothUnavailable(_)
+            | AppError::NotConnected
+            | AppError::NoTrainer
+            | AppError::UnsupportedDevice
+            | AppError::Connection(_)
+            | AppError::Subscription(_)
+            | AppError::ControlPoint(_)
+            | AppError::RideController(_)
+            | AppError::RideDataProvider(_)
+            | AppError::WorkoutParser(_)
+            | AppError::Workout(_) => (),
+        };
+        vec![
+            AppError::BluetoothUnavailable(ConnectionError::NoAdapter),
+            AppError::NotConnected,
+            AppError::NoTrainer,
+            AppError::UnsupportedDevice,
+            AppError::Connection(ConnectionError::NoAdapter),
+            AppError::Subscription(SubscriptionError::NotifyPropMissing),
+            AppError::ControlPoint(ControlPointError::Unknown("test".into())),
+            AppError::RideController(RideControllerError::Timeout),
+            AppError::RideDataProvider(RideDataProviderError::AlreadyStreaming),
+            AppError::WorkoutParser(WorkoutParserError::MissingWorkoutRoot),
+            AppError::Workout(WorkoutError::NotRunning),
+        ]
+    }
+
+    /// The string literals of the `AppErrorKind` union in `src/errors.ts`.
+    fn frontend_kinds() -> BTreeSet<&'static str> {
+        let (_, union) = ERRORS_TS
+            .split_once("export type AppErrorKind =")
+            .expect("src/errors.ts declares AppErrorKind");
+        let (union, _) = union.split_once(';').expect("AppErrorKind ends with ;");
+        union
+            .split('|')
+            .map(|member| member.trim().trim_matches('\''))
+            .filter(|kind| !kind.is_empty())
+            .collect()
     }
 }
