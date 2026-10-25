@@ -56,12 +56,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## Discovery and connecting
 
-- **A failed service discovery is reported as an unsupported device.**
-  `find_fms_in_peripheral` (`velo-ftms/src/fitness_machine_service.rs`) returns `None` when
-  `discover_services` fails or times out, the same as for a device without an FMS, and
-  `connect_trainer` (`app/session.rs`) turns `None` into `unsupportedDevice`. A trainer whose
-  discovery failed once is reported as incompatible. `TrainerConnector::find_fms` would need
-  to return the error.
 - **`connect_to_device` connects by name.** `try_connect_to_device_by_name` takes the first
   peripheral in `central.peripherals()` whose local name matches, ignoring case. Two trainers
   with the same name can't be told apart, BlueZ's list includes cached devices that are out of

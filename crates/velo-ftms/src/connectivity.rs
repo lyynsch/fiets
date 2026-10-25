@@ -55,6 +55,8 @@ pub enum ConnectionError {
     Unknown(String),
     #[error("The device did not respond in time.")]
     Timeout,
+    #[error("Could not read the device's services: {0}")]
+    ServiceDiscoveryFailed(String),
     #[error("The trainer was shut down.")]
     Closed,
 }

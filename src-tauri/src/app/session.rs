@@ -97,8 +97,8 @@ fn check_usable(status: BluetoothStatus) -> AppResult<()> {
 /**
  * Connects to the named device and makes it the app's trainer. The old trainer is shut down
  * first, which also stops the workout, so nothing writes to the trainer while the new one
- * requests control. A device without an FMS, or one whose setup fails, is disconnected again:
- * the trainer slot is the only record of a connection.
+ * requests control. A device without an FMS, one whose services can't be read, or one whose
+ * setup fails, is disconnected again: the trainer slot is the only record of a connection.
  */
 pub async fn connect_trainer<C: TrainerConnector>(
     name: &str,
@@ -114,10 +114,17 @@ pub async fn connect_trainer<C: TrainerConnector>(
     let peripheral = connector.connect_by_name(name).await?;
     log::info!(target: &LOGGER_TARGET, "Connected to {name}.");
 
-    let Some(fms) = connector.find_fms(&peripheral).await else {
-        log::debug!(target: &LOGGER_TARGET, "{name} has no fitness machine service");
-        disconnect_best_effort(&peripheral).await;
-        return Err(AppError::UnsupportedDevice);
+    let fms = match connector.find_fms(&peripheral).await {
+        Ok(Some(fms)) => fms,
+        Ok(None) => {
+            log::debug!(target: &LOGGER_TARGET, "{name} has no fitness machine service");
+            disconnect_best_effort(&peripheral).await;
+            return Err(AppError::UnsupportedDevice);
+        }
+        Err(e) => {
+            disconnect_best_effort(&peripheral).await;
+            return Err(e.into());
+        }
     };
 
     let new_trainer =
@@ -189,6 +196,7 @@ mod tests {
     use async_trait::async_trait;
     use tokio::sync::{mpsc, watch};
     use tokio::time::{sleep, timeout};
+    use velo_ftms::connectivity::ConnectionError;
     use velo_ftms::fitness_machine_service::FitnessMachineService;
     use velo_ftms::testing::{fitness_machine_service, Call, ConnectBehaviour, FakePeripheral};
     use velo_ftms::uuids::FMC_CONTROL_POINT_UUID;
@@ -359,7 +367,7 @@ mod tests {
             let slot = Slot::default();
 
             let result = connect(
-                &FakeConnector::new(&peripheral).without_fms(),
+                &FakeConnector::new(&peripheral).with_fms(FindFms::NotFound),
                 &slot,
                 &WorkoutState::default(),
             )
@@ -371,6 +379,29 @@ mod tests {
             );
             assert_eq!(peripheral.count(&Call::Disconnect), 1);
             assert!(!peripheral.is_connected().await.unwrap());
+            assert!(slot.get().await.is_none());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_service_discovery_is_returned_and_disconnects() {
+        guard(async {
+            let peripheral = FakePeripheral::new();
+            let slot = Slot::default();
+
+            let result = connect(
+                &FakeConnector::new(&peripheral).with_fms(FindFms::Fails),
+                &slot,
+                &WorkoutState::default(),
+            )
+            .await;
+
+            assert!(
+                matches!(result, Err(AppError::Connection(ConnectionError::Timeout))),
+                "{result:?}"
+            );
+            assert_eq!(peripheral.count(&Call::Disconnect), 1);
             assert!(slot.get().await.is_none());
         })
         .await;
@@ -471,26 +502,34 @@ mod tests {
     }
 
     /**
-     * Connects its one fake, whatever the name, and finds an FMS on it unless `without_fms`.
+     * Connects its one fake, whatever the name, and finds an FMS on it as `with_fms` says.
      */
     struct FakeConnector {
         peripheral: FakePeripheral,
-        has_fms: bool,
+        fms: FindFms,
+    }
+
+    /**
+     * What `FakeConnector::find_fms` finds.
+     */
+    #[derive(Debug, Clone, Copy)]
+    enum FindFms {
+        Found,
+        NotFound,
+        /** Discovering the services times out */
+        Fails,
     }
 
     impl FakeConnector {
         fn new(peripheral: &FakePeripheral) -> FakeConnector {
             FakeConnector {
                 peripheral: peripheral.clone(),
-                has_fms: true,
+                fms: FindFms::Found,
             }
         }
 
-        fn without_fms(self) -> FakeConnector {
-            FakeConnector {
-                has_fms: false,
-                ..self
-            }
+        fn with_fms(self, fms: FindFms) -> FakeConnector {
+            FakeConnector { fms, ..self }
         }
     }
 
@@ -509,11 +548,15 @@ mod tests {
         async fn find_fms(
             &self,
             peripheral: &FakePeripheral,
-        ) -> Option<FitnessMachineService<FakePeripheral>> {
-            if !self.has_fms {
-                return None;
+        ) -> Result<Option<FitnessMachineService<FakePeripheral>>, ConnectionError> {
+            match self.fms {
+                FindFms::Found => Ok(FitnessMachineService::new(
+                    peripheral.clone(),
+                    fitness_machine_service(),
+                )),
+                FindFms::NotFound => Ok(None),
+                FindFms::Fails => Err(ConnectionError::Timeout),
             }
-            FitnessMachineService::new(peripheral.clone(), fitness_machine_service())
         }
     }
 
