@@ -35,6 +35,11 @@ uuid = "1.6.1"
 velo-ftms = { path = "../crates/velo-ftms" }
 velo-workout = { path = "../crates/velo-workout" }
 
+# btleplug reports a denied Bluetooth permission as an unknown state, so the app asks
+# CoreBluetooth itself (bluetooth/adapter_state.rs). The version btleplug uses.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2-core-bluetooth = { version = "0.2.2", features = ["CBManager"] }
+
 [dev-dependencies]
 # Paused time (`#[tokio::test(start_paused = true)]`) for the workout ticker tests.
 tokio = { version = "1.35.0", features = ["test-util"] }

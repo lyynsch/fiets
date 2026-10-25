@@ -1,3 +1,4 @@
+pub mod adapter_state;
 pub mod device_context;
 pub mod device_list;
 pub mod dto;

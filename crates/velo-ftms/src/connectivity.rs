@@ -57,6 +57,8 @@ pub enum ConnectionError {
     ManagerUnavailable(String),
     #[error("No Bluetooth adapter found.")]
     NoAdapter,
+    #[error("Velo is not allowed to use Bluetooth. Allow it in the system settings.")]
+    PermissionDenied,
     #[error("Could not start scanning for devices.")]
     StartScanFailed,
     #[error("Could not stop scanning for devices.")]

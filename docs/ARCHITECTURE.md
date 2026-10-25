@@ -51,27 +51,35 @@ src-tauri/src/
                           handler list, exit hook (on_exit)
   app/                    the app layer: the only code besides commands/ that uses Tauri
     channels.rs           RideDataChannel, DeviceInfoChannel, AppErrorChannel,
-                          WorkoutFinishedChannel; manage_channels (creates and manages them)
+                          WorkoutFinishedChannel, BluetoothStatusChannel (a watch);
+                          manage_channels (creates and manages them)
     emitters.rs           spawn_emitters: one task per channel that emits to the frontend
-    session.rs            get_or_create_context/_provider, connect_trainer, replace_trainer,
+    session.rs            get_or_create_context (also starts following the adapter's state),
+                          get_usable_context/get_or_create_provider (fail fast while
+                          Bluetooth is off or not allowed), connect_trainer, replace_trainer,
                           stop_running_workout, shutdown (exit hook)
     error.rs              AppError / AppResult, serialized as { kind, message }
     state.rs              Slot<T>: replaceable, possibly-empty service
     events.rs             event name constants
   commands/               #[tauri::command]s, thin: read state, call app/ and the services
-    device.rs             get_fms_devices, start/stop_fms_device_listener, connect_to_device,
+    device.rs             get_bluetooth_status, get_fms_devices,
+                          start/stop_fms_device_listener, connect_to_device,
                           get_connected_fms_device
     trainer.rs            start/stop_emit_ibd (POC), set_target_power (POC)
     workout.rs            parse/start/stop/pause/resume_workout
   bluetooth/
-    device_context.rs     DeviceContext: btleplug Manager + Adapter, scanning, central events;
+    adapter_state.rs      BluetoothStatus for an adapter state or a failed setup (asks
+                          CoreBluetooth about permission on Apple platforms);
+                          follow_adapter_state: publishes state changes to a watch
+    device_context.rs     DeviceContext: btleplug Manager + Adapter, scanning, central events,
+                          watch_adapter_state (follows on/off, restarts the scan when it's on);
                           DeviceInfo<Id = PeripheralId>; TrainerConnector (connect by name,
                           find the FMS) and DeviceEventSource (the central event listener),
                           each DeviceContext in the app and a fake in tests;
                           disconnect_best_effort
     fms_provider.rs       FmsProvider<E: DeviceEventSource = DeviceContext>: filters central
                           events down to FMS devices
-    dto.rs                BluetoothDevice (IPC payload)
+    dto.rs                BluetoothDevice, BluetoothStatus (IPC payloads)
     testing.rs            (tests only) FakeDeviceEvents: scripted DeviceEventSource
   ride/
     trainer.rs            Trainer = FMS + RideDataProvider + TargetWriter (over RideController)
@@ -169,12 +177,15 @@ backend plan.
 4. `.setup(...)` (runs before any command can be invoked):
    - `manage`s all state (see [App state](#app-state)). `manage_channels` (`app/channels.rs`)
      creates the bounded `mpsc` channels (ride data, device info, app errors: capacity 32;
-     workout finished: capacity 4), manages their sending ends and returns the receivers.
-   - `spawn_emitters` (`app/emitters.rs`) spawns the four emitter tasks (app error, workout
-     finished, ride data, device info) on the receivers.
-   - Spawns a one-shot task that creates the `DeviceContext`. On failure it sends an
-     `AppError` to the error channel and the next Bluetooth command retries.
-5. `.invoke_handler(generate_handler![...])` registers 13 commands.
+     workout finished: capacity 4) and the Bluetooth status `watch` (starts `Unknown`),
+     manages their sending ends and returns the receivers.
+   - `spawn_emitters` (`app/emitters.rs`) spawns the five emitter tasks (app error, workout
+     finished, ride data, device info, Bluetooth status) on the receivers.
+   - Spawns a one-shot task that creates the `DeviceContext`, which starts following the
+     adapter's state (task 5b). On failure it sets the Bluetooth status to `unavailable` or
+     `unauthorized`, sends an `AppError` to the error channel, and the next Bluetooth command
+     retries.
+5. `.invoke_handler(generate_handler![...])` registers 14 commands.
 6. `.build(generate_context!())`. An error is logged and the process exits with code 1.
 7. `app.run(...)` with the exit hook: on `RunEvent::Exit`, `on_exit` blocks the main thread on
    `session::shutdown` for at most 3 s (`EXIT_TIMEOUT`). It stops the running workout, shuts
@@ -201,6 +212,7 @@ of the same type).
 | `DeviceInfoChannel` | fixed | setup | `start_fms_device_listener` |
 | `AppErrorChannel` | fixed | setup | `connect_to_device` (the trainer's `ErrorSink`) |
 | `WorkoutFinishedChannel` | fixed | setup | `start_workout` |
+| `BluetoothStatusChannel` (a `watch`) | fixed | setup; written by `get_or_create_context` and task 5b | `get_bluetooth_status`, `get_usable_context`, `get_or_create_provider`, task 4b |
 
 ### `Slot<T>` (`app/state.rs`)
 
@@ -272,7 +284,9 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 2b | WORKOUT_FINISHED emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 3 | RIDE_DATA emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 4 | DEVICE_INFO emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
+| 4b | BLUETOOTH_STATUS emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | the `watch` sender is never dropped |
 | 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:348`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
+| 5b | Adapter state follower | `DeviceContext::watch_adapter_state` → `follow_adapter_state` (`adapter_state.rs`), once per created context | `tokio::spawn` | the adapter's event stream ends (status becomes `unknown`), or the next `watch_adapter_state` | `CancellationToken` (`select!`) |
 | 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:62`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
 | 7 | Indoor Bike Data stream | `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | `stop_stream` or `Trainer::shutdown`. Survives link loss: takes the next session's channel and subscribes again after every new link | `CancellationToken` (child of the trainer token, `select!`); the provider keeps the `JoinHandle` |
 | 8 | Workout runner | `WorkoutHandle::start` (`velo-workout/src/runner.rs`) | `tokio::spawn` | all segments done, or Stop | `Command::Stop`, then `JoinHandle::abort` after 1 s (`WorkoutHandle::stop`); abort on drop |
@@ -283,7 +297,7 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 12 | Trainer event mapper | `Trainer::setup` → `forward_events` (`ride/trainer.rs`) | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
 
 Tasks 7, 8 and 10–12 keep their `JoinHandle`s: `Trainer::shutdown` awaits 7 and 10–12, and
-`WorkoutHandle::stop` awaits 8. Tasks 5, 6, 8b and 9 are detached and stop cooperatively.
+`WorkoutHandle::stop` awaits 8. Tasks 5, 5b, 6, 8b and 9 are detached and stop cooperatively.
 
 ### Synchronization
 
@@ -309,12 +323,14 @@ Tasks 7, 8 and 10–12 keep their `JoinHandle`s: `Trainer::shutdown` awaits 7 an
   10 s, subscribe, read, control point write, disconnect and getting the notification stream
   5 s (`GATT_TIMEOUT`), `is_connected` 2 s (then `false`). Creating the `DeviceContext`
   (`Manager::new` and listing adapters) 5 s (`CREATE_TIMEOUT`), so a hanging D-Bus doesn't keep
-  `Slot<DeviceContext>` locked. Starting and stopping a scan and getting the adapter's event
-  stream 5 s (`SCAN_TIMEOUT`).
+  `Slot<DeviceContext>` locked. Starting and stopping a scan, getting the adapter's event
+  stream and reading its state 5 s (`SCAN_TIMEOUT`).
 - Scanning: `DeviceContext`'s `ScanState` counts the callers that need a scan (discovery and
   `get_devices`, which scans 8 s and then ends its scan). The adapter scans from the first start
   to the last stop, so one caller doesn't stop the other's scan. Its `Mutex<usize>` is held
-  across the adapter call.
+  across the adapter call. The adapter stops scanning when Bluetooth is switched off, so
+  task 5b calls `ScanState::restart` when it comes back on: it starts the scan again if it
+  has users, without changing them.
 - `FmsProvider` holds its token `Mutex` for the whole `start_fms_discovery` and
   `stop_fms_discovery`, so a stop waits for a start in progress. It is the provider's only
   lock: `DeviceContext` synchronizes itself.
@@ -343,6 +359,7 @@ flowchart LR
     TE[trainer event mapper<br/>task 12]
     TW[target writer<br/>task 11]
     BI[bluetooth init<br/>task 1]
+    AS[adapter state follower<br/>task 5b]
 
     CE -- "DeviceInfo (mpsc 32,<br/>per subscriber)" --> FP
     FP -- "DeviceInfo (mpsc 32)" --> E4[DEVICE_INFO emitter<br/>task 4]
@@ -354,12 +371,15 @@ flowchart LR
     WF -- "Pause/Resume (try_send)" --> WT
     WF -- "() (mpsc 4), all segments done" --> E2b[WORKOUT_FINISHED emitter<br/>task 2b]
     BI -- AppError --> E2
+    BI -- "BluetoothStatus (watch),<br/>setup failed" --> E4b[BLUETOOTH_STATUS emitter<br/>task 4b]
+    AS -- "BluetoothStatus (watch)" --> E4b
     CMD[pause/resume/stop_workout] -- "Command (mpsc 8, try_send)" --> WT
 
     E4 -- "fms_devices_updated<br/>BluetoothDevice[]" --> UI((frontend))
     E3 -- "indoor_bike_data<br/>RideData" --> UI
     E2 -- "app_error<br/>AppError" --> UI
     E2b -- "workout_finished" --> UI
+    E4b -- "bluetooth_status<br/>BluetoothStatus" --> UI
 ```
 
 | Event (`app/events.rs`) | Name | Payload | Producer |
@@ -368,6 +388,7 @@ flowchart LR
 | `RIDE_DATA` | `indoor_bike_data` | `RideData` | task 3 |
 | `APP_ERROR` | `app_error` | `AppError` (`{ kind, message }`) | task 2 |
 | `WORKOUT_FINISHED` | `workout_finished` | none | task 2b, when a workout ran all its blocks |
+| `BLUETOOTH_STATUS` | `bluetooth_status` | `BluetoothStatus` (`"on" \| "off" \| "unknown" \| "unavailable" \| "unauthorized"`) | task 4b, on each change. A `watch` keeps only the latest value, so a quick off and on can arrive as just `on`. |
 
 ## Data flows
 
@@ -505,6 +526,10 @@ recording sink under paused tokio time.
   `WorkoutError`) and convert into `AppError` with `?`.
 - `AppError` serializes as `{ kind, message }`. `kind` is a stable string the frontend matches on
   (`src/errors.ts`), `message` is the `Display` text including the cause.
+- Commands that use Bluetooth (`get_fms_devices`, `start_fms_device_listener`,
+  `connect_to_device`) fail right away with `bluetoothOff` while it's off, and with
+  `bluetoothUnavailable` (`PermissionDenied`) while the OS denies access, instead of running
+  into a timeout. `unknown` and `unavailable` don't stop them.
 - Commands return errors. Spawned tasks have no caller, so they log and, when the user should
   know, send an `AppError` to `AppErrorChannel` (→ `app_error` event).
 - `unwrap`/`expect`/`panic!`/`todo!` are denied by clippy outside tests (root `Cargo.toml`,
@@ -515,6 +540,7 @@ recording sink under paused tokio time.
 
 | Command | `commands/` | Args | Returns | Used by the UI |
 |---|---|---|---|---|
+| `get_bluetooth_status` | device | – | `BluetoothStatus` (latest value; changes come as `bluetooth_status`) | no |
 | `get_fms_devices` | device | – | `BluetoothDevice[]` | yes |
 | `start_fms_device_listener` | device | – | – | yes |
 | `stop_fms_device_listener` | device | – | – | yes |

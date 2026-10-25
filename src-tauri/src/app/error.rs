@@ -21,6 +21,8 @@ pub type AppResult<T> = Result<T, AppError>;
 pub enum AppError {
     #[error("Bluetooth is unavailable. {0}")]
     BluetoothUnavailable(ConnectionError),
+    #[error("Bluetooth is turned off. Turn it on and try again.")]
+    BluetoothOff,
     #[error("No device is connected.")]
     NotConnected,
     #[error("No trainer is set up. Connect to a trainer first.")]
@@ -50,6 +52,7 @@ impl AppError {
     pub fn kind(&self) -> &'static str {
         match self {
             AppError::BluetoothUnavailable(_) => "bluetoothUnavailable",
+            AppError::BluetoothOff => "bluetoothOff",
             AppError::NotConnected => "notConnected",
             AppError::NoTrainer => "noTrainer",
             AppError::UnsupportedDevice => "unsupportedDevice",
@@ -142,6 +145,7 @@ mod tests {
     fn one_of_each_variant() -> Vec<AppError> {
         let _exhaustive = |error: &AppError| match error {
             AppError::BluetoothUnavailable(_)
+            | AppError::BluetoothOff
             | AppError::NotConnected
             | AppError::NoTrainer
             | AppError::UnsupportedDevice
@@ -155,6 +159,7 @@ mod tests {
         };
         vec![
             AppError::BluetoothUnavailable(ConnectionError::NoAdapter),
+            AppError::BluetoothOff,
             AppError::NotConnected,
             AppError::NoTrainer,
             AppError::UnsupportedDevice,

@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use tauri::{App, Manager};
 use tokio::sync::mpsc::{channel, Receiver, Sender};
+use tokio::sync::watch;
 
 use crate::{
-    bluetooth::device_context::DeviceInfo,
+    bluetooth::{device_context::DeviceInfo, dto::BluetoothStatus},
     ride::{ride_data::RideData, target::ErrorSink},
 };
 
@@ -33,6 +34,15 @@ pub struct WorkoutFinishedChannel {
 }
 
 /**
+ * Whether Bluetooth can be used. Holds the latest status for `get_bluetooth_status`, and each
+ * change is emitted to the frontend as BLUETOOTH_STATUS. `DeviceContext` sends the adapter's
+ * state, `session::get_or_create_context` why there is no adapter.
+ */
+pub struct BluetoothStatusChannel {
+    pub sender: watch::Sender<BluetoothStatus>,
+}
+
+/**
  * The receiving ends, one per emitter task (`spawn_emitters`).
  */
 pub struct Receivers {
@@ -40,6 +50,7 @@ pub struct Receivers {
     pub device_info: Receiver<DeviceInfo>,
     pub app_errors: Receiver<AppError>,
     pub workout_finished: Receiver<()>,
+    pub bluetooth_status: watch::Receiver<BluetoothStatus>,
 }
 
 impl AppErrorChannel {
@@ -65,6 +76,7 @@ pub fn manage_channels(app: &App) -> Receivers {
     let (device_info_sender, device_info) = channel::<DeviceInfo>(32);
     let (app_error_sender, app_errors) = channel::<AppError>(32);
     let (workout_finished_sender, workout_finished) = channel::<()>(4);
+    let (bluetooth_status_sender, bluetooth_status) = watch::channel(BluetoothStatus::Unknown);
 
     app.manage(RideDataChannel {
         sender: ride_data_sender,
@@ -78,11 +90,15 @@ pub fn manage_channels(app: &App) -> Receivers {
     app.manage(WorkoutFinishedChannel {
         sender: workout_finished_sender,
     });
+    app.manage(BluetoothStatusChannel {
+        sender: bluetooth_status_sender,
+    });
 
     Receivers {
         ride_data,
         device_info,
         app_errors,
         workout_finished,
+        bluetooth_status,
     }
 }

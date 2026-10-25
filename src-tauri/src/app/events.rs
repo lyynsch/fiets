@@ -4,3 +4,5 @@ pub const DEVICE_INFO: &str = "fms_devices_updated";
 pub const WORKOUT_FINISHED: &str = "workout_finished";
 /** Errors from background tasks (no command to return them to). Payload: `AppError`. */
 pub const APP_ERROR: &str = "app_error";
+/** Bluetooth was switched on or off, or became unusable. Payload: `BluetoothStatus`. */
+pub const BLUETOOTH_STATUS: &str = "bluetooth_status";
