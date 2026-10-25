@@ -5,7 +5,7 @@ use btleplug::api::{
 use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
 use futures::{stream, StreamExt};
 use std::collections::HashMap;
-use std::fmt::Display;
+use std::fmt::{self, Display};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -148,9 +148,13 @@ async fn device_info(central: &Adapter, event: CentralEvent) -> Option<DeviceInf
     })
 }
 
+/**
+ * What the adapter reported about a device. `Id` is btleplug's `PeripheralId` in the app.
+ * Tests use their own, since a `PeripheralId` can't be built there.
+ */
 #[derive(Debug, Clone, PartialEq)]
-pub struct DeviceInfo {
-    pub id: PeripheralId,
+pub struct DeviceInfo<Id = PeripheralId> {
+    pub id: Id,
     pub name: Option<String>,
     pub address: BDAddr,
     pub services: Vec<Uuid>,
@@ -407,6 +411,39 @@ impl TrainerConnector for DeviceContext {
 
     async fn find_fms(&self, peripheral: &Peripheral) -> Option<FitnessMachineService> {
         find_fms_in_peripheral(peripheral).await
+    }
+}
+
+/**
+ * The adapter's discovery events, for `FmsProvider`: `DeviceContext` in the app, a fake in
+ * tests.
+ */
+#[async_trait]
+pub trait DeviceEventSource: Clone + Send + Sync + 'static {
+    type Id: fmt::Debug + Send + 'static;
+
+    /**
+     * Gets every device info while listening. Replaces the listener with the same `source`.
+     */
+    async fn add_listener(&self, source: String, listener: Sender<DeviceInfo<Self::Id>>);
+    async fn start_listening(&self) -> Result<(), ConnectionError>;
+    async fn stop_listening(&self);
+}
+
+#[async_trait]
+impl DeviceEventSource for DeviceContext {
+    type Id = PeripheralId;
+
+    async fn add_listener(&self, source: String, listener: Sender<DeviceInfo>) {
+        self.add_event_listener(source, listener).await;
+    }
+
+    async fn start_listening(&self) -> Result<(), ConnectionError> {
+        self.start_event_listener().await
+    }
+
+    async fn stop_listening(&self) {
+        self.stop_event_listener().await;
     }
 }
 

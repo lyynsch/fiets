@@ -94,7 +94,8 @@ Status values: `todo`, `in progress`, `done (<short sha>)`, `blocked (<reason>)`
 | T5.1 | [Parser coverage; Warmup/Cooldown blocks](#t51-parser-coverage) | – | done (35e29ef) |
 | T5.2 | [Property tests *(optional, ask first: new dev-dependency)*](#t52-property-tests) | T1.1 | done (uncommitted) |
 | T5.3 | [Hardware session and captured fixtures *(needs the user and a trainer)*](#t53-hardware-session) | T1.3, T4.1 | todo |
-| T5.4 | [Session tests: connect, replace and shut down the trainer](#t54-session-tests) | T4.3 | done (uncommitted) |
+| T5.4 | [Session tests: connect, replace and shut down the trainer](#t54-session-tests) | T4.3 | done (c73e8a7) |
+| T5.5 | [Discovery tests: `FmsProvider` start, stop and filter](#t55-discovery-tests) | T4.2, T5.4 | done (uncommitted) |
 
 Recommended order: T0.x first, then Phase 1, which matters most to riders. Phase 2 can be done
 alongside it. T5.1 can be done at any time. Phase 3 comes after Phases 1 and 2, so code isn't
@@ -1258,6 +1259,35 @@ had no tests, because they took btleplug types: `Slot<Trainer>` is
 Not covered: `get_or_create_context`/`_provider` and the `FmsProvider` part of `shutdown`. They
 need a real adapter, since `DeviceContext` can't be built without one.
 
+### T5.5 Discovery tests
+
+**Depends on:** T4.2 (the start/stop race fix, checked only by reading the code) and T5.4.
+
+Goal: test `FmsProvider` without an adapter. It held a `DeviceContext`, and its `DeviceInfo`
+carries btleplug's `PeripheralId`, which tests can't build (its field is `pub(crate)` on
+Linux, and its serde form differs per platform).
+
+**Files:** `bluetooth/fms_provider.rs`, `bluetooth/device_context.rs`, `bluetooth/mod.rs`,
+`bluetooth/testing.rs` (new), `app/session.rs`.
+
+**Steps:**
+1. `DeviceInfo<Id = PeripheralId>`, like `DeviceList<K>`. The app keeps the default.
+2. `DeviceEventSource` (`device_context.rs`): add, start and stop the event listener.
+   `DeviceContext` implements it, and `FmsProvider<E: DeviceEventSource = DeviceContext>`
+   holds one. The provider's `Mutex` around the context goes: start and stop already
+   serialize on `token`, so it was never contended.
+3. `session::shutdown` is generic over the provider's source.
+4. `FakeDeviceEvents` in `bluetooth/testing.rs` (`cfg(test)`), shared by the provider's and
+   the session's tests.
+
+**Tests** (paused time):
+- Only indoor-bike advertisements reach the handler. A full handler drops infos without
+  blocking, and later ones still arrive.
+- A second start is a no-op. A failed start returns the error, and the next start tries again.
+- A stop ends forwarding and stops the listener once. A stop without a start does nothing.
+- A stop during a start waits for it, then stops (the T4.2 race). A start after a stop works.
+- `session::shutdown` stops discovery.
+
 ---
 
 ## Testing plan
@@ -1267,7 +1297,7 @@ need a real adapter, since `DeviceContext` can't be built without one.
 | Layer | What | How | Tasks |
 |---|---|---|---|
 | Pure | `WorkoutPlan`, parser, byte parsers, `release_command`, status parsing, `PowerLimits` | `#[test]` | T1.1, T1.2, T1.4, T5.1, T5.2 |
-| Async with fakes | runner (`RecordingSink`), `TargetWriter` (`FakeControl`), link supervisor (`FakeLink`, exists), `ControlPointClient` (`SimulatedTrainer`, exists) | `#[tokio::test(start_paused = true)]` | T1.2, T1.3, T1.4 |
+| Async with fakes | runner (`RecordingSink`), `TargetWriter` (`FakeControl`), link supervisor (`FakeLink`, exists), `ControlPointClient` (`SimulatedTrainer`, exists), `FmsProvider` (`FakeDeviceEvents`) | `#[tokio::test(start_paused = true)]` | T1.2, T1.3, T1.4, T5.5 |
 | Protocol integration | `FitnessMachineService<FakePeripheral>`: IBD, listener/dispatcher, reconnect, timeouts, shutdown | paused time + `timeout` around concurrency | T2.1–T2.4, T4.1 |
 | Command logic | plain async fns over `WorkoutAppState`, `Slot<Trainer>` | `#[tokio::test]` | T1.3, T3.2, T5.4 |
 | Hardware | the checklist below | manual, with the user | T5.3 |
@@ -1775,3 +1805,26 @@ next session.
     tests check that the workout ends and nothing is written after the Reset.
   - Docs: `CLAUDE.md` (test list), `docs/ARCHITECTURE.md` (module tree, testing note,
     connect sequence), `KNOWN_ISSUES.md` (pointer to the pinned test).
+- 2026-10-25 — T5.4 committed as `c73e8a7`.
+- 2026-10-25 — T5.5, uncommitted, on `chore/improve-test-coverage`. The user asked how to test
+  `fms_provider.rs`, then for this task.
+  - `DeviceInfo<Id = PeripheralId>`. `DeviceEventSource` (`device_context.rs`) has
+    `add_listener`, `start_listening` and `stop_listening`, so delegating to `DeviceContext`'s
+    `*_event_listener` methods doesn't read like recursion. `FmsProvider<E>` holds `E`
+    directly: the trait requires `Clone`, like `GattPeripheral`. The provider's
+    `Mutex<DeviceContext>` is gone, and with it the "token, then device_context" lock order.
+    Its private `add_sender` was inlined.
+  - `session::shutdown` is generic over the provider's source, which closes the gap T5.4 left
+    there. `get_or_create_context`/`_provider` are still untested (they need an adapter).
+  - `bluetooth/testing.rs` (`cfg(test)`): `FakeDeviceEvents` and `StartBehaviour`, shared by
+    the provider's and the session's tests.
+  - 9 new tests: 72 app tests pass (1 ignored), 202 in total. 30 repeated runs were green.
+    Each of these mutations failed at least one test: no already-running check, a stop that
+    doesn't wait for a start (the T4.2 race, so it is now covered), no cancel on stop, the
+    token set before the start succeeds, no indoor-bike filter, a blocking send to the
+    handler, a shutdown that doesn't stop discovery.
+  - New in `KNOWN_ISSUES.md`: discovery can look started after the adapter's event stream
+    ended. From reading the code only, and it's unverified whether the stream ever ends.
+  - Docs: `CLAUDE.md` (architecture block, test list), `docs/ARCHITECTURE.md` (module tree,
+    testing note, task table line refs, lock note, token storage, which was stale for
+    `FmsProvider` and `RideDataProvider`).

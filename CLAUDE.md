@@ -49,7 +49,8 @@ src-tauri/src/
                    trainer), trainer.rs (POC ride data/power), workout.rs
                    (parse/start/stop/pause/resume, WorkoutAppState)
   bluetooth/       BLE discovery/connection (DeviceContext), fms_provider.rs (FTMS discovery
-                   on top of DeviceContext)
+                   on top of a DeviceEventSource: DeviceContext in the app), testing.rs
+                   (FakeDeviceEvents, tests only)
   ride/            RideDataProvider (streams IndoorBikeData -> RideData via mpsc channel),
                    RideController (sets target power through the FMS control point),
                    TargetWriter (target.rs: desired Target, applied, retried and re-applied
@@ -104,7 +105,8 @@ Tauri.
   (against a fake `TrainerControl`), the link
   supervisor (reconnect/backoff against a fake `Link`), scan start/stop counting
   (`device_context.rs::ScanState`), the session (`app/session.rs`: connecting, replacing and
-  shutting down the trainer, against `FakePeripheral` and a fake `TrainerConnector`), and the
+  shutting down the trainer, against `FakePeripheral` and a fake `TrainerConnector`), FTMS
+  discovery (`FmsProvider` against `bluetooth::testing::FakeDeviceEvents`), and the
   FTMS protocol (`crates/velo-ftms`: Indoor Bike Data, control point payloads/responses,
   status, advertisement, byte helpers). Control point behaviour is tested against
   `velo_ftms::testing::SimulatedTrainer`, a spec-checking server double behind the
