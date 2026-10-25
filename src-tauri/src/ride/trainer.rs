@@ -196,7 +196,8 @@ impl<P: GattPeripheral> Trainer<P> {
     }
 
     /**
-     * Sends Reset, the only place Velo does. It takes the trainer out of ERG and gives up
+     * Sends Reset, the only place Velo does (on exit, a disconnect, or a switch to another
+     * trainer). It takes the trainer out of ERG and gives up
      * control, so another app can take over. Skipped without control: then no target of Velo's
      * is active, and requesting control just to reset could take it from another app. Waits at
      * most `RESET_TIMEOUT`.

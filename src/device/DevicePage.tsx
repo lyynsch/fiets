@@ -61,6 +61,12 @@ export const DevicePage = () => {
       .finally(() => (isConnecting.current = false));
   }, []);
 
+  const disconnect = useCallback(() => {
+    invoke('disconnect_from_device')
+      .then(() => setConnectedDevice(undefined))
+      .catch((e) => showError('Failed to disconnect', e));
+  }, []);
+
   useEffect(() => {
     const unlisten = listen('fms_devices_updated', (event: Event<BluetoothDevice[]>) => {
       console.log(JSON.stringify(event));
@@ -95,6 +101,9 @@ export const DevicePage = () => {
         </Button>
         <Button size="md" onClick={getDevices}>
           Get device list
+        </Button>
+        <Button size="md" onClick={disconnect}>
+          Disconnect
         </Button>
         <Button size="md" onClick={initFms}>
           Init FMS context
