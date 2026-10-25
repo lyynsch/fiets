@@ -34,6 +34,19 @@ impl<K: PartialEq> DeviceList<K> {
         }
     }
 
+    /**
+     * Sets each device's `is_connected` to `is_connected(id)`. Returns whether any changed.
+     */
+    pub fn set_connected(&mut self, is_connected: impl Fn(&K) -> bool) -> bool {
+        let mut changed = false;
+        for (id, device) in &mut self.devices {
+            let connected = is_connected(id);
+            changed |= device.is_connected != connected;
+            device.is_connected = connected;
+        }
+        changed
+    }
+
     pub fn devices(&self) -> Vec<BluetoothDevice> {
         self.devices
             .iter()
@@ -75,6 +88,20 @@ mod tests {
 
         assert!(list.update(1, device("KICKR", true)));
         assert_eq!(list.devices(), vec![device("KICKR", true)]);
+    }
+
+    #[test]
+    fn set_connected_marks_the_matching_devices_only() {
+        let mut list = DeviceList::new();
+        list.update(1, device("KICKR", false));
+        list.update(2, device("Neo", true));
+
+        assert!(list.set_connected(|id| *id == 1));
+        assert_eq!(
+            list.devices(),
+            vec![device("KICKR", true), device("Neo", false)]
+        );
+        assert!(!list.set_connected(|id| *id == 1));
     }
 
     fn device(name: &str, is_connected: bool) -> BluetoothDevice {
