@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use btleplug::api::{
     BDAddr, Central, CentralEvent, Manager as _, Peripheral as ApiPeripheral, ScanFilter,
 };
@@ -15,6 +16,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use velo_ftms::connectivity::{ConnectionError, CONNECT_TIMEOUT};
+use velo_ftms::fitness_machine_service::{find_fms_in_peripheral, FitnessMachineService};
+use velo_ftms::gatt::GattPeripheral;
 
 static CONTEXT_LOGGER_TARGET: &str = "DeviceContext";
 
@@ -75,14 +78,14 @@ async fn get_central(manager: &Manager) -> Result<Adapter, ConnectionError> {
  * out not to be a usable trainer. Failures are only logged, and it gives up after
  * `DISCONNECT_TIMEOUT`.
  */
-pub async fn disconnect_best_effort(peripheral: &Peripheral) {
+pub async fn disconnect_best_effort<P: GattPeripheral>(peripheral: &P) {
     match time::timeout(DISCONNECT_TIMEOUT, peripheral.disconnect()).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
-            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Disconnecting {} failed: {e}", peripheral.address());
+            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Disconnecting {} failed: {e}", peripheral.id());
         }
         Err(_) => {
-            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Disconnecting {} timed out", peripheral.address());
+            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Disconnecting {} timed out", peripheral.id());
         }
     }
 }
@@ -260,7 +263,7 @@ impl DeviceContext {
      */
     pub async fn try_connect_to_device_by_name(
         &self,
-        device_name: &String,
+        device_name: &str,
     ) -> Result<Peripheral, ConnectionError> {
         let devices = match self.central.peripherals().await {
             Ok(d) => d,
@@ -282,7 +285,8 @@ impl DeviceContext {
             };
 
             if local_name.is_some_and(|name| name.eq_ignore_ascii_case(device_name)) {
-                match time::timeout(CONNECT_TIMEOUT, p.connect()).await {
+                // GattPeripheral has a connect too.
+                match time::timeout(CONNECT_TIMEOUT, ApiPeripheral::connect(&p)).await {
                     Ok(Ok(_)) => {
                         log::info!(target: &CONTEXT_LOGGER_TARGET, "Connected to device {device_name}");
                         return Ok(p);
@@ -371,6 +375,38 @@ impl DeviceContext {
         if let Err(e) = self.stop_scan().await {
             log::warn!(target: &CONTEXT_LOGGER_TARGET, "Could not stop scanning: {e}");
         }
+    }
+}
+
+/**
+ * Connects to a device by its name and finds its FMS: `DeviceContext` in the app, a fake in
+ * tests.
+ */
+#[async_trait]
+pub trait TrainerConnector: Send + Sync {
+    type Peripheral: GattPeripheral;
+
+    async fn connect_by_name(&self, name: &str) -> Result<Self::Peripheral, ConnectionError>;
+
+    /**
+     * The FMS of a connected device, None if it has none that Velo can control.
+     */
+    async fn find_fms(
+        &self,
+        peripheral: &Self::Peripheral,
+    ) -> Option<FitnessMachineService<Self::Peripheral>>;
+}
+
+#[async_trait]
+impl TrainerConnector for DeviceContext {
+    type Peripheral = Peripheral;
+
+    async fn connect_by_name(&self, name: &str) -> Result<Peripheral, ConnectionError> {
+        self.try_connect_to_device_by_name(name).await
+    }
+
+    async fn find_fms(&self, peripheral: &Peripheral) -> Option<FitnessMachineService> {
+        find_fms_in_peripheral(peripheral).await
     }
 }
 

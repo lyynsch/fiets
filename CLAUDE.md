@@ -103,7 +103,8 @@ Tauri.
   and command logic (against a recording `TargetSink`, paused tokio time), the target writer
   (against a fake `TrainerControl`), the link
   supervisor (reconnect/backoff against a fake `Link`), scan start/stop counting
-  (`device_context.rs::ScanState`), and the
+  (`device_context.rs::ScanState`), the session (`app/session.rs`: connecting, replacing and
+  shutting down the trainer, against `FakePeripheral` and a fake `TrainerConnector`), and the
   FTMS protocol (`crates/velo-ftms`: Indoor Bike Data, control point payloads/responses,
   status, advertisement, byte helpers). Control point behaviour is tested against
   `velo_ftms::testing::SimulatedTrainer`, a spec-checking server double behind the
