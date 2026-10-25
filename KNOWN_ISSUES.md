@@ -54,6 +54,31 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   doubles those lookups. Folding the follower into the central event loop would avoid it,
   but that loop only runs during discovery.
 
+## Discovery and connecting
+
+- **A failed service discovery is reported as an unsupported device.**
+  `find_fms_in_peripheral` (`velo-ftms/src/fitness_machine_service.rs`) returns `None` when
+  `discover_services` fails or times out, the same as for a device without an FMS, and
+  `connect_trainer` (`app/session.rs`) turns `None` into `unsupportedDevice`. A trainer whose
+  discovery failed once is reported as incompatible. `TrainerConnector::find_fms` would need
+  to return the error.
+- **`connect_to_device` connects by name.** `try_connect_to_device_by_name` takes the first
+  peripheral in `central.peripherals()` whose local name matches, ignoring case. Two trainers
+  with the same name can't be told apart, BlueZ's list includes cached devices that are out of
+  range, and a device listed without a name ("unknown device") can't be connected. The device
+  list is already keyed by `PeripheralId` (`DeviceList`), but `BluetoothDevice` doesn't carry it.
+- **`get_fms_devices` marks every device connected on macOS.** Its `is_connected`
+  (`commands/device.rs`) compares addresses, and CoreBluetooth reports `00:00:00:00:00:00` for
+  every peripheral, so once a trainer is connected, every listed device is. The DEVICE_INFO
+  emitter compares `PeripheralId`s instead (`is_trainer_device`, `app/emitters.rs`). It also
+  lists every FTMS machine (treadmills, rowers), while discovery keeps only indoor bikes
+  (`advertises_indoor_bike`).
+- **The discovered devices' `isConnected` goes stale.** The DEVICE_INFO emitter computes it
+  only when an advertisement arrives, and `device_info` (`bluetooth/device_context.rs`) drops
+  `DeviceConnected`/`DeviceDisconnected`. A connected trainer usually stops advertising, so it
+  stays listed as not connected. Devices are never removed from the list either. The frontend
+  doesn't show `isConnected` yet.
+
 ## Frontend (PoC)
 
 - **The "Init FMS context" button calls a removed command.**
@@ -67,9 +92,30 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   its own `'running' | 'paused'` state, set only by its own buttons, and the backend emits no
   event when `follow_workout` (`ride/workout.rs`) pauses the workout for the trainer. After
   a pause on the trainer the page still shows "running": Pause does nothing and Resume is
-  disabled. The fix is an event with the runner's `WorkoutStatus`.
+  disabled. The fix is an event with the runner's `WorkoutStatus`. The same goes for a workout
+  that `replace_trainer` (`app/session.rs`) stops because a trainer is connected.
+- **The parser drops blocks it can't read, which shifts the workout.** `WorkoutParser`
+  skips unknown elements (e.g. `MaxEffort`) and blocks with a missing or invalid attribute
+  with only a debug log, and `parse_workout` returns the rest. Every later block then starts
+  earlier than in the file, and the frontend isn't told.
 
 ## Async / lifecycle
+
+- **A failed trainer setup leaves the FMS's notification session running.** When
+  `Trainer::setup` fails (e.g. Request Control is refused), `connect_trainer` disconnects the
+  peripheral with `disconnect_best_effort` but never closes the FMS that `RideController::initialize`
+  connected. Its session task ends only when the notification stream does, and on BlueZ that
+  stream doesn't end on disconnect. Each failed setup leaves one task holding an FMS clone.
+  Calling `fms.close()` before disconnecting would end it.
+- **A workout can start on a trainer that is being replaced.** `start_workout`
+  (`commands/workout.rs`) reads the trainer slot before `WorkoutState::start` takes its lock. If
+  `connect_trainer`'s first `replace_trainer(None)` runs in between, the workout starts on the
+  shut-down trainer, whose target writer has stopped. The second `replace_trainer` stops it, but
+  if the connect fails there is none, and the workout "runs" without setting any target or
+  reporting an error.
+- **The target writer retries errors that can't go away.** `write_targets` (`ride/target.rs`)
+  retries every failure, up to every 30 s, for as long as the target is wanted:
+  `PowerTargetUnsupported`, `OpCodeNotSupported` and `InvalidParameter` included.
 
 - **A connect that `shutdown` cancels may still complete in the OS.** `Trainer::shutdown`
   cancels the link supervisor, which drops a running `connect`. Dropping btleplug's connect
