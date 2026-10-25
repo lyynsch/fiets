@@ -57,3 +57,10 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   and the OS drops the link then. A trainer only gets a target after setup, so it isn't left
   in ERG. Pinned by the ignored test `an_exit_during_a_connect_leaves_no_trainer_and_no_link`
   in `app/session.rs`.
+- **Discovery can look started after the adapter's event stream ended.** Found by reading
+  the code. Whether btleplug's `central.events()` stream ever ends (e.g. when bluetoothd
+  restarts) isn't verified. If it does, the central event loop (task 5) stops, but
+  `DeviceContext::service_data_subs` still holds the provider's sender, so the FMS filter
+  (task 6) never sees its channel close. `FmsProvider`'s token stays set, and
+  `start_fms_device_listener` returns `Ok` without scanning until
+  `stop_fms_device_listener` runs.
