@@ -66,10 +66,14 @@ src-tauri/src/
                           follow_workout (the per-workout task)
   bluetooth/
     device_context.rs     DeviceContext: btleplug Manager + Adapter, scanning, central events;
-                          TrainerConnector (connect by name, find the FMS; DeviceContext in
-                          the app, a fake in tests), disconnect_best_effort
-    fms_provider.rs       FmsProvider: filters central events down to FMS devices
+                          DeviceInfo<Id = PeripheralId>; TrainerConnector (connect by name,
+                          find the FMS) and DeviceEventSource (the central event listener),
+                          each DeviceContext in the app and a fake in tests;
+                          disconnect_best_effort
+    fms_provider.rs       FmsProvider<E: DeviceEventSource = DeviceContext>: filters central
+                          events down to FMS devices
     dto.rs                BluetoothDevice (IPC payload)
+    testing.rs            (tests only) FakeDeviceEvents: scripted DeviceEventSource
   ride/
     trainer.rs            Trainer = FMS + RideDataProvider + TargetWriter (over RideController)
     ride_controller.rs    RideController: target power via the control point,
@@ -230,7 +234,9 @@ Trainer<P: GattPeripheral = Peripheral>
 run them on `FakePeripheral`. The app uses the default, btleplug's `Peripheral`.
 `replace_trainer` and `shutdown` (`app/session.rs`) are generic over the peripheral as well, and
 `connect_trainer` connects through a `TrainerConnector`, so the session's tests run on
-`FakePeripheral` too.
+`FakePeripheral` too. `FmsProvider` and `shutdown` are generic over a `DeviceEventSource`, and
+`DeviceInfo` over its id, so discovery is tested against `FakeDeviceEvents` with numbers as
+ids. A `PeripheralId` can't be built in tests.
 
 `Trainer::setup` creates the services, requests control (`RideController::initialize`), and
 starts the link supervisor (task 10), which reconnects whenever the link drops, the target
@@ -270,8 +276,8 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 2b | WORKOUT_FINISHED emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 3 | RIDE_DATA emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 4 | DEVICE_INFO emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
-| 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:340`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
-| 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:59`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
+| 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:348`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
+| 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:62`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
 | 7 | Indoor Bike Data stream | `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | `stop_stream` or `Trainer::shutdown`. Survives link loss: takes the next session's channel and subscribes again after every new link | `CancellationToken` (child of the trainer token, `select!`); the provider keeps the `JoinHandle` |
 | 8 | Workout runner | `WorkoutHandle::start` (`velo-workout/src/runner.rs`) | `tokio::spawn` | all segments done, or Stop | `Command::Stop`, then `JoinHandle::abort` after 1 s (`WorkoutHandle::stop`); abort on drop |
 | 8b | Per-workout task | `start_workout` → `follow_workout` (`commands/workout.rs`) | `tokio::spawn` | a terminal phase, or the runner is gone | ends by itself |
@@ -314,8 +320,8 @@ Tasks 7, 8 and 10–12 keep their `JoinHandle`s: `Trainer::shutdown` awaits 7 an
   to the last stop, so one caller doesn't stop the other's scan. Its `Mutex<usize>` is held
   across the adapter call.
 - `FmsProvider` holds its token `Mutex` for the whole `start_fms_discovery` and
-  `stop_fms_discovery`, so a stop waits for a start in progress. **Lock order: `token`, then
-  `device_context`.**
+  `stop_fms_discovery`, so a stop waits for a start in progress. It is the provider's only
+  lock: `DeviceContext` synchronizes itself.
 - The DEVICE_INFO emitter (task 4) marks the trainer's device as connected from
   `FitnessMachineService::is_link_up` (the link has a session), not `is_connected`, so an
   advertisement costs no D-Bus call.
@@ -324,8 +330,8 @@ Tasks 7, 8 and 10–12 keep their `JoinHandle`s: `Trainer::shutdown` awaits 7 an
 - The central event loop and the FMS filter forward with `try_send`: a slow consumer drops an
   advertisement instead of stalling all central events.
 - Stream lifetimes are controlled with `tokio_util::sync::CancellationToken`s stored in
-  `RwLock<Option<CancellationToken>>` (`FmsProvider`, `RideDataProvider`) or
-  `RwLock<CancellationToken>` (`DeviceContext`).
+  `Mutex<Option<CancellationToken>>` (`FmsProvider`) or `RwLock<CancellationToken>`
+  (`DeviceContext`). `RideDataProvider`'s are children of the trainer token.
 
 ## Channels and events
 

@@ -3,7 +3,8 @@ use velo_ftms::gatt::GattPeripheral;
 use crate::{
     bluetooth::{
         device_context::{
-            disconnect_best_effort, try_create_context, DeviceContext, TrainerConnector,
+            disconnect_best_effort, try_create_context, DeviceContext, DeviceEventSource,
+            TrainerConnector,
         },
         fms_provider::FmsProvider,
     },
@@ -120,10 +121,10 @@ pub async fn stop_running_workout(workout_state: &WorkoutAppState) {
  * Ends the session when the app exits: stops the workout, shuts the trainer down (which takes
  * it out of ERG, gives up control and disconnects) and stops discovery.
  */
-pub async fn shutdown<P: GattPeripheral>(
+pub async fn shutdown<P: GattPeripheral, E: DeviceEventSource>(
     workout_state: &WorkoutAppState,
     trainer: &Slot<Trainer<P>>,
-    fms_provider: &Slot<FmsProvider>,
+    fms_provider: &Slot<FmsProvider<E>>,
 ) {
     replace_trainer(trainer, workout_state, None).await;
     if let Some(fms_provider) = fms_provider.get().await {
@@ -153,6 +154,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::bluetooth::testing::FakeDeviceEvents;
 
     #[tokio::test(start_paused = true)]
     async fn stopping_the_running_workout_stops_it_and_clears_it() {
@@ -342,7 +344,7 @@ mod tests {
             let (workout_state, status) = running_workout(slot.get().await.unwrap().targets).await;
             until(|| peripheral.count(&set_power_200()) == 1).await;
 
-            shutdown(&workout_state, &slot, &Slot::default()).await;
+            shutdown(&workout_state, &slot, &no_discovery()).await;
 
             let calls = peripheral.calls();
             let reset_at = calls.iter().position(|c| *c == reset()).unwrap();
@@ -360,6 +362,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn shutdown_stops_discovery() {
+        guard(async {
+            let events = FakeDeviceEvents::new();
+            let provider = FmsProvider::new(events.clone());
+            provider
+                .start_fms_discovery(mpsc::channel(8).0)
+                .await
+                .unwrap();
+            let discovery = Slot::default();
+            discovery.replace(Some(provider)).await;
+            let no_trainer = Slot::<Trainer<FakePeripheral>>::default();
+
+            shutdown(&WorkoutAppState::default(), &no_trainer, &discovery).await;
+
+            assert_eq!(events.stops(), 1);
+            assert!(!events.is_listening());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     #[ignore = "KNOWN_ISSUES: An exit during `connect_to_device` can leave the new link up"]
     async fn an_exit_during_a_connect_leaves_no_trainer_and_no_link() {
         guard(async {
@@ -370,7 +393,7 @@ mod tests {
             let workout_state = WorkoutAppState::default();
             let exit = async {
                 until(|| peripheral.count(&Call::Connect) == 1).await;
-                shutdown(&workout_state, &slot, &Slot::default()).await;
+                shutdown(&workout_state, &slot, &no_discovery()).await;
                 peripheral.release_connect();
             };
 
@@ -463,6 +486,10 @@ mod tests {
         Trainer::setup(fms, mpsc::channel(8).0, Arc::new(|_| {}))
             .await
             .unwrap()
+    }
+
+    fn no_discovery() -> Slot<FmsProvider<FakeDeviceEvents>> {
+        Slot::default()
     }
 
     async fn slot_with(peripheral: &FakePeripheral) -> Slot<Trainer<FakePeripheral>> {
