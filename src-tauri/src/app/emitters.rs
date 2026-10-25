@@ -8,7 +8,7 @@ use crate::{
 
 use super::{
     channels::Receivers,
-    events::{APP_ERROR, DEVICE_INFO, RIDE_DATA, WORKOUT_FINISHED},
+    events::{APP_ERROR, BLUETOOTH_STATUS, DEVICE_INFO, RIDE_DATA, WORKOUT_FINISHED},
     state::Slot,
 };
 
@@ -23,6 +23,7 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
         mut device_info,
         mut app_errors,
         mut workout_finished,
+        mut bluetooth_status,
     } = receivers;
 
     let app_error_handle = handle.clone();
@@ -39,6 +40,18 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
         while workout_finished.recv().await.is_some() {
             if let Err(e) = workout_finished_handle.emit(WORKOUT_FINISHED, ()) {
                 log::error!("Failed to emit workout finished: {e}");
+            }
+        }
+    });
+
+    // A watch only keeps the latest status, so a quick off and on can reach the frontend as
+    // just "on". That is all it needs to show.
+    let bluetooth_status_handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        while bluetooth_status.changed().await.is_ok() {
+            let status = *bluetooth_status.borrow_and_update();
+            if let Err(e) = bluetooth_status_handle.emit(BLUETOOTH_STATUS, status) {
+                log::error!("Failed to emit the Bluetooth status: {e}");
             }
         }
     });

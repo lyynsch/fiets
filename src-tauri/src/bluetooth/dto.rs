@@ -11,6 +11,25 @@ pub struct BluetoothDevice {
     pub address: String,
 }
 
+/**
+ * Whether Bluetooth can be used, for the frontend (`get_bluetooth_status`, BLUETOOTH_STATUS).
+ * `Unavailable` and `Unauthorized` mean the adapter couldn't be set up. `Unknown` is the state
+ * before that, after the adapter's event stream ended, and whatever the platform doesn't
+ * report as on or off.
+ */
+#[derive(serde::Serialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BluetoothStatus {
+    On,
+    Off,
+    #[default]
+    Unknown,
+    /** No adapter, or the platform's Bluetooth service didn't answer */
+    Unavailable,
+    /** The OS denied Velo access to Bluetooth */
+    Unauthorized,
+}
+
 impl BluetoothDevice {
     pub fn unknown() -> BluetoothDevice {
         BluetoothDevice {

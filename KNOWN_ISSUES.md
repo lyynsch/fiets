@@ -21,6 +21,39 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   support, it sends resistance level 0 without reading the Supported Resistance Level Range
   (`0x2AD6`). If the trainer rejects it, the target writer retries every 30 s.
 
+## Bluetooth status
+
+- **Not verified on any platform.** The status (`bluetooth/adapter_state.rs`,
+  `DeviceContext::watch_adapter_state`) is unit-tested against scripted states only. Check
+  on Linux with `bluetoothctl power off`/`on` and `rfkill block bluetooth`: the
+  `bluetooth_status` event, `bluetoothOff` from the commands, and that discovery finds
+  devices again after Bluetooth comes back on. That restart calls `start_scan` again; if
+  BlueZ kept the discovery session, it answers "already in progress", which is logged as a
+  warning and is harmless. The macOS permission check (`unknown_status`, behind
+  `cfg(target_vendor = "apple")`) has never been compiled: CI doesn't exist and development
+  is on Linux. Build it on a Mac before relying on it.
+- **Android never reports the state.** btleplug's droidplug `adapter_state()` always returns
+  `Unknown` and sends no `StateUpdate`, so the status stays `unknown` and commands aren't
+  stopped while Bluetooth is off. The planned fix, with the mobile work: a Kotlin Tauri plugin
+  that reads `BluetoothAdapter` state, listens for `ACTION_STATE_CHANGED`, and also handles
+  the runtime permissions (`unauthorized`) and the "turn on Bluetooth" request.
+- **Windows reports a disabled radio as `unknown`.** btleplug maps `RadioState::Disabled`
+  (switched off by firmware or a hardware switch) to `Unknown`, so the status shows
+  `unknown` and commands try anyway. Telling it apart needs the `windows` crate's `Radio`
+  API directly.
+- **An `unavailable` status only changes when a Bluetooth command runs.** After a failed
+  setup (bluetoothd not running, no adapter), nothing retries on its own, so the status stays
+  `unavailable` after the problem is gone until the next scan or connect.
+- **A removed adapter isn't noticed.** BlueZ sends no state change when a USB adapter is
+  unplugged, and whether the adapter's event stream ends then (or when bluetoothd restarts)
+  isn't verified. If it doesn't end, the status keeps its last value. Re-reading the state
+  every 10 to 30 s would catch it.
+- **The state follower costs a D-Bus call per BlueZ device event.** It has its own
+  `central.events()` stream, and btleplug's BlueZ stream looks up the device for every
+  device event (advertisements, RSSI), even those the follower drops. While scanning, that
+  doubles those lookups. Folding the follower into the central event loop would avoid it,
+  but that loop only runs during discovery.
+
 ## Frontend (PoC)
 
 - **The "Init FMS context" button calls a removed command.** T4.3 removed
