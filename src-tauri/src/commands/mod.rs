@@ -1,4 +1,5 @@
 pub mod device;
+pub mod history;
 pub mod library;
 pub mod profile;
 pub mod trainer;

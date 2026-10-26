@@ -25,6 +25,22 @@ export interface Series {
   targetPower: Points<number | null>;
 }
 
+/** `PauseDto` */
+export interface Pause {
+  startMs: number;
+  /** null while still paused */
+  endMs: number | null;
+  /** The workout time it paused at */
+  workoutMs: number;
+}
+
+/** `IntensityChangeDto` */
+export interface IntensityChangeDto {
+  atMs: number;
+  workoutMs: number;
+  intensity: Intensity;
+}
+
 /** `LiveRecording`: the recording so far, `get_live_recording` */
 export interface LiveRecording {
   recordingId: string;
@@ -35,8 +51,8 @@ export interface LiveRecording {
   startedAt: number;
   /** W */
   ftp: number;
-  pauses: { startMs: number; endMs: number | null; workoutMs: number }[];
-  intensities: { atMs: number; workoutMs: number; intensity: Intensity }[];
+  pauses: Pause[];
+  intensities: IntensityChangeDto[];
   series: Series;
 }
 

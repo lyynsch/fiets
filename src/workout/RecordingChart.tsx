@@ -11,7 +11,7 @@ import {
   YAxis,
 } from 'recharts';
 import { useColorModeValue } from '@/components/ui/color-mode';
-import { LiveRecording, Points } from './liveRecording.models';
+import { Points, Series } from './liveRecording.models';
 
 /** Categorical slots 1-3 of the dataviz reference palette, light and dark */
 const SERIES = {
@@ -38,20 +38,20 @@ const toPoints = <T extends number | null>(points: Points<T>): Point[] =>
   points.workoutMs.map((x, i) => ({ x, y: points.values[i] }));
 
 /**
- * The recording as it grows, over workout time (pauses left out): the power with the target
- * the workout set, and the heart rate below it, each on its own axis.
+ * A recording's series over workout time (pauses left out): the power with the target the
+ * workout set, and the heart rate below it, each on its own axis. The live recording and a
+ * completed workout share it.
  */
-export const LiveRecordingChart = ({ recording }: { recording: LiveRecording }) => {
+export const RecordingChart = ({ series }: { series: Series }) => {
   const mode = useColorModeValue<'light' | 'dark'>('light', 'dark');
   const { power, targetPower, heartRate, end } = useMemo(() => {
-    const series = recording.series;
     const end = Math.max(
       0,
       ...[series.power, series.heartRate, series.targetPower].map(
         (points) => points.workoutMs[points.workoutMs.length - 1] ?? 0
       )
     );
-    // A target holds until the next one, so it reaches up to now.
+    // A target holds until the next one, so it reaches up to the last point.
     const targets = toPoints(series.targetPower);
     const last = targets[targets.length - 1];
     if (last && last.x < end) {
@@ -63,7 +63,7 @@ export const LiveRecordingChart = ({ recording }: { recording: LiveRecording }) 
       heartRate: toPoints(series.heartRate),
       end,
     };
-  }, [recording]);
+  }, [series]);
 
   const xAxis = (
     <XAxis

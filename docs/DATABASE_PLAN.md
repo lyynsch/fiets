@@ -1,10 +1,10 @@
 # Plan: a local SQLite database
 
-Status: steps 1–6 of the
+Status: steps 1–7 of the
 [implementation steps](#implementation-steps-one-pr-each-verify_backendsh-passing) (the
 `velo-store` foundation, the codec and the workout library, the user profile, the recording
-domain, recording storage and wiring, the live recording stream) are implemented; steps 7 and 8
-are not (2026-10-26). The requirements come from the "introduce a
+domain, recording storage and wiring, the live recording stream, the history) are implemented;
+step 8 is not (2026-10-26). The requirements come from the "introduce a
 local db (sqlite)" section of `backend-todos.md`: store the available workouts, the user data
 (name, weight, FTP) and completed workouts (the workout itself, elapsed and paused time, the
 intensities used, and the heart rate, cadence and power series). Speed, distance and target power
@@ -495,8 +495,15 @@ New commands:
        and, on its own axis, the heart rate. The rest of the planned blocks isn't drawn ahead
        of time yet.
 
-7. **History:** commands, plus a list and a detail chart in the frontend that reuses the live
-   chart.
+7. **History** (done): commands, plus a list and a detail chart in the frontend that reuses the
+   live chart. As built:
+   - `WorkoutHistory::list` (`HistoryEntry`, from the columns, the latest first), `get` and
+     `delete`. Neither shows nor deletes a workout that is still recording, so deleting can't
+     pull the row from under the recorder. The list shows the name as ridden.
+   - `commands/history.rs` with `CompletedWorkoutSummary` and `CompletedWorkoutDetail` (the
+     summary plus FTP, pauses, intensities and the same `SeriesDto` as the live recording).
+   - The chart became `RecordingChart`, taking only the series; the Workout page and the new
+     History page (`/history`: list, delete, and the chart of the one clicked) both use it.
 8. **Optional hardening:**
    - A fallback JSON file, written with the same codec, when the database is still unavailable
      at exit.

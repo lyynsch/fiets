@@ -77,6 +77,9 @@ src-tauri/src/
                           disconnect_from_heart_rate_monitor, get_connected_fms_device
     library.rs            import/list/rename/select/delete_workout; WorkoutSummary and
                           SelectedWorkout (IPC types)
+    history.rs            list/get/delete_completed_workout; CompletedWorkoutSummary (from the
+                          columns), CompletedWorkoutDetail (the summary plus FTP, pauses,
+                          intensities and the SeriesDto of recording_dto.rs), WorkoutEnd
     profile.rs            get_user_profile, save_user_profile; UserProfile (IPC type, weight
                           in kg)
     trainer.rs            set_target_power (POC)
@@ -110,7 +113,8 @@ src-tauri/src/
     ride_data_provider.rs RideDataProvider: start/stop the Indoor Bike Data stream
     recording_dto.rs      LiveRecording (get_live_recording), RecordingUpdate (payload of
                           RECORDING_UPDATE), SeriesDto/PointsDto: columns of tMs, workoutMs
-                          (Recording::workout_ms) and values, shared with the history later
+                          (Recording::workout_ms) and values, shared with the history (also
+                          PauseDto::all, IntensityChangeDto::all)
     ride_data.rs          RideData (IPC payload of RIDE_DATA; a value the trainer didn't send
                           is None), HeartRateData (of HEART_RATE); both convert into the
                           recorder's Measurement
@@ -228,7 +232,10 @@ crates/velo-store/src/    the local SQLite database, Tauri-free and BLE-free; th
                           transaction), all with RetryPolicy::Background; recover: the
                           'recording' rows of other runs (run_id) -> RecordBuilder ->
                           'recovered', a recording without events removed, one in a newer
-                          format left alone; find (by recording id)
+                          format left alone; find (by recording id); for the history: list
+                          (HistoryEntry from the columns, latest first, no 'recording' rows),
+                          get (decodes the record), delete (repeatable, never a 'recording'
+                          row); CompletedWorkoutId, CompletedWorkout
   codec/journal.rs        JournalCodec: (t_ms, RecordingEvent), frozen v1
   codec/completed_workout.rs  CompletedWorkoutCodec: WorkoutRecord, frozen v1 (series as one
                           array of times and one of values); intensity.rs, workout.rs: v1
@@ -309,7 +316,7 @@ which the app crate turns on in its dev-dependencies.
      `WorkoutHistory`, `MeasurementChannel`'s sender and `AppErrorChannel::store_errors`.
    - `open_store` (`lib.rs`) creates the `Store` for `velo.db` (`velo-dev.db` in debug builds)
      in the app data folder (`~/.local/share/dev.ligr/` on Linux), and `manage`s its
-     repositories, `WorkoutLibrary` and `UserProfiles`. It
+     repositories, `WorkoutLibrary`, `UserProfiles` and `WorkoutHistory`. It
      returns at once; the `velo-db` worker opens the file on the first call. Without an app
      data folder the store is unavailable. A one-shot task (`check_and_recover`) calls
      `schema_version`, which opens and migrates the file, then `WorkoutHistory::recover`, and
@@ -319,7 +326,7 @@ which the app crate turns on in its dev-dependencies.
      adapter's state (task 5b). On failure it sets the Bluetooth status to `unavailable` or
      `unauthorized`, sends an `AppError` to the error channel, and the next Bluetooth command
      retries.
-5. `.invoke_handler(generate_handler![...])` registers 24 commands.
+5. `.invoke_handler(generate_handler![...])` registers 27 commands.
 6. `.build(generate_context!())`. An error is logged and the process exits with code 1.
 7. `app.run(...)` with the exit hook: on `RunEvent::Exit`, `on_exit` blocks the main thread on
    `session::shutdown` for at most 3 s (`EXIT_TIMEOUT`). It stops the running workout, shuts
@@ -352,6 +359,7 @@ of the same type).
 | `AppErrorChannel` | fixed | setup | `connect_to_device` (the trainer's `ErrorSink`) |
 | `WorkoutLibrary` (`velo-store`) | fixed (unavailable instead of missing; a clone of the `Store`'s) | setup (`open_store`) | the library commands |
 | `UserProfiles` (`velo-store`) | fixed, like `WorkoutLibrary` | setup (`open_store`) | `get_user_profile`, `save_user_profile` |
+| `WorkoutHistory` (`velo-store`) | fixed, like `WorkoutLibrary` (the same one is `RecorderSetup`'s journal) | setup (`open_store`) | the history commands |
 | `BluetoothStatusChannel` (a `watch`) | fixed | setup; written by `get_or_create_context` and task 5b | `get_bluetooth_status`, `get_usable_context`, `get_or_create_discovery`, task 4b |
 
 ### `Slot<T>` (`app/state.rs`)
@@ -835,6 +843,9 @@ recording sink under paused tokio time.
 | `set_workout_intensity` | workout | `intensity` (`{ kind: 'offset' \| 'percent', value }`, applied to each power target) | – | yes |
 | `get_workout_status` | workout | – | `WorkoutProgress \| null` (latest; changes come as `workout_status`) | yes |
 | `get_live_recording` | workout | – | `LiveRecording \| null` (the recording so far and its `lastSeq`, answered by the recorder task so they match; null when no workout records) | yes |
+| `list_completed_workouts` | history | – | `CompletedWorkoutSummary[]` (`{ id, workoutName, startedAt, endedAt, end: 'finished' \| 'stopped' \| 'recovered', elapsedMs, pausedMs, workoutMs }`, the latest first, from the columns; not the one recording) | yes |
+| `get_completed_workout` | history | `id` | `CompletedWorkoutDetail` (the summary plus `ftp`, `pauses`, `intensities`, `series` as in `LiveRecording`) | yes |
+| `delete_completed_workout` | history | `id` (repeatable; a recording one is left alone) | – | yes |
 
 Capabilities: `src-tauri/capabilities/migrated.json` (core, fs read, dialog, shell open, log).
 Adding a command end to end: `.claude/skills/add-tauri-command/SKILL.md`.

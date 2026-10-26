@@ -56,7 +56,9 @@ src-tauri/src/
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECORDING_UPDATE)
   commands/        #[tauri::command]s: library.rs (import/list/rename/select/delete_workout,
-                   WorkoutSummary and SelectedWorkout IPC types), profile.rs
+                   WorkoutSummary and SelectedWorkout IPC types), history.rs
+                   (list/get/delete_completed_workout, CompletedWorkoutSummary and
+                   CompletedWorkoutDetail IPC types, the series as in the live recording), profile.rs
                    (get/save_user_profile, UserProfile IPC type with the weight in kg),
                    device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor), trainer.rs (POC set_target_power), workout.rs
@@ -132,19 +134,23 @@ crates/
                    user_profiles.rs (UserProfiles: get, save over row 1; weight in g),
                    workout_history.rs (WorkoutHistory: the RecordingJournal (begin/append/
                    finish, each repeatable, Background retries), recover (earlier runs'
-                   recordings -> recovered, with RecordBuilder), find), codec/ also has
+                   recordings -> recovered, with RecordBuilder), find, and for the history
+                   list (from the columns, latest first), get, delete (never a recording
+                   one)), codec/ also has
                    journal.rs (one journal event) and completed_workout.rs (WorkoutRecord),
                    each v1 with a golden file; tests/kill.rs: SIGKILL a recording child,
                    recover, at most ~1 s lost
 src/
-  routing.tsx      routes: /device, /workout, /profile (children of App.tsx layout)
+  routing.tsx      routes: /device, /workout, /history, /profile (children of App.tsx layout)
   device/          scan + connect UI (trainers and heart rate monitors)
   workout/         workout library (useWorkoutLibrary hooks, WorkoutLibraryList: select,
                    rename, delete; import a file), block visualization, FTP pre-filled
                    from the profile, the live recording (useLiveRecording: snapshot +
                    recording_update, applyUpdate in liveRecording.models.ts;
-                   LiveRecordingChart: power/target and heart rate over workout time,
-                   recharts)
+                   RecordingChart: power/target and heart rate over workout time,
+                   recharts, shared with the history)
+  history/         the completed workouts (useHistory hooks), HistoryPage: list, delete, and
+                   the chart of the one clicked
   profile/         the profile form (name, weight, FTP), useUserProfile
   components/ui/   Chakra v3 snippets (provider, color-mode), imported via the `@/` alias
   errors.ts        AppError type + errorMessage() for rejected invokes
@@ -158,7 +164,7 @@ and leaves orchestration across services (connecting, setting up or replacing th
 `DeviceContext` and `DeviceDiscovery` (created on first use, retried if Bluetooth is unavailable),
 `Trainer` (set by `connect_to_device`, the only record of the connected trainer) and
 `HeartRateMonitor` (set by `connect_to_heart_rate_monitor`, the same for the monitor).
-The store's repositories (`WorkoutLibrary`, `UserProfiles`) need no slot: they are always managed, and while
+The store's repositories (`WorkoutLibrary`, `UserProfiles`, `WorkoutHistory`) need no slot: they are always managed, and while
 the database can't be opened their calls fail with `StoreError::Unavailable`
 (`AppError::Storage`, kind `storage`) and try again.
 Streaming data goes through tokio `mpsc` channels (the Bluetooth status through a `watch`,

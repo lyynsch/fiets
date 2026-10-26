@@ -61,6 +61,8 @@ pub enum StoreError {
     /** The journal has no recording with this id: `begin` never got through. */
     #[error("The workout recording {0} isn't in the database.")]
     RecordingNotFound(String),
+    #[error("The completed workout isn't in the history (any more).")]
+    CompletedWorkoutNotFound(i64),
     /** A recording's journal that doesn't start with `Started`, so it can't be rebuilt */
     #[error("The journal of recording {0} has no start, so it can't be recovered.")]
     JournalWithoutStart(i64),
@@ -108,6 +110,7 @@ impl StoreError {
             | StoreError::EmptyName
             | StoreError::InvalidProfile(_)
             | StoreError::RecordingNotFound(_)
+            | StoreError::CompletedWorkoutNotFound(_)
             | StoreError::JournalWithoutStart(_) => false,
         }
     }

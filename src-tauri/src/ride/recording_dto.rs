@@ -92,7 +92,8 @@ pub struct IntensityChangeDto {
 }
 
 /**
- * The series, each a column of times, a column of workout times and a column of values.
+ * The series, each a column of times, a column of workout times and a column of values. The
+ * live recording and a completed workout share it, and so do their charts.
  */
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,26 +129,40 @@ impl From<RecordingSnapshot> for LiveRecording {
             workout_name: recording.workout.name.clone(),
             started_at: recording.started_at,
             ftp: recording.ftp_w,
-            pauses: recording
-                .pauses
-                .iter()
-                .map(|pause| PauseDto {
-                    start_ms: pause.start_ms,
-                    end_ms: pause.end_ms,
-                    workout_ms: recording.workout_ms(pause.start_ms),
-                })
-                .collect(),
-            intensities: recording
-                .intensities
-                .iter()
-                .map(|change| IntensityChangeDto {
-                    at_ms: change.at_ms,
-                    workout_ms: recording.workout_ms(change.at_ms),
-                    intensity: change.intensity,
-                })
-                .collect(),
+            pauses: PauseDto::all(recording),
+            intensities: IntensityChangeDto::all(recording),
             series: SeriesDto::from(recording),
         }
+    }
+}
+
+impl PauseDto {
+    /** The recording's pauses, each with the workout time it paused at */
+    pub fn all(recording: &Recording) -> Vec<PauseDto> {
+        recording
+            .pauses
+            .iter()
+            .map(|pause| PauseDto {
+                start_ms: pause.start_ms,
+                end_ms: pause.end_ms,
+                workout_ms: recording.workout_ms(pause.start_ms),
+            })
+            .collect()
+    }
+}
+
+impl IntensityChangeDto {
+    /** The recording's intensity changes, each with its workout time */
+    pub fn all(recording: &Recording) -> Vec<IntensityChangeDto> {
+        recording
+            .intensities
+            .iter()
+            .map(|change| IntensityChangeDto {
+                at_ms: change.at_ms,
+                workout_ms: recording.workout_ms(change.at_ms),
+                intensity: change.intensity,
+            })
+            .collect()
     }
 }
 

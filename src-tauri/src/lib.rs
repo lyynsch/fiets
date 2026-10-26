@@ -30,6 +30,7 @@ use commands::{
         disconnect_from_heart_rate_monitor, get_bluetooth_status, get_connected_fms_device,
         get_devices, start_device_discovery, stop_device_discovery,
     },
+    history::{delete_completed_workout, get_completed_workout, list_completed_workouts},
     library::{delete_workout, import_workout, list_workouts, rename_workout, select_workout},
     profile::{get_user_profile, save_user_profile},
     trainer::set_target_power,
@@ -111,6 +112,7 @@ pub fn run() {
             let store = open_store(app);
             app.manage(store.library.clone());
             app.manage(store.profiles.clone());
+            app.manage(store.history.clone());
             app.manage(RecorderSetup {
                 journal: Arc::new(store.history.clone()),
                 measurements: app.state::<MeasurementChannel>().sender.clone(),
@@ -170,7 +172,10 @@ pub fn run() {
             resume_workout,
             set_workout_intensity,
             get_workout_status,
-            get_live_recording
+            get_live_recording,
+            list_completed_workouts,
+            get_completed_workout,
+            delete_completed_workout
         ])
         .build(tauri::generate_context!());
 

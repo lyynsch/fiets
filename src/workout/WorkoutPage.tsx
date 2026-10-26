@@ -7,7 +7,7 @@ import { useUserProfile } from '@/profile';
 import { RideDataDisplay } from '@/ride';
 import { useWorkoutProgress } from './useWorkoutProgress';
 import { IntensityControl } from './IntensityControl';
-import { LiveRecordingChart } from './LiveRecordingChart';
+import { RecordingChart } from './RecordingChart';
 import { useLiveRecording } from './useLiveRecording';
 import { WorkoutProgress } from './workoutProgress.models';
 
@@ -147,7 +147,7 @@ export const WorkoutPage = () => {
         </Flex>
       )}
       <RideDataDisplay />
-      {liveRecording && <LiveRecordingChart recording={liveRecording} />}
+      {liveRecording && <RecordingChart series={liveRecording.series} />}
     </Flex>
   );
 };
