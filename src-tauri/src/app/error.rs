@@ -6,9 +6,12 @@ use velo_ftms::{
 };
 use velo_workout::workout_parser::WorkoutParserError;
 
-use crate::ride::{
-    ride_controller::RideControllerError, ride_data_provider::RideDataProviderError,
-    workout::WorkoutError,
+use crate::{
+    bluetooth::error::BluetoothError,
+    ride::{
+        ride_controller::RideControllerError, ride_data_provider::RideDataProviderError,
+        workout::WorkoutError,
+    },
 };
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -20,7 +23,7 @@ pub type AppResult<T> = Result<T, AppError>;
 #[derive(Debug, Error)]
 pub enum AppError {
     #[error("Bluetooth is unavailable. {0}")]
-    BluetoothUnavailable(ConnectionError),
+    BluetoothUnavailable(BluetoothError),
     #[error("Bluetooth is turned off. Turn it on and try again.")]
     BluetoothOff,
     #[error("No device is connected.")]
@@ -29,6 +32,8 @@ pub enum AppError {
     NoTrainer,
     #[error("The connected device does not support the Fitness Machine Service.")]
     UnsupportedDevice,
+    #[error(transparent)]
+    Bluetooth(#[from] BluetoothError),
     #[error(transparent)]
     Connection(#[from] ConnectionError),
     #[error(transparent)]
@@ -56,6 +61,7 @@ impl AppError {
             AppError::NotConnected => "notConnected",
             AppError::NoTrainer => "noTrainer",
             AppError::UnsupportedDevice => "unsupportedDevice",
+            AppError::Bluetooth(_) => "bluetooth",
             AppError::Connection(_) => "connection",
             AppError::Subscription(_) => "subscription",
             AppError::ControlPoint(_) => "controlPoint",
@@ -132,7 +138,7 @@ mod tests {
 
     #[test]
     fn keeps_the_cause_in_the_message() {
-        let error = AppError::BluetoothUnavailable(ConnectionError::NoAdapter);
+        let error = AppError::BluetoothUnavailable(BluetoothError::NoAdapter);
 
         assert_eq!(
             error.to_string(),
@@ -149,6 +155,7 @@ mod tests {
             | AppError::NotConnected
             | AppError::NoTrainer
             | AppError::UnsupportedDevice
+            | AppError::Bluetooth(_)
             | AppError::Connection(_)
             | AppError::Subscription(_)
             | AppError::ControlPoint(_)
@@ -158,12 +165,13 @@ mod tests {
             | AppError::Workout(_) => (),
         };
         vec![
-            AppError::BluetoothUnavailable(ConnectionError::NoAdapter),
+            AppError::BluetoothUnavailable(BluetoothError::NoAdapter),
             AppError::BluetoothOff,
             AppError::NotConnected,
             AppError::NoTrainer,
             AppError::UnsupportedDevice,
-            AppError::Connection(ConnectionError::NoAdapter),
+            AppError::Bluetooth(BluetoothError::DeviceNotFound),
+            AppError::Connection(ConnectionError::Timeout),
             AppError::Subscription(SubscriptionError::NotifyPropMissing),
             AppError::ControlPoint(ControlPointError::Unknown("test".into())),
             AppError::RideController(RideControllerError::Timeout),

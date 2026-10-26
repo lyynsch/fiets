@@ -7,9 +7,9 @@ use futures::{Stream, StreamExt};
 use objc2_core_bluetooth::{CBManager, CBManagerAuthorization};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-use velo_ftms::connectivity::ConnectionError;
 
 use super::dto::BluetoothStatus;
+use super::error::BluetoothError;
 
 static LOGGER_TARGET: &str = "AdapterState";
 
@@ -28,9 +28,9 @@ pub fn status_of(state: CentralState) -> BluetoothStatus {
 /**
  * The status after setting up the adapter failed with `error`.
  */
-pub fn status_after_failed_setup(error: &ConnectionError) -> BluetoothStatus {
+pub fn status_after_failed_setup(error: &BluetoothError) -> BluetoothStatus {
     match error {
-        ConnectionError::PermissionDenied => BluetoothStatus::Unauthorized,
+        BluetoothError::PermissionDenied => BluetoothStatus::Unauthorized,
         _ => BluetoothStatus::Unavailable,
     }
 }
@@ -122,15 +122,15 @@ mod tests {
     #[test]
     fn a_denied_permission_is_unauthorized_and_other_setup_errors_unavailable() {
         assert_eq!(
-            status_after_failed_setup(&ConnectionError::PermissionDenied),
+            status_after_failed_setup(&BluetoothError::PermissionDenied),
             BluetoothStatus::Unauthorized
         );
         assert_eq!(
-            status_after_failed_setup(&ConnectionError::NoAdapter),
+            status_after_failed_setup(&BluetoothError::NoAdapter),
             BluetoothStatus::Unavailable
         );
         assert_eq!(
-            status_after_failed_setup(&ConnectionError::Timeout),
+            status_after_failed_setup(&BluetoothError::Timeout),
             BluetoothStatus::Unavailable
         );
     }

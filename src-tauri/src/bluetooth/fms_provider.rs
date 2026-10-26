@@ -4,9 +4,9 @@ use tokio::sync::mpsc::{channel, Sender};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use velo_ftms::advertisement::advertises_indoor_bike;
-use velo_ftms::connectivity::ConnectionError;
 
 use crate::bluetooth::device_context::{DeviceContext, DeviceEventSource, DeviceInfo};
+use crate::bluetooth::error::BluetoothError;
 
 static FMS_LOGGER_TARGET: &str = "FMS PROVIDER";
 
@@ -32,7 +32,7 @@ impl<E: DeviceEventSource> FmsProvider<E> {
     pub async fn start_fms_discovery(
         &self,
         device_event_handler: Sender<DeviceInfo<E::Id>>,
-    ) -> Result<(), ConnectionError> {
+    ) -> Result<(), BluetoothError> {
         // Held until discovery runs. Starting is short: the event stream and starting the scan,
         // each bounded by `DeviceContext`.
         let mut token_opt = self.token.lock().await;
@@ -104,7 +104,7 @@ impl<E: DeviceEventSource> FmsProvider<E> {
  */
 pub async fn find_fms_devices(
     device_context: &DeviceContext,
-) -> Result<Vec<DeviceInfo>, ConnectionError> {
+) -> Result<Vec<DeviceInfo>, BluetoothError> {
     let devices = device_context.find_devices().await?;
     Ok(devices.into_iter().filter(is_indoor_bike).collect())
 }
@@ -195,7 +195,7 @@ mod tests {
 
             let second = provider.start_fms_discovery(mpsc::channel(8).0).await;
 
-            assert_eq!(first, Err(ConnectionError::Timeout));
+            assert_eq!(first, Err(BluetoothError::Timeout));
             assert_eq!(second, Ok(()));
             assert_eq!(events.starts(), 2);
             assert!(events.is_listening());

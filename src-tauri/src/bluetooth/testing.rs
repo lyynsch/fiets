@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use async_trait::async_trait;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::Notify;
-use velo_ftms::connectivity::ConnectionError;
 
 use super::device_context::{DeviceEventSource, DeviceInfo};
+use super::error::BluetoothError;
 
 /**
  * A `DeviceEventSource` without an adapter. It keeps the listener, so a test can `advertise`
@@ -28,7 +28,7 @@ pub struct FakeDeviceEvents {
 pub enum StartBehaviour {
     #[default]
     Succeed,
-    /** Fails with `ConnectionError::Timeout` */
+    /** Fails with `BluetoothError::Timeout` */
     Fail,
     /** Waits for `release_start`, then succeeds */
     Hang,
@@ -104,7 +104,7 @@ impl DeviceEventSource for FakeDeviceEvents {
         self.state().listener = Some(listener);
     }
 
-    async fn start_listening(&self) -> Result<(), ConnectionError> {
+    async fn start_listening(&self) -> Result<(), BluetoothError> {
         let behaviour = {
             let mut state = self.state();
             state.starts += 1;
@@ -112,7 +112,7 @@ impl DeviceEventSource for FakeDeviceEvents {
         };
         match behaviour {
             StartBehaviour::Succeed => {}
-            StartBehaviour::Fail => return Err(ConnectionError::Timeout),
+            StartBehaviour::Fail => return Err(BluetoothError::Timeout),
             StartBehaviour::Hang => self.release_start.notified().await,
         }
         self.state().listening = true;
