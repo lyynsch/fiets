@@ -64,6 +64,7 @@ src-tauri/src/
   commands/               #[tauri::command]s, thin: read state, call app/ and the services
     device.rs             get_bluetooth_status, get_fms_devices,
                           start/stop_fms_device_listener, connect_to_device,
+                          disconnect_from_device,
                           get_connected_fms_device
     trainer.rs            start/stop_emit_ibd (POC), set_target_power (POC)
     workout.rs            parse/start/stop/pause/resume_workout
@@ -189,7 +190,7 @@ which the app crate turns on in its dev-dependencies.
      adapter's state (task 5b). On failure it sets the Bluetooth status to `unavailable` or
      `unauthorized`, sends an `AppError` to the error channel, and the next Bluetooth command
      retries.
-5. `.invoke_handler(generate_handler![...])` registers 14 commands.
+5. `.invoke_handler(generate_handler![...])` registers 15 commands.
 6. `.build(generate_context!())`. An error is logged and the process exits with code 1.
 7. `app.run(...)` with the exit hook: on `RunEvent::Exit`, `on_exit` blocks the main thread on
    `session::shutdown` for at most 3 s (`EXIT_TIMEOUT`). It stops the running workout, shuts
@@ -210,7 +211,7 @@ of the same type).
 |---|---|---|---|
 | `Slot<DeviceContext>` | lazy, retried | `get_or_create_context` (setup task, any BLE command) | BLE commands |
 | `Slot<FmsProvider>` | lazy, retried | `get_or_create_provider` | `start/stop_fms_device_listener` |
-| `Slot<Trainer>` | replaced / cleared | `connect_to_device` (cleared first, then set), through `replace_trainer`. The only record of the connected device. | ride and workout commands, `get_fms_devices`, device info emitter |
+| `Slot<Trainer>` | replaced / cleared | `connect_to_device` (cleared first, then set) and `disconnect_from_device` (cleared), through `replace_trainer`. The only record of the connected device. | ride and workout commands, `get_fms_devices`, device info emitter |
 | `WorkoutState` (`ride/workout.rs`, a `Mutex` inside) | fixed | `parse_workout`, `start_workout`, `stop_workout` | workout commands, `stop_running_workout` |
 | `RideDataChannel` | fixed | setup | `connect_to_device` |
 | `DeviceInfoChannel` | fixed | setup | `start_fms_device_listener` |
@@ -278,7 +279,8 @@ calls `Trainer::shutdown` on the old trainer:
    once, at most 2 s (`RESET_TIMEOUT`): the trainer leaves ERG and Velo gives up control, so
    another app can take over. Without control there is no target of Velo's to release, and
    requesting control only to reset could take it from another app. This is the only place
-   Velo sends Reset: on exit and when switching to another trainer.
+   Velo sends Reset: on exit, on `disconnect_from_device` and when switching to another
+   trainer.
 4. Disconnect, unless the new trainer uses the same peripheral.
 
 ## Async runtime and tasks
@@ -564,6 +566,7 @@ recording sink under paused tokio time.
 | `start_fms_device_listener` | device | – | – | yes |
 | `stop_fms_device_listener` | device | – | – | yes |
 | `connect_to_device` | device | `deviceId` (`BluetoothDevice.id`; connects and sets up the trainer) | – | yes |
+| `disconnect_from_device` | device | – (stops the workout, resets and disconnects the trainer; nothing without one) | – | yes |
 | `get_connected_fms_device` | device | – | `BluetoothDevice` | no |
 | `start_emit_ibd` / `stop_emit_ibd` | trainer (POC) | – | – | no |
 | `set_target_power` | trainer (POC) | `power` (returns at once, failures as `APP_ERROR`) | – | no |
