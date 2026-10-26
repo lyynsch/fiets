@@ -51,3 +51,23 @@ pub const FMC_INDOOR_BIKE_DATA_UUID: Uuid = uuid_from_u32(0x2ad2);
  * Properties: WRITE, INDICATE
  */
 pub const FMC_CONTROL_POINT_UUID: Uuid = uuid_from_u32(0x2ad9);
+
+////////////////////////////////////////////////////
+// Heart Rate Service (HRS) of a heart rate monitor
+////////////////////////////////////////////////////
+
+/**
+ * Heart Rate Service (HRS) UUID. Heart rate monitors advertise it.
+ */
+pub const HEART_RATE_SERVICE_UUID: Uuid = uuid_from_u32(0x180d);
+
+/**
+ * Heart Rate Measurement: the heart rate, about once a second.
+ * Properties: NOTIFY
+ * Structure (LSO...MSO), see `heart_rate.rs`:
+ *  - Flags (u8)
+ *  - Heart Rate (u8 or u16, bpm)
+ *  - Energy Expended (u16, kJ, optional)
+ *  - RR-Intervals (u16 each, 1/1024 s, optional)
+ */
+pub const HRC_MEASUREMENT_UUID: Uuid = uuid_from_u32(0x2a37);

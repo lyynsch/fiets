@@ -213,10 +213,37 @@ the safety key, or other clients:
 Indoor Bike Data, Training Status and Machine Status aren't buffered by the server. After
 reconnecting, expect gaps. Drop a partially received split record on link loss.
 
+## Heart Rate Service (HRS 1.0) [GSS]
+
+Velo is an HRS **Client** for a heart rate monitor, beside the trainer. The HRS spec and GSS
+aren't in the repo either.
+
+| Name | UUID | Properties |
+|---|---|---|
+| Heart Rate Service | `0x180D` | (primary service). A heart rate sensor should advertise it (HRP §3.1.1), which is how discovery finds it |
+| Heart Rate Measurement | `0x2A37` | **Notify** (M). The only characteristic Velo uses |
+| Body Sensor Location | `0x2A38` | Read (O), unused |
+| Heart Rate Control Point | `0x2A39` | Write (O, resets Energy Expended), unused |
+
+**Heart Rate Measurement** layout: `Flags (u8)` followed by the present fields in this order:
+
+| Flag bit | Meaning |
+|---|---|
+| 0 | Heart Rate Value format: 0 = **u8**, 1 = **u16** (bpm) |
+| 1–2 | Sensor Contact: bit 2 = supported, bit 1 = detected (`0b10` no contact, `0b11` contact, `0b0x` not supported) |
+| 3 | Energy Expended present: u16, kJ |
+| 4 | RR-Intervals present: the rest of the value, u16 each, 1/1024 s, oldest first (one or more) |
+
+- Little-endian, like FTMS.
+- Straps without skin contact often send 0 bpm or the last value with contact = `0b10`. Velo
+  reports no heart rate then (`HeartRateMeasurement::current_heart_rate`).
+- Subscriptions don't survive the link (the CCCD resets for an unbonded device), so subscribe
+  again on every new link.
+
 ## Where this lives in the code
 
 The protocol is the `velo-ftms` crate (`crates/velo-ftms/src/`, Tauri-free). FTMS discovery
-(`src-tauri/src/bluetooth/fms_provider.rs`) and `RideController` (`src-tauri/src/ride/`) use it.
+(`src-tauri/src/bluetooth/discovery.rs`) and `RideController` (`src-tauri/src/ride/`) use it.
 
 - Control point: `ControlPointCommand` (typed parameters, `to_payload`) and response parsing in
   `control_point.rs`. `ControlPointClient` (`control_point_client.rs`) implements the
@@ -224,6 +251,14 @@ The protocol is the `velo-ftms` crate (`crates/velo-ftms/src/`, Tauri-free). FTM
   (`BleControlPoint`) and routes indications/status to it.
 - Feature and Supported Power Range: parsed in `feature.rs`, read by `RideController` on
   `initialize`, which clamps power targets to the range (`PowerLimits`).
+- Heart Rate Service: `heart_rate.rs` (measurement parser) and `heart_rate_service.rs`
+  (`HeartRateService`: subscribes on every link and publishes measurements). The app's
+  `HeartRateMonitor` (`src-tauri/src/ride/`) uses it.
+- Both services sit on a `GattLink` (`gatt_link.rs`): connecting and disconnecting, one
+  notification session per link, the link's subscriptions, `is_link_up`, and the `Link` for
+  the link supervisor. A service only supplies a `SessionHandler` (what to subscribe to on
+  every link, where notifications go, what to forget when the link is lost). Put a new GATT
+  service on it instead of copying the link handling.
 - Tests: `testing.rs::SimulatedTrainer` is a spec-checking control point server behind the
   `ControlPointTransport` trait. Test new control point behaviour against it.
   `FitnessMachineService<FakePeripheral>` (also `testing.rs`) tests the GATT side: subscribing,

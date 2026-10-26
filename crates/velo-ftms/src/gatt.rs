@@ -1,10 +1,18 @@
+use std::collections::BTreeSet;
 use std::fmt;
 use std::pin::Pin;
 
 use async_trait::async_trait;
-use btleplug::api::{Characteristic, ValueNotification, WriteType};
+use btleplug::api::{Characteristic, Service, ValueNotification, WriteType};
 use btleplug::platform::{Peripheral, PeripheralId};
 use futures::Stream;
+use tokio::time;
+use uuid::Uuid;
+
+use crate::connectivity::{ConnectionError, DISCOVER_TIMEOUT};
+use crate::utils::get_peripheral_name;
+
+const LOGGER_TARGET: &str = "GATT";
 
 /**
  * Notifications and indications of every subscribed characteristic of a peripheral.
@@ -75,4 +83,72 @@ impl GattPeripheral for Peripheral {
     async fn notifications(&self) -> btleplug::Result<NotificationStream> {
         btleplug::api::Peripheral::notifications(self).await
     }
+}
+
+/**
+ * A client of one GATT service, built from the service a peripheral has:
+ * `FitnessMachineService` and `HeartRateService`. Lets the app connect a device for whichever
+ * service it needs without a function per service.
+ */
+pub trait GattService<P: GattPeripheral>: Sized {
+    const UUID: Uuid;
+    const KIND: ServiceKind;
+
+    /**
+     * The client for `service`, None if it lacks what Velo needs.
+     */
+    fn from_service(peripheral: P, service: Service) -> Option<Self>;
+
+    /**
+     * The client for this service among the peripheral's `services`, None if it has none that
+     * Velo can use.
+     */
+    fn find(peripheral: &P, services: impl IntoIterator<Item = Service>) -> Option<Self> {
+        let service = services.into_iter().find(|s| s.uuid == Self::UUID)?;
+        log::debug!(target: &LOGGER_TARGET, "Found the {}", Self::KIND);
+        Self::from_service(peripheral.clone(), service)
+    }
+}
+
+/**
+ * The GATT services Velo has a client for. Its `Display` is the service's name, e.g. for
+ * saying which one a device lacks.
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceKind {
+    FitnessMachine,
+    HeartRate,
+}
+
+impl fmt::Display for ServiceKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ServiceKind::FitnessMachine => "Fitness Machine Service",
+            ServiceKind::HeartRate => "Heart Rate Service",
+        })
+    }
+}
+
+/**
+ * Discovers the peripheral's services and returns them. An error if discovering them failed or
+ * took longer than `DISCOVER_TIMEOUT`.
+ */
+pub async fn discover_services(
+    peripheral: &Peripheral,
+) -> Result<BTreeSet<Service>, ConnectionError> {
+    let discovered = time::timeout(
+        DISCOVER_TIMEOUT,
+        btleplug::api::Peripheral::discover_services(peripheral),
+    )
+    .await;
+    let error = match discovered {
+        Ok(Ok(())) => return Ok(btleplug::api::Peripheral::services(peripheral)),
+        Ok(Err(e)) => ConnectionError::ServiceDiscoveryFailed(e.to_string()),
+        Err(_) => ConnectionError::Timeout,
+    };
+    let device_name = get_peripheral_name(peripheral)
+        .await
+        .unwrap_or_else(|| String::from("unknown"));
+    log::warn!(target: &LOGGER_TARGET, "Could not discover services for peripheral '{device_name}': {error}");
+    Err(error)
 }

@@ -28,13 +28,9 @@ paths:
 - Commands: `invoke` from `@tauri-apps/api/core`. Wrap calls that fetch data in TanStack Query
   (`@tanstack/react-query`) instead of ad-hoc `useState` + `useEffect`.
 - Command names are snake_case strings matching the Rust fn. Argument keys are camelCase.
-- Events: `listen` from `@tauri-apps/api/event`. **Always** unlisten on cleanup:
-  ```ts
-  useEffect(() => {
-    const unlisten = listen<Payload>('event_name', (e) => ...);
-    return () => { unlisten.then((f) => f()); };
-  }, []);
-  ```
+- Events: use `useTauriEvent<Payload>('event_name', (payload) => ...)` from
+  `src/useTauriEvent.ts`, or `useLatestEvent<Payload>('event_name')` for the latest payload.
+  They unlisten on unmount. Don't call `listen` from `@tauri-apps/api/event` in components.
 - Handle `invoke` rejections and show them to the user. Commands reject with an `AppError`
   (`{ kind, message }`, `src/errors.ts`). `showError(title, e)` logs it and shows a toast. Use
   `errorMessage(e)` for the text alone and `kind` to branch.

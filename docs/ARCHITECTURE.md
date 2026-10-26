@@ -50,22 +50,24 @@ src-tauri/src/
   lib.rs                  run(): plugins, manage(), spawn_emitters, Bluetooth init task,
                           handler list, exit hook (on_exit)
   app/                    the app layer: the only code besides commands/ that uses Tauri
-    channels.rs           RideDataChannel, DeviceInfoChannel, AppErrorChannel,
-                          BluetoothStatusChannel (a watch); manage_channels (creates and
-                          manages them)
+    channels.rs           RideDataChannel, HeartRateChannel, DiscoveredDeviceChannel,
+                          AppErrorChannel, BluetoothStatusChannel (a watch); manage_channels
+                          (creates and manages them)
     emitters.rs           spawn_emitters: one task per channel that emits to the frontend
     session.rs            get_or_create_context (also starts following the adapter's state),
-                          get_usable_context/get_or_create_provider (fail fast while
+                          get_usable_context/get_or_create_discovery (fail fast while
                           Bluetooth is off or not allowed), connect_trainer, replace_trainer,
-                          stop_running_workout, shutdown (exit hook)
+                          connect_heart_rate_monitor, replace_heart_rate_monitor (both
+                          through connect_and_set_up: connect, find the GattService, set up,
+                          disconnect on any failure), stop_running_workout, shutdown (exit hook)
     error.rs              AppError / AppResult, serialized as { kind, message }
     state.rs              Slot<T>: replaceable, possibly-empty service
     events.rs             event name constants
   commands/               #[tauri::command]s, thin: read state, call app/ and the services
-    device.rs             get_bluetooth_status, get_fms_devices,
-                          start/stop_fms_device_listener, connect_to_device,
-                          disconnect_from_device,
-                          get_connected_fms_device
+    device.rs             get_bluetooth_status, get_devices,
+                          start/stop_device_discovery, connect_to_device,
+                          disconnect_from_device, connect_to_heart_rate_monitor,
+                          disconnect_from_heart_rate_monitor, get_connected_fms_device
     trainer.rs            set_target_power (POC)
     workout.rs            parse/start/stop/pause/resume_workout, set_workout_intensity,
                           get_workout_status
@@ -76,14 +78,17 @@ src-tauri/src/
     device_context.rs     DeviceContext: btleplug Manager + Adapter, scanning, central events,
                           find_devices (short scan), watch_adapter_state (follows on/off,
                           restarts the scan when it's on); DeviceInfo<Id = PeripheralId> and
-                          device_info (a peripheral's); TrainerConnector (connect by id,
-                          find the FMS) and DeviceEventSource (the central event listener),
+                          device_info (a peripheral's); DeviceConnector (connect by id,
+                          discover the services) and DeviceEventSource (the central event listener),
                           each DeviceContext in the app and a fake in tests;
                           disconnect_best_effort
-    fms_provider.rs       FmsProvider<E: DeviceEventSource = DeviceContext>: filters central
-                          events down to FMS indoor bikes; find_fms_devices (the same filter
-                          over a short scan, for get_fms_devices)
-    dto.rs                BluetoothDevice, BluetoothStatus (IPC payloads)
+    discovery.rs          DeviceDiscovery<E: DeviceEventSource = DeviceContext>: filters central
+                          events down to FMS indoor bikes and heart rate monitors and sends
+                          them on as DiscoveredDevice { kind, info } (classify);
+                          find_usable_devices (the same filter over a short scan, for
+                          get_devices)
+    dto.rs                BluetoothDevice (with its DeviceKind, from_discovered),
+                          BluetoothStatus (IPC payloads)
     error.rs              BluetoothError: the adapter's failures (setup, scanning, finding and
                           connecting to a device)
     testing.rs            (tests only) FakeDeviceEvents: scripted DeviceEventSource
@@ -92,21 +97,45 @@ src-tauri/src/
     ride_controller.rs    RideController: target power via the control point,
                           TrainerControl impl, release_command (leaving ERG)
     ride_data_provider.rs RideDataProvider: start/stop the Indoor Bike Data stream
-    ride_data.rs          RideData (IPC payload of RIDE_DATA)
+    ride_data.rs          RideData (IPC payload of RIDE_DATA), HeartRateData (of HEART_RATE)
+    heart_rate_monitor.rs HeartRateMonitor = HeartRateService + link supervisor + forwarder
+                          to the heart rate channel
+    tasks.rs              stop_tasks + TASK_STOP_TIMEOUT: both devices' `shutdown` await their
+                          cancelled tasks, 2 s in total, and abort the rest
+    connected_devices.rs  ConnectedDevice trait (is_connected_to, link_up_changes: Trainer
+                          and HeartRateMonitor); ConnectedDevices snapshot (both, from
+                          session::connected_devices) with is_connected(kind, id)
     target.rs             TargetWriter: desired target, applied by a task that retries and
                           re-applies; TrainerControl, ErrorSink
 
-crates/velo-ftms/src/     the FTMS client, Tauri-free (lib.rs: module list)
-  fitness_machine_service.rs  FitnessMachineService<P: GattPeripheral = Peripheral>: GATT
-                              connection, subscribe, control point/status listener task,
+crates/velo-ftms/src/     the FTMS client and the Heart Rate Service, Tauri-free (lib.rs: module
+                          list)
+  gatt_link.rs            GattLink<P, H: SessionHandler>: the link both services share:
+                          connect/disconnect with timeouts, one notification session per link
+                          (hands each notification to H), subscriptions, link_up/link
+                          watches, `closed`, Link impl for the supervisor
+  fitness_machine_service.rs  FitnessMachineService<P: GattPeripheral = Peripheral>: a GattLink
+                              with NotificationRouter (control point/status to the control
+                              point client, Indoor Bike Data to its task), subscribe, reads,
                               Indoor Bike Data stream task, BLE control point transport;
-                              find_fms_in_peripheral (btleplug only)
-  gatt.rs                 GattPeripheral trait: the GATT calls the FMS makes, implemented
-                          for btleplug's Peripheral (and FakePeripheral in tests)
-  link_supervisor.rs      supervise_link: reconnect with backoff
+                              a GattService
+  heart_rate_service.rs   HeartRateService<P: GattPeripheral = Peripheral>: a GattLink with
+                          MeasurementPublisher (subscribes to Heart Rate Measurement on every
+                          link, publishes it on a broadcast); a GattService
+  heart_rate.rs           Heart Rate Measurement parser (u8/u16 bpm, sensor contact, energy,
+                          RR-Intervals)
+  gatt.rs                 GattPeripheral trait: the GATT calls the services make, implemented
+                          for btleplug's Peripheral (and FakePeripheral in tests);
+                          GattService trait (UUID, KIND, from_service, find: a service's
+                          client from the discovered services); ServiceKind (its Display is
+                          the name, for AppError::UnsupportedDevice); discover_services
+                          (btleplug only)
+  link_supervisor.rs      supervise_link: reconnect with backoff (trainer and heart rate
+                          monitor)
   connectivity.rs         ConnectionError (a peripheral's link), SubscriptionError, ReadError,
-                          CONNECT_TIMEOUT
-  advertisement.rs        FTMS service data (§3.1): indoor bike filter before connecting
+                          CONNECT_TIMEOUT and the GATT timeouts
+  advertisement.rs        FTMS service data (§3.1): indoor bike filter before connecting;
+                          the Heart Rate Service UUID in an advertisement
   control_point.rs        ControlPointCommand (op code + typed parameter), response parsing,
                           ControlPointError
   control_point_client.rs ControlPointClient: one procedure at a time, write and await
@@ -118,7 +147,8 @@ crates/velo-ftms/src/     the FTMS client, Tauri-free (lib.rs: module list)
   utils.rs                peripheral name helper (private)
   testing.rs              (tests and feature `testing`) SimulatedTrainer: control point
                           server double; FakePeripheral: scripted GATT peripheral (link, call
-                          log, reads, notifications, control point responder, id)
+                          log, reads, notifications, control point responder, id);
+                          fitness_machine_service and heart_rate_service fixtures
   uuids.rs, units.rs      UUID constants, unit type aliases (Power, Speed, ...)
 
 crates/velo-workout/src/  workouts, Tauri-free and BLE-free
@@ -140,7 +170,7 @@ graph TD
     lib[lib.rs<br/>composition root]
     app[app<br/>channels, emitters, session,<br/>error, state, events]
     cmd[commands<br/>device, trainer, workout]
-    dc[bluetooth<br/>device_context, fms_provider]
+    dc[bluetooth<br/>device_context, discovery]
     ride[ride]
     fms[[velo-ftms crate]]
     wo[[velo-workout crate<br/>target, parser, plan, runner]]
@@ -172,7 +202,7 @@ which the app crate turns on in its dev-dependencies.
 |---|---|---|
 | App / IPC | `lib.rs`, `app/`, `commands/` | everything below, Tauri |
 | Domain | `ride`; `velo-workout` (knows only `Target`/`TargetSink`) | the layers below |
-| Platform | `bluetooth::device_context`, `bluetooth::fms_provider` | btleplug, `velo-ftms` |
+| Platform | `bluetooth::device_context`, `bluetooth::discovery` | btleplug, `velo-ftms` |
 | Protocol | `velo-ftms` (control point, Indoor Bike Data, UUIDs, link) | btleplug |
 
 ## App setup
@@ -185,22 +215,23 @@ which the app crate turns on in its dev-dependencies.
 3. `tauri::Builder`: plugins `fs`, `shell`, `dialog`, `log` (Debug level, webview + stdout).
 4. `.setup(...)` (runs before any command can be invoked):
    - `manage`s all state (see [App state](#app-state)). `manage_channels` (`app/channels.rs`)
-     creates the bounded `mpsc` channels (ride data, device info, app errors: capacity 32) and
+     creates the bounded `mpsc` channels (ride data, heart rate, device info, app errors:
+     capacity 32) and
      the Bluetooth status `watch` (starts `Unknown`), manages their sending ends and returns the
      receivers.
-   - `spawn_emitters` (`app/emitters.rs`) spawns the five emitter tasks (app error, workout
-     status, ride data, device info, Bluetooth status) on the receivers, and on
+   - `spawn_emitters` (`app/emitters.rs`) spawns the six emitter tasks (app error, workout
+     status, ride data, heart rate, device info, Bluetooth status) on the receivers, and on
      `WorkoutState::progress_changes` for the workout status.
    - Spawns a one-shot task that creates the `DeviceContext`, which starts following the
      adapter's state (task 5b). On failure it sets the Bluetooth status to `unavailable` or
      `unauthorized`, sends an `AppError` to the error channel, and the next Bluetooth command
      retries.
-5. `.invoke_handler(generate_handler![...])` registers 14 commands.
+5. `.invoke_handler(generate_handler![...])` registers 17 commands.
 6. `.build(generate_context!())`. An error is logged and the process exits with code 1.
 7. `app.run(...)` with the exit hook: on `RunEvent::Exit`, `on_exit` blocks the main thread on
    `session::shutdown` for at most 3 s (`EXIT_TIMEOUT`). It stops the running workout, shuts
-   the trainer down with `disconnect = true` (which sends Reset, see below) and stops
-   discovery. The main thread is outside the runtime there, so `block_on` is allowed.
+   the trainer down with `disconnect = true` (which sends Reset, see below), meanwhile
+   disconnects the heart rate monitor, and then stops discovery. The main thread is outside the runtime there, so `block_on` is allowed.
 
 Tasks spawned in `setup`, including `spawn_emitters`, use `tauri::async_runtime::spawn`. `setup` runs on the main thread
 outside a tokio context, so `tokio::spawn` would panic there. Everywhere else (commands and the
@@ -215,13 +246,15 @@ of the same type).
 | Type | Kind | Set by | Read by |
 |---|---|---|---|
 | `Slot<DeviceContext>` | lazy, retried | `get_or_create_context` (setup task, any BLE command) | BLE commands |
-| `Slot<FmsProvider>` | lazy, retried | `get_or_create_provider` | `start/stop_fms_device_listener` |
-| `Slot<Trainer>` | replaced / cleared | `connect_to_device` (cleared first, then set) and `disconnect_from_device` (cleared), through `replace_trainer`. The only record of the connected device. | ride and workout commands, `get_fms_devices`, device info emitter |
+| `Slot<DeviceDiscovery>` | lazy, retried | `get_or_create_discovery` | `start/stop_device_discovery` |
+| `Slot<Trainer>` | replaced / cleared | `connect_to_device` (cleared first, then set) and `disconnect_from_device` (cleared), through `replace_trainer`. The only record of the connected trainer. | ride and workout commands, `get_devices`, device info emitter |
+| `Slot<HeartRateMonitor>` | replaced / cleared | `connect_to_heart_rate_monitor` (cleared first, then set) and `disconnect_from_heart_rate_monitor` (cleared), through `replace_heart_rate_monitor`. The only record of the connected monitor. Independent of the trainer slot and the workout. | `get_devices`, device info emitter, `shutdown` |
 | `WorkoutState` (`ride/workout.rs`, a `Mutex` inside, and a `watch` of the latest `WorkoutProgress`) | fixed | `parse_workout`, `start_workout`, `stop_workout`; the progress by task 8b | workout commands, `stop_running_workout`, task 2b |
 | `RideDataChannel` | fixed | setup | `connect_to_device` |
-| `DeviceInfoChannel` | fixed | setup | `start_fms_device_listener` |
+| `HeartRateChannel` | fixed | setup | `connect_to_heart_rate_monitor` |
+| `DiscoveredDeviceChannel` | fixed | setup | `start_device_discovery` |
 | `AppErrorChannel` | fixed | setup | `connect_to_device` (the trainer's `ErrorSink`) |
-| `BluetoothStatusChannel` (a `watch`) | fixed | setup; written by `get_or_create_context` and task 5b | `get_bluetooth_status`, `get_usable_context`, `get_or_create_provider`, task 4b |
+| `BluetoothStatusChannel` (a `watch`) | fixed | setup; written by `get_or_create_context` and task 5b | `get_bluetooth_status`, `get_usable_context`, `get_or_create_discovery`, task 4b |
 
 ### `Slot<T>` (`app/state.rs`)
 
@@ -246,20 +279,23 @@ Trainer<P: GattPeripheral = Peripheral>
   targets: Arc<TargetWriter>           ─┘ (the writer's task owns the RideController)
   events: broadcast::Sender<TrainerEvent> pauses/resumes on the trainer (task 12)
   token: CancellationToken                parent of the tokens of tasks 7 (ride data) and 10–12
-  tasks: Arc<Mutex<Vec<JoinHandle>>>      handles of tasks 10–12 (task 7's is in the provider)
+  tasks: Arc<Mutex<Option<TrainerTasks>>> handles of tasks 10–12 (task 7's is in the provider)
 ```
 
 The fields are private, apart from `targets` for `WorkoutTrainer::from` in `ride/`. The app
-layer uses `Trainer`'s methods: `peripheral_id`, `is_connected_to` (the trainer is on this
-peripheral and its link is up), `connected_peripheral`, `set_target`, `events` and `shutdown`. Ride data streams from
-`setup` until `shutdown`. So "is this device the trainer?" has one answer,
-for the DEVICE_INFO emitter and `get_fms_devices` alike.
+layer uses `Trainer`'s methods: `peripheral_id`, `is_connected_to` (`ConnectedDevice`: the
+trainer is on this peripheral and its link is up), `connected_peripheral`, `set_target`,
+`events` and `shutdown`. Ride data streams from `setup` until `shutdown`. "Is this
+discovered device connected?" has one answer, `ConnectedDevices::is_connected(kind, id)`
+(`session::connected_devices` reads both slots), for the DEVICES_UPDATED emitter and
+`get_devices` alike: a trainer counts only as the trainer, a heart rate monitor only as
+the monitor.
 
 `Trainer`, `RideController` and `RideDataProvider` are generic over the peripheral, so tests
 run them on `FakePeripheral`. The app uses the default, btleplug's `Peripheral`.
 `replace_trainer` and `shutdown` (`app/session.rs`) are generic over the peripheral as well, and
-`connect_trainer` connects through a `TrainerConnector`, so the session's tests run on
-`FakePeripheral` too. `FmsProvider` and `shutdown` are generic over a `DeviceEventSource`, and
+`connect_trainer` connects through a `DeviceConnector`, so the session's tests run on
+`FakePeripheral` too. `DeviceDiscovery` and `shutdown` are generic over a `DeviceEventSource`, and
 `DeviceInfo` over its id, so discovery is tested against `FakeDeviceEvents` with numbers as
 ids. A `PeripheralId` can't be built in tests.
 
@@ -280,7 +316,7 @@ workout either starts on the new trainer or is stopped with the old one. Then it
 2. Await their handles, 2 s in total (`TASK_STOP_TIMEOUT`), and abort those still running.
 3. `fms.close()`: cancel the control point listener and refuse every later `connect` and
    command with `ConnectionError::Closed`, also through `Trainer` clones that commands took
-   earlier. Each trainer has its own `FitnessMachineService` (`find_fms_in_peripheral` creates
+   earlier. Each trainer has its own `FitnessMachineService` (`connect_trainer` creates
    one per call), so a same-peripheral replace doesn't close the new one.
    Before that, when it disconnects (step 4) and Velo has control, it sends Reset (`0x01`)
    once, at most 2 s (`RESET_TIMEOUT`): the trainer leaves ERG and Velo gives up control, so
@@ -304,20 +340,25 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 2 | APP_ERROR emitter | `setup` → `spawn_emitters` (`app/emitters.rs`) | `tauri::async_runtime` | app exit | channel never closes |
 | 2b | WORKOUT_STATUS emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | the `watch` sender is never dropped |
 | 3 | RIDE_DATA emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
-| 4 | DEVICE_INFO emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
+| 3b | HEART_RATE emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
+| 4 | DEVICES_UPDATED emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 4b | BLUETOOTH_STATUS emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | the `watch` sender is never dropped |
 | 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:348`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
 | 5b | Adapter state follower | `DeviceContext::watch_adapter_state` → `follow_adapter_state` (`adapter_state.rs`), once per created context | `tokio::spawn` | the adapter's event stream ends (status becomes `unknown`), or the next `watch_adapter_state` | `CancellationToken` (`select!`) |
-| 6 | FMS filter | `FmsProvider::start_fms_discovery` (`fms_provider.rs:62`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
+| 6 | Discovery filter | `DeviceDiscovery::start` (`discovery.rs`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
 | 7 | Indoor Bike Data stream | `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | `stop_stream` or `Trainer::shutdown`. Survives link loss: takes the next session's channel and subscribes again after every new link | `CancellationToken` (child of the trainer token, `select!`); the provider keeps the `JoinHandle` |
 | 8 | Workout runner | `WorkoutHandle::start` (`velo-workout/src/runner.rs`) | `tokio::spawn` | all segments done, or Stop | `Command::Stop`, then `JoinHandle::abort` after 1 s (`WorkoutHandle::stop`); abort on drop |
 | 8b | Per-workout task | `WorkoutState::start` → `follow_workout` (`ride/workout.rs`) | `tokio::spawn` | a terminal phase, or the runner is gone | ends by itself |
-| 9 | Notification session (one per link) | `FitnessMachineService::adopt_link` (on connect, or when a link without a session is found) | `tokio::spawn` | reset (connect, disconnect, link down, close), or stream end | `CancellationToken` in `LinkState` (`select!`) |
+| 9 | Notification session (one per link) | `GattLink::adopt_link` (the FMS's) (on connect, or when a link without a session is found) | `tokio::spawn` | reset (connect, disconnect, link down, close), or stream end | `CancellationToken` in `LinkState` (`select!`) |
 | 10 | Link supervisor | `Trainer::setup` → `link_supervisor::supervise_link` | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
 | 11 | Target writer | `Trainer::setup` → `TargetWriter::start` (`ride/target.rs`) | `tokio::spawn` | `Trainer::shutdown`, or the `TargetWriter` is dropped | `CancellationToken` (`select!`, also during a write); `shutdown` awaits it, aborts after 2 s |
 | 12 | Trainer event mapper | `Trainer::setup` → `forward_events` (`ride/trainer.rs`) | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
+| 13 | Heart rate session (one per link) | `GattLink::adopt_link` (the HRS's; on connect, or when the supervisor finds a link without a session) | `tokio::spawn` | reset (connect, disconnect, link down, close), or stream end | `CancellationToken` in its `LinkState` (`select!`) |
+| 14 | Heart rate link supervisor | `HeartRateMonitor::setup` → `link_supervisor::supervise_link` | `tokio::spawn` | `HeartRateMonitor::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
+| 15 | Heart rate forwarder | `HeartRateMonitor::setup` → `forward_measurements` (`ride/heart_rate_monitor.rs`) | `tokio::spawn` | `HeartRateMonitor::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
 
-Tasks 7, 8 and 10–12 keep their `JoinHandle`s: `Trainer::shutdown` awaits 7 and 10–12, and
+Tasks 7, 8, 10–12, 14 and 15 keep their `JoinHandle`s: `HeartRateMonitor::shutdown` awaits 14
+and 15, `Trainer::shutdown` awaits 7 and 10–12, and
 `WorkoutHandle::stop` awaits 8. Tasks 5, 5b, 6, 8b and 9 are detached and stop cooperatively.
 
 ### Synchronization
@@ -330,15 +371,19 @@ Tasks 7, 8 and 10–12 keep their `JoinHandle`s: `Trainer::shutdown` awaits 7 an
   `Arc<ControlPointClient>`: its response receiver is a `Mutex` held from write to response, so
   procedures run one at a time, and control is an `AtomicBool`. `RideController` and
   `RideDataProvider` hold their own `FitnessMachineService` clone without a lock.
-- `FitnessMachineService` has two locks. **Lock order: `connecting`, then `link_state`.**
+- `FitnessMachineService`'s `GattLink` has two locks. **Lock order: `connecting`, then
+  `state`, then the handler's own lock (`NotificationRouter::indoor_bike_data`), which
+  `on_link_lost` takes while `state` is held.**
   - `connecting` (tokio `Mutex`) serializes `connect`, `disconnect` and adopting a link, and is
     held across their BLE calls, so task 10, task 7 and a control point command adopting or
     reconnecting at the same time don't reset each other's link state. `is_connected`,
     `subscribe` and `read` never take it.
-  - `link_state` (`std::sync::Mutex`, never held across an await) holds what doesn't survive the
-    link: the subscribed characteristics, the session (task 9) with its id, token and task 7's
-    Indoor Bike Data sender, and a generation that every reset bumps, so a subscribe that
-    finishes after a reset doesn't record a subscription for the new link.
+  - `state` (`std::sync::Mutex`, never held across an await) holds what doesn't survive the
+    link: the subscribed characteristics, the session (task 9) with its id and token, and a
+    generation that every reset bumps, so a subscribe that finishes after a reset doesn't
+    record a subscription for the new link. Task 7's Indoor Bike Data sender is in the
+    `NotificationRouter`, tagged with its session id; `GattLink::with_session` opens it while
+    `state` is held, and `on_link_lost` drops it, so it ends with the session.
 - Every BLE call has a timeout: connect 10 s (`CONNECT_TIMEOUT` in `connectivity.rs`, then a
   best-effort `disconnect`; also for `try_connect_to_device`), `discover_services`
   10 s, subscribe, read, control point write, disconnect and getting the notification stream
@@ -352,22 +397,29 @@ Tasks 7, 8 and 10–12 keep their `JoinHandle`s: `Trainer::shutdown` awaits 7 an
   across the adapter call. The adapter stops scanning when Bluetooth is switched off, so
   task 5b calls `ScanState::restart` when it comes back on: it starts the scan again if it
   has users, without changing them.
-- `FmsProvider` holds its token `Mutex` for the whole `start_fms_discovery` and
-  `stop_fms_discovery`, so a stop waits for a start in progress. It is the provider's only
-  lock: `DeviceContext` synchronizes itself.
-- The DEVICE_INFO emitter (task 4) marks the trainer's device as connected with
-  `Trainer::is_connected_to`: the peripheral id (addresses aren't unique on every platform)
+- `DeviceDiscovery` holds its token `Mutex` for the whole `start` and `stop`, so a stop waits
+  for a start in progress. It is its only lock: `DeviceContext` synchronizes itself.
+- The DEVICES_UPDATED emitter (task 4) marks the trainer's device as connected with
+  `ConnectedDevices::is_connected`, which uses `Trainer::is_connected_to`: the peripheral id (addresses aren't unique on every platform)
   and `FitnessMachineService::is_link_up` (the link has a session), not `is_connected`, so an
   advertisement costs no D-Bus call. It updates the list on each `DeviceInfo`, when
   `Slot<Trainer>::changes` changes, and when the trainer's `link_up_changes` does: the FMS
-  publishes `is_link_up` to a `watch` while it holds `link_state`, whenever a session starts
-  or ends. The loop is `follow_devices`, tested against `FakePeripheral`.
-- `FitnessMachineService.link` is a `watch` channel counting new links (connects and adopted
+  publishes `is_link_up` to a `watch` while it holds the `GattLink`'s `state`, whenever a session starts
+  or ends. The heart rate monitor's device is marked the same way, through
+  `HeartRateMonitor::is_connected_to`, `Slot<HeartRateMonitor>::changes` and the
+  `HeartRateService`'s `link_up_changes`. Each slot is a `Followed` (the slot's changes and
+  the current device's `link_up_changes`, through `ConnectedDevice`), whose `changed` is
+  cancel safe, since `follow_devices` races both in a `select!`. Discovery already classified
+  each device (`DiscoveredDevice::kind`). The loop is `follow_devices`, tested against `FakePeripheral`.
+- `HeartRateService` is a `GattLink` too, so it has the same locks, in the same order, and the
+  same `closed` flag. Its handler subscribes to Heart Rate Measurement on every adopted link
+  and has no lock of its own.
+- `GattLink.link` (the FMS's `link_changes`) is a `watch` channel counting new links (connects and adopted
   links). Task 7 waits on it to subscribe again, task 11 to apply the target again.
-- The central event loop and the FMS filter forward with `try_send`: a slow consumer drops an
+- The central event loop and the discovery filter forward with `try_send`: a slow consumer drops an
   advertisement instead of stalling all central events.
 - Stream lifetimes are controlled with `tokio_util::sync::CancellationToken`s stored in
-  `Mutex<Option<CancellationToken>>` (`FmsProvider`) or `RwLock<CancellationToken>`
+  `Mutex<Option<CancellationToken>>` (`DeviceDiscovery`) or `RwLock<CancellationToken>`
   (`DeviceContext`). `RideDataProvider`'s are children of the trainer token.
 
 ## Channels and events
@@ -376,7 +428,7 @@ Tasks 7, 8 and 10–12 keep their `JoinHandle`s: `Trainer::shutdown` awaits 7 an
 flowchart LR
     subgraph BLE
         CE[central event loop<br/>task 5]
-        FP[FMS filter<br/>task 6]
+        FP[discovery filter<br/>task 6]
         IBD[IBD stream<br/>task 7]
     end
     WT[workout runner<br/>task 8]
@@ -387,8 +439,10 @@ flowchart LR
     AS[adapter state follower<br/>task 5b]
 
     CE -- "DeviceInfo (mpsc 32,<br/>per subscriber)" --> FP
-    FP -- "DeviceInfo (mpsc 32)" --> E4[DEVICE_INFO emitter<br/>task 4]
+    FP -- "DiscoveredDevice (mpsc 32)" --> E4[DEVICES_UPDATED emitter<br/>task 4]
     IBD -- "RideData (mpsc 32)" --> E3[RIDE_DATA emitter<br/>task 3]
+    HRS[heart rate session<br/>task 13] -- "HeartRateMeasurement (broadcast 16)" --> HF[heart rate forwarder<br/>task 15]
+    HF -- "HeartRateData (mpsc 32)" --> E3b[HEART_RATE emitter<br/>task 3b]
     WT -- "Target (watch)" --> TW
     TW -- "AppError (mpsc 32, try_send)" --> E2[APP_ERROR emitter<br/>task 2]
     WT -- "WorkoutStatus (watch)" --> WF
@@ -400,8 +454,9 @@ flowchart LR
     AS -- "BluetoothStatus (watch)" --> E4b
     CMD[pause/resume/stop_workout,<br/>set_workout_intensity] -- "Command (mpsc 8, try_send)" --> WT
 
-    E4 -- "fms_devices_updated<br/>BluetoothDevice[]" --> UI((frontend))
+    E4 -- "devices_updated<br/>BluetoothDevice[]" --> UI((frontend))
     E3 -- "indoor_bike_data<br/>RideData" --> UI
+    E3b -- "heart_rate<br/>HeartRateData" --> UI
     E2 -- "app_error<br/>AppError" --> UI
     E2b -- "workout_status<br/>WorkoutProgress" --> UI
     E4b -- "bluetooth_status<br/>BluetoothStatus" --> UI
@@ -409,8 +464,9 @@ flowchart LR
 
 | Event (`app/events.rs`) | Name | Payload | Producer |
 |---|---|---|---|
-| `DEVICE_INFO` | `fms_devices_updated` | `Vec<BluetoothDevice>` | task 4: keeps a `DeviceList` and emits it when a `DeviceInfo` changes it, or the trainer's device connects or disconnects |
+| `DEVICES_UPDATED` | `devices_updated` | `Vec<BluetoothDevice>` (trainers and heart rate monitors, by `kind`) | task 4: keeps a `DeviceList` and emits it when a `DiscoveredDevice` changes it, or the trainer's or the heart rate monitor's device connects or disconnects |
 | `RIDE_DATA` | `indoor_bike_data` | `RideData` | task 3 |
+| `HEART_RATE` | `heart_rate` | `HeartRateData` (`{ heartRate, timestamp }`, `heartRate` null without skin contact) | task 3b, for each measurement, about once a second while a monitor is connected |
 | `APP_ERROR` | `app_error` | `AppError` (`{ kind, message }`) | task 2 |
 | `WORKOUT_STATUS` | `workout_status` | `WorkoutProgress` (`{ phase, elapsedMs, totalMs, targetPower, ftp, intensity }`) | task 2b, on each change of the latest workout's progress: about once a second while it runs, and when it pauses, resumes, finishes or is stopped (also by `replace_trainer`). A `watch` keeps the latest. |
 | `BLUETOOTH_STATUS` | `bluetooth_status` | `BluetoothStatus` (`"on" \| "off" \| "unknown" \| "unavailable" \| "unauthorized"`) | task 4b, on each change. A `watch` keeps only the latest value, so a quick off and on can arrive as just `on`. |
@@ -424,22 +480,22 @@ sequenceDiagram
     participant UI
     participant Cmd as commands
     participant DC as DeviceContext
-    participant FP as FmsProvider task
-    participant E as DEVICE_INFO emitter
+    participant FP as DeviceDiscovery task
+    participant E as DEVICES_UPDATED emitter
     participant T as Trainer slot
 
-    UI->>Cmd: start_fms_device_listener
+    UI->>Cmd: start_device_discovery
     Cmd->>DC: add_event_listener + start_event_listener (scan, spawn task 5)
     Cmd->>FP: spawn task 6
     DC-->>FP: DeviceInfo (discovered / advertisement)
-    FP-->>E: DeviceInfo of an FTMS indoor bike
+    FP-->>E: DiscoveredDevice (an FTMS indoor bike or a heart rate monitor, with its kind)
     E->>E: update DeviceList (id, name, address, is_connected)
-    E-->>UI: fms_devices_updated (only if the list changed)
+    E-->>UI: devices_updated (only if the list changed)
     UI->>Cmd: connect_to_device(deviceId)
     Note over Cmd: session::connect_trainer
     Cmd->>T: replace_trainer(None) (stop workout, shut down + disconnect old trainer)
-    Cmd->>DC: connect (TrainerConnector: try_connect_to_device, the PeripheralId as text)
-    Cmd->>DC: find_fms (discover services, find FMS + control point)
+    Cmd->>DC: connect (DeviceConnector: try_connect_to_device, the PeripheralId as text)
+    Cmd->>DC: discover_services, then FitnessMachineService::find (FMS + control point)
     Cmd->>Cmd: Trainer::setup(fms) (request control)
     Cmd->>T: replace_trainer(new)
     Note over Cmd: no FMS (unsupportedDevice), services not readable (connection) or setup failed: disconnect_best_effort, return the error
@@ -459,6 +515,29 @@ complete records to `RideData` (stamped with the receive time, ms since the Unix
 task 7 waits for the next `link` change (or 2 s), asks the new session for a channel, subscribes
 again and starts over with a new assembler, so split records aren't merged across a link loss
 (§4.18).
+
+### Heart rate monitor
+
+`connect_to_heart_rate_monitor(deviceId)` → `session::connect_heart_rate_monitor`:
+`replace_heart_rate_monitor(None)` (shut down and disconnect the old monitor), connect through
+the `DeviceConnector`, `discover_services` and `HeartRateService::find` (the Heart Rate
+Service and its Heart Rate Measurement), the same `connect_and_set_up` as the trainer's, `HeartRateMonitor::setup`, then
+`replace_heart_rate_monitor(new)`. A device without the service is `unsupportedDevice`, and
+like a failed discovery or setup it is disconnected again. The trainer slot and the workout
+aren't touched, and connecting or replacing the trainer doesn't touch the monitor, so it
+stays connected through workouts and trainer changes.
+
+`HeartRateMonitor::setup` takes a receiver of the service's measurements first, connects if
+needed and starts a session (task 13): take the notification stream, subscribe to Heart Rate
+Measurement, then read the stream, parse each measurement (`heart_rate.rs`) and publish it on a
+`broadcast`. If that first subscribe fails, setup fails. Then it starts the link supervisor
+(task 14), the same `supervise_link` as the trainer's: every 2 s it adopts a link that has no
+session (a new subscribe), and reconnects a dropped link with backoff. Task 15 maps each
+measurement to `HeartRateData` (stamped with the receive time; no heart rate while the sensor
+reports no skin contact, or 0 bpm) and sends it to the heart rate channel. The Workout page
+shows it beside the ride data (`RideDataDisplay`). `HeartRateMonitor::shutdown` cancels tasks
+14 and 15, waits for them (2 s), closes the service (which ends task 13 and refuses later
+connects) and disconnects, unless the new monitor uses the same peripheral.
 
 ### Reconnecting
 
@@ -577,8 +656,8 @@ recording sink under paused tokio time.
   convert into `AppError` with `?`. `Trainer::setup` only logs a `RideDataProviderError`.
 - `AppError` serializes as `{ kind, message }`. `kind` is a stable string the frontend matches on
   (`src/errors.ts`), `message` is the `Display` text including the cause.
-- Commands that use Bluetooth (`get_fms_devices`, `start_fms_device_listener`,
-  `connect_to_device`) fail right away with `bluetoothOff` while it's off, and with
+- Commands that use Bluetooth (`get_devices`, `start_device_discovery`,
+  `connect_to_device`, `connect_to_heart_rate_monitor`) fail right away with `bluetoothOff` while it's off, and with
   `bluetoothUnavailable` (`BluetoothError::PermissionDenied`) while the OS denies access,
   instead of running into a timeout. `unknown` and `unavailable` don't stop them. Other
   adapter failures (scanning, a device that isn't found or doesn't connect) are `bluetooth`,
@@ -594,11 +673,13 @@ recording sink under paused tokio time.
 | Command | `commands/` | Args | Returns | Used by the UI |
 |---|---|---|---|---|
 | `get_bluetooth_status` | device | – | `BluetoothStatus` (latest value; changes come as `bluetooth_status`) | no |
-| `get_fms_devices` | device | – | `BluetoothDevice[]` | yes |
-| `start_fms_device_listener` | device | – | – | yes |
-| `stop_fms_device_listener` | device | – | – | yes |
+| `get_devices` | device | – | `BluetoothDevice[]` (trainers and heart rate monitors) | yes |
+| `start_device_discovery` | device | – | – | yes |
+| `stop_device_discovery` | device | – | – | yes |
 | `connect_to_device` | device | `deviceId` (`BluetoothDevice.id`; connects and sets up the trainer) | – | yes |
 | `disconnect_from_device` | device | – (stops the workout, resets and disconnects the trainer; nothing without one) | – | yes |
+| `connect_to_heart_rate_monitor` | device | `deviceId` (`BluetoothDevice.id` of a `heartRateMonitor`; connects and keeps it connected, measurements as `heart_rate`) | – | yes |
+| `disconnect_from_heart_rate_monitor` | device | – (disconnects the heart rate monitor; nothing without one) | – | yes |
 | `get_connected_fms_device` | device | – | `BluetoothDevice` | no |
 | `set_target_power` | trainer (POC) | `power` (returns at once, failures as `APP_ERROR`) | – | no |
 | `parse_workout` | workout | `file` | `Block[]` | yes |

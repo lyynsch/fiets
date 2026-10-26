@@ -1,11 +1,11 @@
 use async_trait::async_trait;
 use btleplug::api::{
     BDAddr, Central, CentralEvent, CentralState, Manager as _, Peripheral as ApiPeripheral,
-    ScanFilter,
+    ScanFilter, Service,
 };
 use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
 use futures::StreamExt;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::{self, Display};
 use std::future::Future;
 use std::sync::Arc;
@@ -17,8 +17,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use velo_ftms::connectivity::{ConnectionError, CONNECT_TIMEOUT};
-use velo_ftms::fitness_machine_service::{find_fms_in_peripheral, FitnessMachineService};
-use velo_ftms::gatt::GattPeripheral;
+use velo_ftms::gatt::{discover_services, GattPeripheral};
 
 use super::adapter_state::{follow_adapter_state, status_of};
 use super::dto::BluetoothStatus;
@@ -87,7 +86,7 @@ async fn get_central(manager: &Manager) -> Result<Adapter, BluetoothError> {
 
 /**
  * Disconnects a peripheral nothing else owns: after a connect timed out, or one that turned
- * out not to be a usable trainer. Failures are only logged, and it gives up after
+ * out not to be a usable trainer or heart rate monitor. Failures are only logged, and it gives up after
  * `DISCONNECT_TIMEOUT`.
  */
 pub async fn disconnect_best_effort<P: GattPeripheral>(peripheral: &P) {
@@ -433,43 +432,44 @@ impl DeviceContext {
 }
 
 /**
- * Connects to a device by its id (`BluetoothDevice::id`) and finds its FMS: `DeviceContext` in
- * the app, a fake in tests.
+ * Connects to a device by its id (`BluetoothDevice::id`) and discovers its services:
+ * `DeviceContext` in the app, a fake in tests. Which service the device is used for is the
+ * caller's choice (`velo_ftms::gatt::GattService::find`).
  */
 #[async_trait]
-pub trait TrainerConnector: Send + Sync {
+pub trait DeviceConnector: Send + Sync {
     type Peripheral: GattPeripheral;
 
     async fn connect(&self, device_id: &str) -> Result<Self::Peripheral, BluetoothError>;
 
     /**
-     * The FMS of a connected device, None if it has none that Velo can control. An error if its
-     * services couldn't be read, which says nothing about the device.
+     * The services of a connected device. An error if they couldn't be read, which says nothing
+     * about the device.
      */
-    async fn find_fms(
+    async fn discover_services(
         &self,
         peripheral: &Self::Peripheral,
-    ) -> Result<Option<FitnessMachineService<Self::Peripheral>>, ConnectionError>;
+    ) -> Result<BTreeSet<Service>, ConnectionError>;
 }
 
 #[async_trait]
-impl TrainerConnector for DeviceContext {
+impl DeviceConnector for DeviceContext {
     type Peripheral = Peripheral;
 
     async fn connect(&self, device_id: &str) -> Result<Peripheral, BluetoothError> {
         self.try_connect_to_device(device_id).await
     }
 
-    async fn find_fms(
+    async fn discover_services(
         &self,
         peripheral: &Peripheral,
-    ) -> Result<Option<FitnessMachineService>, ConnectionError> {
-        find_fms_in_peripheral(peripheral).await
+    ) -> Result<BTreeSet<Service>, ConnectionError> {
+        discover_services(peripheral).await
     }
 }
 
 /**
- * The adapter's discovery events, for `FmsProvider`: `DeviceContext` in the app, a fake in
+ * The adapter's discovery events, for `DeviceDiscovery`: `DeviceContext` in the app, a fake in
  * tests.
  */
 #[async_trait]

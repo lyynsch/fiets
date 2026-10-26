@@ -13,3 +13,11 @@ export interface RideData {
   /** ms since the Unix epoch, when the record was received */
   timestamp: number;
 }
+
+/** `HeartRateData` in src-tauri/src/ride/ride_data.rs */
+export interface HeartRateData {
+  /** bpm, null while the monitor has no skin contact */
+  heartRate: number | null;
+  /** ms since the Unix epoch, when the measurement was received */
+  timestamp: number;
+}
