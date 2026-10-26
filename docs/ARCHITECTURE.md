@@ -433,7 +433,7 @@ sequenceDiagram
     Cmd->>DC: find_fms (discover services, find FMS + control point)
     Cmd->>Cmd: Trainer::setup(fms) (request control)
     Cmd->>T: replace_trainer(new)
-    Note over Cmd: no FMS or setup failed: disconnect_best_effort, return the error
+    Note over Cmd: no FMS (unsupportedDevice), services not readable (connection) or setup failed: disconnect_best_effort, return the error
 ```
 
 ### Ride data

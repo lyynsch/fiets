@@ -16,7 +16,7 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use velo_ftms::connectivity::CONNECT_TIMEOUT;
+use velo_ftms::connectivity::{ConnectionError, CONNECT_TIMEOUT};
 use velo_ftms::fitness_machine_service::{find_fms_in_peripheral, FitnessMachineService};
 use velo_ftms::gatt::GattPeripheral;
 
@@ -451,12 +451,13 @@ pub trait TrainerConnector: Send + Sync {
     async fn connect_by_name(&self, name: &str) -> Result<Self::Peripheral, BluetoothError>;
 
     /**
-     * The FMS of a connected device, None if it has none that Velo can control.
+     * The FMS of a connected device, None if it has none that Velo can control. An error if its
+     * services couldn't be read, which says nothing about the device.
      */
     async fn find_fms(
         &self,
         peripheral: &Self::Peripheral,
-    ) -> Option<FitnessMachineService<Self::Peripheral>>;
+    ) -> Result<Option<FitnessMachineService<Self::Peripheral>>, ConnectionError>;
 }
 
 #[async_trait]
@@ -467,7 +468,10 @@ impl TrainerConnector for DeviceContext {
         self.try_connect_to_device_by_name(name).await
     }
 
-    async fn find_fms(&self, peripheral: &Peripheral) -> Option<FitnessMachineService> {
+    async fn find_fms(
+        &self,
+        peripheral: &Peripheral,
+    ) -> Result<Option<FitnessMachineService>, ConnectionError> {
         find_fms_in_peripheral(peripheral).await
     }
 }
