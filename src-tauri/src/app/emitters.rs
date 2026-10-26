@@ -6,14 +6,17 @@ use velo_workout::record::Measurement;
 use crate::{
     bluetooth::{device_list::DeviceList, discovery::DiscoveredDevice, dto::BluetoothDevice},
     ride::{
-        connected_devices::ConnectedDevice, heart_rate_monitor::HeartRateMonitor, trainer::Trainer,
-        workout::WorkoutState,
+        connected_devices::ConnectedDevice, heart_rate_monitor::HeartRateMonitor,
+        recording_dto::RecordingUpdate, trainer::Trainer, workout::WorkoutState,
     },
 };
 
 use super::{
     channels::{MeasurementChannel, Receivers},
-    events::{APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, RIDE_DATA, WORKOUT_STATUS},
+    events::{
+        APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, RECORDING_UPDATE, RIDE_DATA,
+        WORKOUT_STATUS,
+    },
     session::connected_devices,
     state::Slot,
 };
@@ -30,6 +33,7 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
         discovered,
         mut app_errors,
         mut bluetooth_status,
+        mut recording_updates,
     } = receivers;
 
     let app_error_handle = handle.clone();
@@ -88,6 +92,15 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
             let _ = measurements.send(Measurement::from(&heart_rate));
             if let Err(e) = heart_rate_handle.emit(HEART_RATE, heart_rate) {
                 log::error!("Failed to emit the heart rate: {e}");
+            }
+        }
+    });
+
+    let recording_handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        while let Some(update) = recording_updates.recv().await {
+            if let Err(e) = recording_handle.emit(RECORDING_UPDATE, RecordingUpdate::from(update)) {
+                log::error!("Failed to emit a recording update: {e}");
             }
         }
     });

@@ -12,7 +12,10 @@ use velo_workout::{
     intensity::Intensity,
     plan::WorkoutPlan,
     record::{Measurement, RecordingStart},
-    recorder::{JournalErrors, RecorderInputs, RecordingJournal, WorkoutRecorder},
+    recorder::{
+        JournalErrors, LiveUpdate, RecorderInputs, RecordingJournal, RecordingSnapshot,
+        WorkoutRecorder,
+    },
     runner::{Command, Phase, WorkoutEvent, WorkoutHandle, WorkoutStatus},
     target::{Target, TargetSink},
     workout_parser::Workout,
@@ -66,6 +69,8 @@ pub struct RecorderSetup<J: RecordingJournal> {
     pub journal: Arc<J>,
     pub measurements: broadcast::Sender<Measurement>,
     pub errors: JournalErrors<J::Error>,
+    /** Where each recorder sends its live updates (`RecordingChannel` in the app) */
+    pub live_updates: mpsc::Sender<LiveUpdate>,
 }
 
 /**
@@ -258,6 +263,14 @@ impl WorkoutState {
     }
 
     /**
+     * The latest workout's recording so far, None once it has ended or before the first one.
+     */
+    pub async fn live_recording(&self) -> Option<RecordingSnapshot> {
+        let snapshots = self.inner.lock().await.recorders.last()?.snapshots();
+        snapshots.get().await
+    }
+
+    /**
      * Waits until every workout's record is in the journal. A workout that is still running
      * is recorded until it ends, so stop it first. Bound it with a timeout: the recorder tries
      * for as long as the journal fails. Whatever is left is recovered on the next start.
@@ -303,6 +316,7 @@ impl<J: RecordingJournal> RecorderSetup<J> {
         let inputs = RecorderInputs {
             workout_events,
             measurements: self.measurements.subscribe(),
+            live_updates: Some(self.live_updates.clone()),
         };
         WorkoutRecorder::start(
             Arc::clone(&self.journal),
@@ -651,6 +665,30 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_live_recording_is_there_while_the_workout_records() {
+        guard(async {
+            let state = selected(vec![steady(2)]).await;
+            let mut progress = state.progress_changes();
+            assert_eq!(
+                state.live_recording().await,
+                None,
+                "before the first workout"
+            );
+
+            state.start(200, trainer(), &recorder()).await.unwrap();
+            sleep(Duration::from_millis(500)).await;
+            let live = state.live_recording().await.unwrap();
+            assert_eq!(live.recording.workout.name, "Steady");
+            assert_eq!(live.recording.series.target_power_w.values(), [Some(100)]);
+
+            wait_for_phase(&mut progress, Phase::Finished).await;
+            sleep(Duration::from_millis(1)).await;
+            assert_eq!(state.live_recording().await, None, "after the end");
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_workout_that_ends_by_itself_is_recorded_as_finished() {
         guard(async {
             let journal = MemoryJournal::new();
@@ -896,6 +934,7 @@ mod tests {
             journal,
             measurements,
             errors: Arc::new(|_| {}),
+            live_updates: mpsc::channel(64).0,
         }
     }
 

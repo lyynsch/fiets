@@ -8,13 +8,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{interval, sleep, Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::record::{
-    Measurement, RecordBuilder, RecordEnd, RecordingEvent, RecordingStart, StampedEvent,
+    Measurement, RecordBuilder, RecordEnd, Recording, RecordingEvent, RecordingStart, StampedEvent,
     WorkoutRecord,
 };
 use crate::runner::WorkoutEvent;
@@ -23,6 +23,8 @@ const LOGGER_TARGET: &str = "Recorder";
 
 /** How often the recorder hands what it collected to the journal */
 pub const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+/** Snapshot requests waiting for the recorder; more wait for room */
+const SNAPSHOT_REQUESTS: usize = 4;
 /** How long the recorder waits after a failed `begin` or `finish` once the workout has ended */
 pub const RETRY_DELAY: Duration = Duration::from_secs(5);
 
@@ -83,6 +85,45 @@ pub struct RecorderInputs {
     /** The runner's (`WorkoutHandle::start_observed`). Its end, or its closing, ends the recording. */
     pub workout_events: mpsc::UnboundedReceiver<WorkoutEvent>,
     pub measurements: broadcast::Receiver<Measurement>,
+    /**
+     * Where each collected event goes right away, for the live chart. Never waited for: when
+     * it is full the update is dropped, and the reader notices the gap in `seq`.
+     */
+    pub live_updates: Option<mpsc::Sender<LiveUpdate>>,
+}
+
+/**
+ * One collected event as it happened, sent before (and regardless of) any flush to the
+ * journal. `seq` and `t_ms` are the event's; `workout_ms` is its workout time
+ * (`Recording::workout_ms`).
+ */
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveUpdate {
+    pub recording_id: RecordingId,
+    pub seq: u64,
+    pub t_ms: u64,
+    pub workout_ms: u64,
+    pub event: RecordingEvent,
+}
+
+/**
+ * The recording so far, and the `seq` of the last event in it: the updates after it follow
+ * on without a gap or a double.
+ */
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordingSnapshot {
+    pub recording_id: RecordingId,
+    pub last_seq: u64,
+    pub recording: Recording,
+}
+
+/**
+ * Asks a recorder for its `RecordingSnapshot`. Cheap to clone, so it can be taken out under a
+ * lock and asked after releasing it.
+ */
+#[derive(Debug, Clone)]
+pub struct Snapshots {
+    requests: mpsc::Sender<oneshot::Sender<RecordingSnapshot>>,
 }
 
 /**
@@ -93,6 +134,7 @@ pub struct RecorderInputs {
 pub struct WorkoutRecorder {
     recording_id: RecordingId,
     task: JoinHandle<()>,
+    snapshots: Snapshots,
 }
 
 impl RecordingId {
@@ -128,6 +170,7 @@ impl WorkoutRecorder {
             started_at: start.started_at,
         };
         let recording_id = header.recording_id.clone();
+        let (snapshot_requests, snapshot_requests_rx) = mpsc::channel(SNAPSHOT_REQUESTS);
         let recorder = Recorder {
             journal,
             header,
@@ -138,13 +181,24 @@ impl WorkoutRecorder {
             next_seq: 0,
             begun: false,
             failing: false,
+            live_updates: inputs.live_updates.clone(),
         };
-        let task = tokio::spawn(recorder.run(start, inputs));
-        WorkoutRecorder { recording_id, task }
+        let task = tokio::spawn(recorder.run(start, inputs, snapshot_requests_rx));
+        WorkoutRecorder {
+            recording_id,
+            task,
+            snapshots: Snapshots {
+                requests: snapshot_requests,
+            },
+        }
     }
 
     pub fn recording_id(&self) -> &RecordingId {
         &self.recording_id
+    }
+
+    pub fn snapshots(&self) -> Snapshots {
+        self.snapshots.clone()
     }
 
     pub fn is_finished(&self) -> bool {
@@ -158,6 +212,18 @@ impl WorkoutRecorder {
         if let Err(e) = self.task.await {
             log::error!(target: LOGGER_TARGET, "The recorder ended unexpectedly: {e}");
         }
+    }
+}
+
+impl Snapshots {
+    /**
+     * The recording so far, None once the workout has ended (the recorder may still be
+     * saving the record then).
+     */
+    pub async fn get(&self) -> Option<RecordingSnapshot> {
+        let (reply, snapshot) = oneshot::channel();
+        self.requests.send(reply).await.ok()?;
+        snapshot.await.ok()
     }
 }
 
@@ -182,6 +248,7 @@ struct Recorder<J: RecordingJournal> {
     begun: bool,
     /** The last journal call failed; the next failure isn't reported again */
     failing: bool,
+    live_updates: Option<mpsc::Sender<LiveUpdate>>,
 }
 
 impl<J: RecordingJournal> Recorder<J> {
@@ -189,10 +256,16 @@ impl<J: RecordingJournal> Recorder<J> {
      * Collects until the workout ends. Meanwhile a single journal call runs beside the
      * collecting, so a slow journal never holds the measurements up. Then finishes the record.
      */
-    async fn run(mut self, start: RecordingStart, inputs: RecorderInputs) {
+    async fn run(
+        mut self,
+        start: RecordingStart,
+        inputs: RecorderInputs,
+        mut snapshot_requests: mpsc::Receiver<oneshot::Sender<RecordingSnapshot>>,
+    ) {
         let RecorderInputs {
             mut workout_events,
             mut measurements,
+            live_updates: _,
         } = inputs;
         self.collect(0, RecordingEvent::Started(start));
         let mut ticks = interval(FLUSH_INTERVAL);
@@ -232,6 +305,10 @@ impl<J: RecordingJournal> Recorder<J> {
                     }
                     Err(broadcast::error::RecvError::Closed) => measurements_open = false,
                 },
+                Some(reply) = snapshot_requests.recv() => {
+                    // The asker may have stopped waiting.
+                    let _ = reply.send(self.snapshot());
+                }
                 _ = ticks.tick() => flush_now = true,
                 synced = poll(&mut in_flight) => {
                     in_flight = None;
@@ -240,6 +317,8 @@ impl<J: RecordingJournal> Recorder<J> {
             }
         };
 
+        // Asking now, and asking while the record is saved, gets None: the workout is over.
+        drop(snapshot_requests);
         if let Some(sync) = in_flight {
             self.synced(sync.await);
         }
@@ -252,12 +331,37 @@ impl<J: RecordingJournal> Recorder<J> {
      */
     fn collect(&mut self, t_ms: u64, event: RecordingEvent) {
         self.builder.apply(t_ms, &event);
-        self.pending.push(StampedEvent {
-            seq: self.next_seq,
-            t_ms,
-            event,
-        });
+        let seq = self.next_seq;
         self.next_seq += 1;
+        self.send_live(seq, t_ms, &event);
+        self.pending.push(StampedEvent { seq, t_ms, event });
+    }
+
+    /**
+     * Sends the event as a live update without waiting. A full channel drops it.
+     */
+    fn send_live(&self, seq: u64, t_ms: u64, event: &RecordingEvent) {
+        let Some(live_updates) = &self.live_updates else {
+            return;
+        };
+        let update = LiveUpdate {
+            recording_id: self.header.recording_id.clone(),
+            seq,
+            t_ms,
+            workout_ms: self.builder.recording().workout_ms(t_ms),
+            event: event.clone(),
+        };
+        if let Err(mpsc::error::TrySendError::Full(_)) = live_updates.try_send(update) {
+            log::debug!(target: LOGGER_TARGET, "Dropped live update {seq}, the channel is full");
+        }
+    }
+
+    fn snapshot(&self) -> RecordingSnapshot {
+        RecordingSnapshot {
+            recording_id: self.header.recording_id.clone(),
+            last_seq: self.next_seq.saturating_sub(1),
+            recording: self.builder.recording().clone(),
+        }
     }
 
     /**
@@ -632,6 +736,7 @@ mod tests {
                 RecorderInputs {
                     workout_events,
                     measurements: measurements_rx,
+                    live_updates: None,
                 },
                 Arc::new(|_: JournalFailure| {}),
             );
@@ -656,6 +761,104 @@ mod tests {
         .await;
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn each_event_goes_out_live_before_any_flush_even_while_the_journal_fails() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            journal.fail(true);
+            let mut test = TestRecorder::start(journal);
+            test.wait(1_500).await;
+
+            test.event(WorkoutEvent::Paused).await;
+            test.wait(1_000).await;
+            test.measure(power(0)).await;
+
+            let updates = test.live_updates();
+            let seqs: Vec<u64> = updates.iter().map(|update| update.seq).collect();
+            assert_eq!(seqs, [0, 1, 2]);
+            assert!(matches!(updates[0].event, RecordingEvent::Started(_)));
+            assert_eq!(
+                updates[1].event,
+                RecordingEvent::Workout(WorkoutEvent::Paused)
+            );
+            assert_eq!((updates[2].t_ms, updates[2].workout_ms), (2_500, 1_500));
+            assert!(updates.iter().all(|update| update.recording_id == test.id));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_live_channel_drops_updates_without_holding_the_recorder_up() {
+        guard(async {
+            let mut test =
+                TestRecorder::start_with_live(MemoryJournal::new(), 64, 1, Arc::new(|_| {}));
+
+            for watts in 0..10 {
+                test.measure(power(watts)).await;
+            }
+            test.event(WorkoutEvent::Ended(Phase::Finished)).await;
+            let mut live = std::mem::replace(&mut test.live, mpsc::channel(1).1);
+            let (journal, id) = test.finished().await;
+
+            assert_eq!(live.recv().await.map(|update| update.seq), Some(0));
+            let record = journal.record(&id).unwrap();
+            assert_eq!(record.recording.series.power_w.len(), 10);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_snapshot_and_the_updates_after_it_leave_nothing_out() {
+        guard(async {
+            let mut test = TestRecorder::start(MemoryJournal::new());
+            test.measure(power(100)).await;
+            test.wait(500).await;
+            test.event(WorkoutEvent::Paused).await;
+
+            let snapshot = test.recorder.snapshots().get().await.unwrap();
+            test.event(WorkoutEvent::Resumed).await;
+            test.measure(power(110)).await;
+            test.event(WorkoutEvent::Ended(Phase::Finished)).await;
+            let updates = test.live_updates();
+
+            assert_eq!(snapshot.recording_id, test.id);
+            assert_eq!(snapshot.last_seq, 2);
+            let stamped: Vec<StampedEvent> = updates
+                .iter()
+                .map(|update| StampedEvent {
+                    seq: update.seq,
+                    t_ms: update.t_ms,
+                    event: update.event.clone(),
+                })
+                .collect();
+            let until_snapshot = RecordBuilder::from_events(&stamped[..=2]).unwrap();
+            assert_eq!(&snapshot.recording, until_snapshot.recording());
+            let after: Vec<u64> = updates
+                .iter()
+                .map(|update| update.seq)
+                .filter(|seq| *seq > snapshot.last_seq)
+                .collect();
+            assert_eq!(after, [3, 4, 5], "no gap, no double");
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn there_is_no_snapshot_once_the_workout_has_ended() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            journal.fail(true);
+            let mut test = TestRecorder::start(journal);
+            let snapshots = test.recorder.snapshots();
+
+            test.event(WorkoutEvent::Ended(Phase::Stopped)).await;
+
+            assert!(!test.recorder.is_finished(), "still saving the record");
+            assert_eq!(snapshots.get().await, None);
+        })
+        .await;
+    }
+
     #[test]
     fn recording_ids_are_random_uuids() {
         let (a, b) = (RecordingId::random(), RecordingId::random());
@@ -673,6 +876,7 @@ mod tests {
         id: RecordingId,
         workout_events: Option<mpsc::UnboundedSender<WorkoutEvent>>,
         measurements: broadcast::Sender<Measurement>,
+        live: mpsc::Receiver<LiveUpdate>,
     }
 
     impl TestRecorder {
@@ -697,8 +901,18 @@ mod tests {
             capacity: usize,
             errors: JournalErrors<JournalFailure>,
         ) -> TestRecorder {
+            TestRecorder::start_with_live(journal, capacity, 256, errors)
+        }
+
+        fn start_with_live(
+            journal: Arc<MemoryJournal>,
+            capacity: usize,
+            live_capacity: usize,
+            errors: JournalErrors<JournalFailure>,
+        ) -> TestRecorder {
             let (workout_events, workout_events_rx) = mpsc::unbounded_channel();
             let (measurements, measurements_rx) = broadcast::channel(capacity);
+            let (live_updates, live) = mpsc::channel(live_capacity);
             let recorder = WorkoutRecorder::start(
                 journal.clone(),
                 short_start(),
@@ -706,6 +920,7 @@ mod tests {
                 RecorderInputs {
                     workout_events: workout_events_rx,
                     measurements: measurements_rx,
+                    live_updates: Some(live_updates),
                 },
                 errors,
             );
@@ -715,6 +930,7 @@ mod tests {
                 recorder,
                 workout_events: Some(workout_events),
                 measurements,
+                live,
             }
         }
 
@@ -730,6 +946,15 @@ mod tests {
 
         async fn wait(&self, ms: u64) {
             sleep(Duration::from_millis(ms)).await;
+        }
+
+        /// The live updates sent so far.
+        fn live_updates(&mut self) -> Vec<LiveUpdate> {
+            let mut updates = vec![];
+            while let Ok(update) = self.live.try_recv() {
+                updates.push(update);
+            }
+            updates
         }
 
         async fn finished(self) -> (Arc<MemoryJournal>, RecordingId) {

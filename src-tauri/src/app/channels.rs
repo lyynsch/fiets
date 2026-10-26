@@ -4,7 +4,7 @@ use tauri::{App, Manager};
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::sync::{broadcast, watch};
 use velo_store::error::ErrorSink as StoreErrorSink;
-use velo_workout::record::Measurement;
+use velo_workout::{record::Measurement, recorder::LiveUpdate};
 
 use crate::{
     bluetooth::{discovery::DiscoveredDevice, dto::BluetoothStatus},
@@ -36,6 +36,14 @@ pub struct MeasurementChannel {
     pub sender: broadcast::Sender<Measurement>,
 }
 
+/**
+ * Each recorder's live updates, emitted to the frontend as RECORDING_UPDATE. A recorder never
+ * waits for it: a full channel drops the update.
+ */
+pub struct RecordingChannel {
+    pub sender: Sender<LiveUpdate>,
+}
+
 pub struct DiscoveredDeviceChannel {
     pub sender: Sender<DiscoveredDevice>,
 }
@@ -65,6 +73,7 @@ pub struct Receivers {
     pub discovered: Receiver<DiscoveredDevice>,
     pub app_errors: Receiver<AppError>,
     pub bluetooth_status: watch::Receiver<BluetoothStatus>,
+    pub recording_updates: Receiver<LiveUpdate>,
 }
 
 impl AppErrorChannel {
@@ -105,6 +114,7 @@ pub fn manage_channels(app: &App) -> Receivers {
     let (bluetooth_status_sender, bluetooth_status) = watch::channel(BluetoothStatus::Unknown);
     // About two measurements a second: room for half a minute behind.
     let (measurement_sender, _) = broadcast::channel::<Measurement>(64);
+    let (recording_sender, recording_updates) = channel::<LiveUpdate>(64);
 
     app.manage(RideDataChannel {
         sender: ride_data_sender,
@@ -114,6 +124,9 @@ pub fn manage_channels(app: &App) -> Receivers {
     });
     app.manage(MeasurementChannel {
         sender: measurement_sender,
+    });
+    app.manage(RecordingChannel {
+        sender: recording_sender,
     });
     app.manage(DiscoveredDeviceChannel {
         sender: discovered_sender,
@@ -131,5 +144,6 @@ pub fn manage_channels(app: &App) -> Receivers {
         discovered,
         app_errors,
         bluetooth_status,
+        recording_updates,
     }
 }

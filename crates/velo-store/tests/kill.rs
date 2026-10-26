@@ -96,6 +96,7 @@ mod kill {
             RecorderInputs {
                 workout_events: workout_events_rx,
                 measurements: measurements_rx,
+                live_updates: None,
             },
             Arc::new(|e| eprintln!("journal error: {e}")),
         );

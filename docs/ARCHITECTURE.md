@@ -51,7 +51,8 @@ src-tauri/src/
                           open_store + database check task, handler list, exit hook (on_exit)
   app/                    the app layer: the only code besides commands/ that uses Tauri
     channels.rs           RideDataChannel, HeartRateChannel, MeasurementChannel (a broadcast
-                          of Measurements for the recorder), DiscoveredDeviceChannel,
+                          of Measurements for the recorder), RecordingChannel (the
+                          recorders' LiveUpdates), DiscoveredDeviceChannel,
                           AppErrorChannel (with the trainer's and the store's error sinks),
                           BluetoothStatusChannel (a watch); manage_channels (creates and
                           manages them)
@@ -80,7 +81,7 @@ src-tauri/src/
                           in kg)
     trainer.rs            set_target_power (POC)
     workout.rs            start/stop/pause/resume_workout, set_workout_intensity,
-                          get_workout_status
+                          get_workout_status, get_live_recording
   bluetooth/
     adapter_state.rs      BluetoothStatus for an adapter state or a failed setup (asks
                           CoreBluetooth about permission on Apple platforms);
@@ -107,6 +108,9 @@ src-tauri/src/
     ride_controller.rs    RideController: target power via the control point,
                           TrainerControl impl, release_command (leaving ERG)
     ride_data_provider.rs RideDataProvider: start/stop the Indoor Bike Data stream
+    recording_dto.rs      LiveRecording (get_live_recording), RecordingUpdate (payload of
+                          RECORDING_UPDATE), SeriesDto/PointsDto: columns of tMs, workoutMs
+                          (Recording::workout_ms) and values, shared with the history later
     ride_data.rs          RideData (IPC payload of RIDE_DATA; a value the trainer didn't send
                           is None), HeartRateData (of HEART_RATE); both convert into the
                           recorder's Measurement
@@ -315,7 +319,7 @@ which the app crate turns on in its dev-dependencies.
      adapter's state (task 5b). On failure it sets the Bluetooth status to `unavailable` or
      `unauthorized`, sends an `AppError` to the error channel, and the next Bluetooth command
      retries.
-5. `.invoke_handler(generate_handler![...])` registers 23 commands.
+5. `.invoke_handler(generate_handler![...])` registers 24 commands.
 6. `.build(generate_context!())`. An error is logged and the process exits with code 1.
 7. `app.run(...)` with the exit hook: on `RunEvent::Exit`, `on_exit` blocks the main thread on
    `session::shutdown` for at most 3 s (`EXIT_TIMEOUT`). It stops the running workout, shuts
@@ -341,6 +345,7 @@ of the same type).
 | `WorkoutState` (`ride/workout.rs`, a `Mutex` inside, and a `watch` of the latest `WorkoutProgress`) | fixed | `select_workout`, `start_workout`, `stop_workout`; the progress by task 8b | workout commands, `stop_running_workout`, task 2b |
 | `RideDataChannel` | fixed | setup | `connect_to_device` |
 | `MeasurementChannel` (a `broadcast` of 64) | fixed | setup; sent to by tasks 3 and 3b | `RecorderSetup` (each workout's recorder subscribes) |
+| `RecordingChannel` | fixed | setup; sent to by each recorder (`try_send`) | task 4c |
 | `RecorderSetup<WorkoutHistory>` | fixed | setup | `start_workout` |
 | `HeartRateChannel` | fixed | setup | `connect_to_heart_rate_monitor` |
 | `DiscoveredDeviceChannel` | fixed | setup | `start_device_discovery` |
@@ -437,6 +442,7 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 3b | HEART_RATE emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 4 | DEVICES_UPDATED emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 4b | BLUETOOTH_STATUS emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | the `watch` sender is never dropped |
+| 4c | RECORDING_UPDATE emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:348`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
 | 5b | Adapter state follower | `DeviceContext::watch_adapter_state` → `follow_adapter_state` (`adapter_state.rs`), once per created context | `tokio::spawn` | the adapter's event stream ends (status becomes `unknown`), or the next `watch_adapter_state` | `CancellationToken` (`select!`) |
 | 6 | Discovery filter | `DeviceDiscovery::start` (`discovery.rs`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
@@ -544,6 +550,8 @@ flowchart LR
     E3b -- "Measurement (broadcast 64)" --> REC
     WT -- "WorkoutEvent (unbounded mpsc)" --> REC
     REC -- "journal calls (velo-db thread)" --> DB[(velo.db)]
+    REC -- "LiveUpdate (mpsc 64, try_send)" --> E4c[RECORDING_UPDATE emitter<br/>task 4c]
+    E4c -- "recording_update<br/>RecordingUpdate" --> UI
     HRS[heart rate session<br/>task 13] -- "HeartRateMeasurement (broadcast 16)" --> HF[heart rate forwarder<br/>task 15]
     HF -- "HeartRateData (mpsc 32)" --> E3b[HEART_RATE emitter<br/>task 3b]
     WT -- "Target (watch)" --> TW
@@ -572,6 +580,7 @@ flowchart LR
 | `HEART_RATE` | `heart_rate` | `HeartRateData` (`{ heartRate, timestamp }`, `heartRate` null without skin contact) | task 3b, for each measurement, about once a second while a monitor is connected |
 | `APP_ERROR` | `app_error` | `AppError` (`{ kind, message }`) | task 2 |
 | `WORKOUT_STATUS` | `workout_status` | `WorkoutProgress` (`{ phase, elapsedMs, totalMs, targetPower, ftp, intensity }`) | task 2b, on each change of the latest workout's progress: about once a second while it runs, and when it pauses, resumes, finishes or is stopped (also by `replace_trainer`). A `watch` keeps the latest. |
+| `RECORDING_UPDATE` | `recording_update` | `RecordingUpdate` (`{ recordingId, seq, tMs, workoutMs, event: { kind, ... } }`) | task 4c, for each event the recorder collects, right away (before any flush). A full channel drops one; the frontend sees the gap in `seq` and fetches `get_live_recording` again. |
 | `BLUETOOTH_STATUS` | `bluetooth_status` | `BluetoothStatus` (`"on" \| "off" \| "unknown" \| "unavailable" \| "unauthorized"`) | task 4b, on each change. A `watch` keeps only the latest value, so a quick off and on can arrive as just `on`. |
 
 ## Data flows
@@ -731,6 +740,12 @@ the `WorkoutRecord` with `finish`. If the app dies first, the journal holds ever
 last flush, and the next start's `WorkoutHistory::recover` rebuilds it with the same
 `RecordBuilder`. A workout never waits for the database and starts while it is unavailable.
 
+The recorder also sends each event as a `LiveUpdate` (with its workout time) to
+`RecordingChannel` the moment it collects it, whether or not the database is up, and never
+waits for it. `get_live_recording` asks the latest recorder for a snapshot over a one-shot reply
+(`Snapshots::get`), so the snapshot and its `lastSeq` match; the frontend skips updates up to
+`lastSeq` and appends the rest.
+
 The runner has one clock (`Clock`: time banked before the last pause plus time since the
 resume, on tokio's `Instant`). Targets change exactly at segment boundaries, which are
 absolute offsets from `WorkoutPlan`. When the workout ends, task 8 sets `Target::Free` (a flat
@@ -819,6 +834,7 @@ recording sink under paused tokio time.
 | `stop_workout` / `pause_workout` / `resume_workout` | workout | – | – | yes |
 | `set_workout_intensity` | workout | `intensity` (`{ kind: 'offset' \| 'percent', value }`, applied to each power target) | – | yes |
 | `get_workout_status` | workout | – | `WorkoutProgress \| null` (latest; changes come as `workout_status`) | yes |
+| `get_live_recording` | workout | – | `LiveRecording \| null` (the recording so far and its `lastSeq`, answered by the recorder task so they match; null when no workout records) | yes |
 
 Capabilities: `src-tauri/capabilities/migrated.json` (core, fs read, dialog, shell open, log).
 Adding a command end to end: `.claude/skills/add-tauri-command/SKILL.md`.

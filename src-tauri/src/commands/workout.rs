@@ -5,6 +5,7 @@ use velo_workout::{intensity::Intensity, runner::Command};
 use crate::{
     app::{error::AppResult, session, state::Slot},
     ride::{
+        recording_dto::LiveRecording,
         trainer::Trainer,
         workout::{RecorderSetup, WorkoutProgress, WorkoutState},
     },
@@ -65,4 +66,16 @@ pub async fn get_workout_status(
     workout_state: State<'_, WorkoutState>,
 ) -> AppResult<Option<WorkoutProgress>> {
     Ok(workout_state.progress())
+}
+
+/**
+ * The running workout's recording so far, None when no workout is recording. RECORDING_UPDATE
+ * sends each event after `lastSeq`.
+ */
+#[tauri::command(async)]
+pub async fn get_live_recording(
+    workout_state: State<'_, WorkoutState>,
+) -> AppResult<Option<LiveRecording>> {
+    let snapshot = workout_state.live_recording().await;
+    Ok(snapshot.map(LiveRecording::from))
 }

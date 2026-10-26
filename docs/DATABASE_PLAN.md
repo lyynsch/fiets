@@ -1,9 +1,10 @@
 # Plan: a local SQLite database
 
-Status: steps 1–5 of the
+Status: steps 1–6 of the
 [implementation steps](#implementation-steps-one-pr-each-verify_backendsh-passing) (the
 `velo-store` foundation, the codec and the workout library, the user profile, the recording
-domain, recording storage and wiring) are implemented; steps 6–8 are not (2026-10-26). The requirements come from the "introduce a
+domain, recording storage and wiring, the live recording stream) are implemented; steps 7 and 8
+are not (2026-10-26). The requirements come from the "introduce a
 local db (sqlite)" section of `backend-todos.md`: store the available workouts, the user data
 (name, weight, FTP) and completed workouts (the workout itself, elapsed and paused time, the
 intensities used, and the heart rate, cadence and power series). Speed, distance and target power
@@ -480,10 +481,20 @@ New commands:
      - `WorkoutHistory::find` (by recording id) reads a completed workout for the tests; the
        history commands (step 7) add list, get and delete.
 
-6. **Live recording stream:**
+6. **Live recording stream** (done):
    - Live updates and `snapshot()` in the recorder, `RecordingChannel`, the `recording_update`
      emitter, and `get_live_recording`.
    - The hook and a live chart over the planned blocks on the Workout page.
+   - As built:
+     - The series reach the frontend as columns (`{ tMs, workoutMs, values }` per series),
+       like the stored format, rather than one object per point.
+     - `WorkoutRecorder::snapshots()` hands out a cheap `Snapshots` handle, so `WorkoutState`
+       can release its lock before asking. Once the workout has ended there is no snapshot,
+       also while the record is still being saved.
+     - The chart shows the target the workout set so far (a step line up to now), the power
+       and, on its own axis, the heart rate. The rest of the planned blocks isn't drawn ahead
+       of time yet.
+
 7. **History:** commands, plus a list and a detail chart in the frontend that reuses the live
    chart.
 8. **Optional hardening:**

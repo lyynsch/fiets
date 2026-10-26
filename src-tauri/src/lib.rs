@@ -15,7 +15,10 @@ use tauri_plugin_log::{self, Target, TargetKind};
 use velo_store::{error::StoreError, Store};
 
 use app::{
-    channels::{manage_channels, AppErrorChannel, BluetoothStatusChannel, MeasurementChannel},
+    channels::{
+        manage_channels, AppErrorChannel, BluetoothStatusChannel, MeasurementChannel,
+        RecordingChannel,
+    },
     emitters::spawn_emitters,
     session::{self, get_or_create_context},
     state::Slot,
@@ -31,8 +34,8 @@ use commands::{
     profile::{get_user_profile, save_user_profile},
     trainer::set_target_power,
     workout::{
-        get_workout_status, pause_workout, resume_workout, set_workout_intensity, start_workout,
-        stop_workout,
+        get_live_recording, get_workout_status, pause_workout, resume_workout,
+        set_workout_intensity, start_workout, stop_workout,
     },
 };
 use ride::{
@@ -112,6 +115,7 @@ pub fn run() {
                 journal: Arc::new(store.history.clone()),
                 measurements: app.state::<MeasurementChannel>().sender.clone(),
                 errors: app.state::<AppErrorChannel>().store_errors(),
+                live_updates: app.state::<RecordingChannel>().sender.clone(),
             });
             let store_errors = app.state::<AppErrorChannel>().sender.clone();
             tauri::async_runtime::spawn(async move {
@@ -165,7 +169,8 @@ pub fn run() {
             pause_workout,
             resume_workout,
             set_workout_intensity,
-            get_workout_status
+            get_workout_status,
+            get_live_recording
         ])
         .build(tauri::generate_context!());
 

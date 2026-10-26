@@ -10,5 +10,11 @@ pub const DEVICES_UPDATED: &str = "devices_updated";
 pub const WORKOUT_STATUS: &str = "workout_status";
 /** Errors from background tasks (no command to return them to). Payload: `AppError`. */
 pub const APP_ERROR: &str = "app_error";
+/**
+ * The running workout's recording got an event (a measurement or a runner event), right as
+ * it happened. Payload: `RecordingUpdate`. A gap in `seq` means updates were dropped: fetch
+ * `get_live_recording` again.
+ */
+pub const RECORDING_UPDATE: &str = "recording_update";
 /** Bluetooth was switched on or off, or became unusable. Payload: `BluetoothStatus`. */
 pub const BLUETOOTH_STATUS: &str = "bluetooth_status";

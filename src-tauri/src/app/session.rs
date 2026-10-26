@@ -1099,6 +1099,7 @@ mod tests {
             journal,
             measurements: tokio::sync::broadcast::channel(16).0,
             errors: Arc::new(|_| {}),
+            live_updates: mpsc::channel(64).0,
         }
     }
 

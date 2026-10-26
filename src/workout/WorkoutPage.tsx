@@ -7,6 +7,8 @@ import { useUserProfile } from '@/profile';
 import { RideDataDisplay } from '@/ride';
 import { useWorkoutProgress } from './useWorkoutProgress';
 import { IntensityControl } from './IntensityControl';
+import { LiveRecordingChart } from './LiveRecordingChart';
+import { useLiveRecording } from './useLiveRecording';
 import { WorkoutProgress } from './workoutProgress.models';
 
 type WorkoutSettingsProps = {
@@ -81,6 +83,7 @@ export const WorkoutPage = () => {
   // The backend's, so pauses on the trainer and a workout that ends or is stopped show here.
   const { data: progress } = useWorkoutProgress();
   const status = statusOf(progress);
+  const { data: liveRecording } = useLiveRecording();
 
   const startWorkout = useCallback(() => {
     invoke('start_workout', { baseFtp }).catch((e) => {
@@ -144,6 +147,7 @@ export const WorkoutPage = () => {
         </Flex>
       )}
       <RideDataDisplay />
+      {liveRecording && <LiveRecordingChart recording={liveRecording} />}
     </Flex>
   );
 };

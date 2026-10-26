@@ -42,7 +42,8 @@ src-tauri/src/
                    (app data folder, velo-dev.db in debug builds), generate_handler! list, exit hook (RunEvent::Exit -> session::shutdown, 3 s limit)
   app/             the app layer, with commands/ the only code that uses Tauri:
                    channels.rs (mpsc channel structs managed as state, and MeasurementChannel:
-                   a broadcast of Measurements for the recorder), emitters.rs (tasks that
+                   a broadcast of Measurements for the recorder; RecordingChannel: the
+                   recorders' live updates), emitters.rs (tasks that
                    emit channel messages as events; the ride data and heart rate ones also
                    send each as a Measurement), session.rs (get_or_create_context/
                    _provider, get_usable_context (fails fast while Bluetooth is off),
@@ -53,13 +54,14 @@ src-tauri/src/
                    recordings)),
                    error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>),
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
-                   APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS)
+                   APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECORDING_UPDATE)
   commands/        #[tauri::command]s: library.rs (import/list/rename/select/delete_workout,
                    WorkoutSummary and SelectedWorkout IPC types), profile.rs
                    (get/save_user_profile, UserProfile IPC type with the weight in kg),
                    device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor), trainer.rs (POC set_target_power), workout.rs
-                   (start/stop/pause/resume, set_workout_intensity, get_workout_status)
+                   (start/stop/pause/resume, set_workout_intensity, get_workout_status,
+                   get_live_recording)
   bluetooth/       BLE discovery/connection (DeviceContext), adapter_state.rs (BluetoothStatus
                    on/off/unknown/unavailable/unauthorized, followed by a DeviceContext task
                    that also restarts the scan when Bluetooth comes back on),
@@ -80,7 +82,10 @@ src-tauri/src/
                    WorkoutHandle + each workout's WorkoutRecorder until its record is saved,
                    select/start/stop/send_command/recordings_finished; RecorderSetup<J>: the
                    journal (WorkoutHistory in the app), measurements and error sink every
-                   start records with; follow_workout forwards trainer pauses),
+                   start records with; live_recording: the latest recorder's snapshot;
+                   follow_workout forwards trainer pauses), recording_dto.rs (IPC types of
+                   the live stream: LiveRecording, RecordingUpdate, SeriesDto with tMs and
+                   workoutMs on every point),
                    HeartRateMonitor (heart_rate_monitor.rs: HRS + link supervisor + forwarder
                    to the heart rate channel, independent of the trainer and the workout),
                    ConnectedDevice (connected_devices.rs: is_connected_to/link_up_changes of
@@ -108,7 +113,9 @@ crates/
                    and on recovery), recorder.rs (RecordingJournal trait: begin/append/
                    finish, all repeatable; WorkoutRecorder task: stamps and collects, flushes
                    every second and after pause/resume/intensity beside the collecting,
-                   keeps everything while the journal fails, finishes the record);
+                   keeps everything while the journal fails, finishes the record; sends
+                   each event as a LiveUpdate (try_send) and answers Snapshots::get with
+                   the Recording so far and its last seq);
                    testing.rs RecordingSink, MemoryJournal (fail/stall) (feature `testing`)
   velo-store/      the only code that knows SQL: Store (open: returns at once, the file is
                    opened on first use; unavailable: no folder for it), database.rs (Database:
@@ -133,8 +140,11 @@ src/
   routing.tsx      routes: /device, /workout, /profile (children of App.tsx layout)
   device/          scan + connect UI (trainers and heart rate monitors)
   workout/         workout library (useWorkoutLibrary hooks, WorkoutLibraryList: select,
-                   rename, delete; import a file), block visualization (recharts), FTP
-                   pre-filled from the profile
+                   rename, delete; import a file), block visualization, FTP pre-filled
+                   from the profile, the live recording (useLiveRecording: snapshot +
+                   recording_update, applyUpdate in liveRecording.models.ts;
+                   LiveRecordingChart: power/target and heart rate over workout time,
+                   recharts)
   profile/         the profile form (name, weight, FTP), useUserProfile
   components/ui/   Chakra v3 snippets (provider, color-mode), imported via the `@/` alias
   errors.ts        AppError type + errorMessage() for rejected invokes
