@@ -1,9 +1,10 @@
-import { Flex, Heading, NumberInput, Button, Field } from '@chakra-ui/react';
+import { Flex, Heading, NumberInput, Button, Field, Text } from '@chakra-ui/react';
 import { WorkoutSelection } from './WorkoutSelection';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
 import { showError } from '@/errors';
+import { useWorkoutProgress } from './useWorkoutProgress';
+import { WorkoutProgress } from './workoutProgress.models';
 
 type WorkoutSettingsProps = {
   onBaseFtpChange: (ftp: number) => void;
@@ -44,62 +45,54 @@ const WorkoutSettings = ({ onBaseFtpChange }: WorkoutSettingsProps) => {
 
 type WorkoutStatus = 'idle' | 'running' | 'paused';
 
+/** What the buttons follow. A finished or stopped workout leaves the page idle. */
+const statusOf = (progress: WorkoutProgress | null | undefined): WorkoutStatus => {
+  switch (progress?.phase) {
+    case 'running':
+      return 'running';
+    case 'paused':
+      return 'paused';
+    default:
+      return 'idle';
+  }
+};
+
+/** m:ss */
+const formatTime = (ms: number): string => {
+  const seconds = Math.floor(ms / 1000);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+};
+
 export const WorkoutPage = () => {
   const [isWorkoutValid, setIsWorkoutValid] = useState(false);
-  const [status, setStatus] = useState<WorkoutStatus>('idle');
   const [baseFtp, setBaseFtp] = useState(100);
-
-  // Sent by the backend when all blocks are done (WORKOUT_FINISHED in src-tauri/src/app/events.rs).
-  useEffect(() => {
-    const unlisten = listen('workout_finished', () => setStatus('idle'));
-    return () => {
-      unlisten.then((f) => f());
-    };
-  }, []);
+  // The backend's, so pauses on the trainer and a workout that ends or is stopped show here.
+  const { data: progress } = useWorkoutProgress();
+  const status = statusOf(progress);
 
   const startWorkout = useCallback(() => {
-    invoke('start_workout', { baseFtp })
-      .then(() => {
-        setStatus('running');
-        console.log('Started workout');
-      })
-      .catch((e) => {
-        showError('Failed to start the workout', e);
-      });
-  }, [baseFtp, setStatus]);
+    invoke('start_workout', { baseFtp }).catch((e) => {
+      showError('Failed to start the workout', e);
+    });
+  }, [baseFtp]);
 
   const stopWorkout = useCallback(() => {
-    invoke('stop_workout')
-      .then(() => {
-        setStatus('idle');
-        console.log('Stopped workout');
-      })
-      .catch((e) => {
-        showError('Failed to stop the workout', e);
-      });
-  }, [setStatus]);
+    invoke('stop_workout').catch((e) => {
+      showError('Failed to stop the workout', e);
+    });
+  }, []);
 
   const pauseWorkout = useCallback(() => {
-    invoke('pause_workout')
-      .then(() => {
-        setStatus('paused');
-        console.log('Stopped workout');
-      })
-      .catch((e) => {
-        showError('Failed to pause the workout', e);
-      });
-  }, [setStatus]);
+    invoke('pause_workout').catch((e) => {
+      showError('Failed to pause the workout', e);
+    });
+  }, []);
 
   const resumeWorkout = useCallback(() => {
-    invoke('resume_workout')
-      .then(() => {
-        setStatus('running');
-        console.log('Stopped workout');
-      })
-      .catch((e) => {
-        showError('Failed to resume the workout', e);
-      });
-  }, [setStatus]);
+    invoke('resume_workout').catch((e) => {
+      showError('Failed to resume the workout', e);
+    });
+  }, []);
 
   return (
     <Flex direction="column" rowGap={16}>
@@ -120,10 +113,17 @@ export const WorkoutPage = () => {
         <Button onClick={resumeWorkout} disabled={status !== 'paused'}>
           Resume
         </Button>
-        <Button onClick={stopWorkout} disabled={status !== 'running'}>
+        <Button onClick={stopWorkout} disabled={status === 'idle'}>
           Stop
         </Button>
       </Flex>
+      {progress && status !== 'idle' && (
+        <Text>
+          {status === 'paused' ? 'Paused' : 'Running'}: {formatTime(progress.elapsedMs)} /{' '}
+          {formatTime(progress.totalMs)}
+          {progress.targetPower !== null && `, ${progress.targetPower} W`}
+        </Text>
+      )}
     </Flex>
   );
 };

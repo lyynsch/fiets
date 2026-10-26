@@ -25,7 +25,10 @@ use commands::{
         get_fms_devices, start_fms_device_listener, stop_fms_device_listener,
     },
     trainer::{set_target_power, start_emit_ibd, stop_emit_ibd},
-    workout::{parse_workout, pause_workout, resume_workout, start_workout, stop_workout},
+    workout::{
+        get_workout_status, parse_workout, pause_workout, resume_workout, start_workout,
+        stop_workout,
+    },
 };
 use ride::{trainer::Trainer, workout::WorkoutState};
 
@@ -112,7 +115,8 @@ pub fn run() {
             start_workout,
             stop_workout,
             pause_workout,
-            resume_workout
+            resume_workout,
+            get_workout_status
         ])
         .build(tauri::generate_context!());
 
