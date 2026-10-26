@@ -50,7 +50,8 @@ compile error.
    ```
    Wrap reads in `useQuery` and writes in `useMutation` (`@tanstack/react-query`). Surface
    errors in the UI with `errorMessage(e)` from `@/errors` (rejections are `AppError`s).
-10. For events: `listen<Payload>(EVENT_NAME, ...)` inside `useEffect` and return the unlisten.
+10. For events: `useTauriEvent<Payload>(EVENT_NAME, ...)` or `useLatestEvent<Payload>(EVENT_NAME)`
+    from `src/useTauriEvent.ts`, which unlisten on unmount.
 11. `npx tsc --noEmit && npm run lint`
 
 ## Finish

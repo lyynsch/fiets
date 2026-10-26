@@ -9,6 +9,12 @@ use thiserror::Error;
  * while it runs.
  */
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/** Bounds discovering a peripheral's services. */
+pub(crate) const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
+/** Bounds subscribe, read, write, disconnect and getting the notification stream. */
+pub(crate) const GATT_TIMEOUT: Duration = Duration::from_secs(5);
+/** `is_connected` counts as false after this. */
+pub(crate) const IS_CONNECTED_TIMEOUT: Duration = Duration::from_secs(2);
 
 /**
  * Failure reasons when subscribing to a peripheral's characteristic

@@ -8,3 +8,7 @@ pub type Resistance = i16;
 pub type Power = i16;
 /** rpm */
 pub type Cadence = f32;
+/** bpm */
+pub type HeartRate = u16;
+/** The time between two heart beats, 1/1024 s */
+pub type RrInterval = u16;

@@ -1,5 +1,8 @@
 pub const RIDE_DATA: &str = "indoor_bike_data";
-pub const DEVICE_INFO: &str = "fms_devices_updated";
+/** The heart rate monitor sent a measurement, about once a second. Payload: `HeartRateData`. */
+pub const HEART_RATE: &str = "heart_rate";
+/** The discovered trainers and heart rate monitors changed. Payload: `BluetoothDevice[]`. */
+pub const DEVICES_UPDATED: &str = "devices_updated";
 /**
  * The workout's progress changed: about once a second while it runs, and when it pauses,
  * resumes or ends (finished or stopped). Payload: `WorkoutProgress`.

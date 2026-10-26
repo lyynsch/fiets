@@ -1,4 +1,4 @@
-use super::dto::BluetoothDevice;
+use super::dto::{BluetoothDevice, DeviceKind};
 
 /**
  * The devices found by discovery, in the order they were found. `K` identifies a device
@@ -6,7 +6,16 @@ use super::dto::BluetoothDevice;
  */
 #[derive(Debug)]
 pub struct DeviceList<K> {
-    devices: Vec<(K, BluetoothDevice)>,
+    devices: Vec<ListedDevice<K>>,
+}
+
+/**
+ * A device in the list, and the id it is known by.
+ */
+#[derive(Debug)]
+struct ListedDevice<K> {
+    id: K,
+    device: BluetoothDevice,
 }
 
 impl<K: PartialEq> DeviceList<K> {
@@ -21,26 +30,27 @@ impl<K: PartialEq> DeviceList<K> {
      * so repeated advertisements of a known device don't cause an update.
      */
     pub fn update(&mut self, id: K, device: BluetoothDevice) -> bool {
-        match self.devices.iter_mut().find(|(known, _)| *known == id) {
-            Some((_, known)) if *known == device => false,
-            Some((_, known)) => {
-                *known = device;
+        match self.devices.iter_mut().find(|listed| listed.id == id) {
+            Some(listed) if listed.device == device => false,
+            Some(listed) => {
+                listed.device = device;
                 true
             }
             None => {
-                self.devices.push((id, device));
+                self.devices.push(ListedDevice { id, device });
                 true
             }
         }
     }
 
     /**
-     * Sets each device's `is_connected` to `is_connected(id)`. Returns whether any changed.
+     * Sets each device's `is_connected` to `is_connected(kind, id)`. Returns whether any
+     * changed.
      */
-    pub fn set_connected(&mut self, is_connected: impl Fn(&K) -> bool) -> bool {
+    pub fn set_connected(&mut self, is_connected: impl Fn(DeviceKind, &K) -> bool) -> bool {
         let mut changed = false;
-        for (id, device) in &mut self.devices {
-            let connected = is_connected(id);
+        for ListedDevice { id, device } in &mut self.devices {
+            let connected = is_connected(device.kind, id);
             changed |= device.is_connected != connected;
             device.is_connected = connected;
         }
@@ -50,7 +60,7 @@ impl<K: PartialEq> DeviceList<K> {
     pub fn devices(&self) -> Vec<BluetoothDevice> {
         self.devices
             .iter()
-            .map(|(_, device)| device.clone())
+            .map(|listed| listed.device.clone())
             .collect()
     }
 }
@@ -58,6 +68,7 @@ impl<K: PartialEq> DeviceList<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bluetooth::dto::DeviceKind;
 
     #[test]
     fn adds_new_devices_in_order() {
@@ -96,18 +107,19 @@ mod tests {
         list.update(1, device("KICKR", false));
         list.update(2, device("Neo", true));
 
-        assert!(list.set_connected(|id| *id == 1));
+        assert!(list.set_connected(|_, id| *id == 1));
         assert_eq!(
             list.devices(),
             vec![device("KICKR", true), device("Neo", false)]
         );
-        assert!(!list.set_connected(|id| *id == 1));
+        assert!(!list.set_connected(|_, id| *id == 1));
     }
 
     fn device(name: &str, is_connected: bool) -> BluetoothDevice {
         BluetoothDevice {
             id: name.to_owned(),
             name: name.to_owned(),
+            kind: DeviceKind::Trainer,
             is_connected,
             address: String::from("00:00:00:00:00:00"),
         }

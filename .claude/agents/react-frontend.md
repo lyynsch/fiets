@@ -15,7 +15,7 @@ Before changing code:
 While working:
 - Put features in their own folder (`src/<feature>/`) with an `index.ts` barrel, and register
   routes in `src/routing.tsx`.
-- Data from Rust goes through `@tanstack/react-query`. Event listeners must unlisten on cleanup.
+- Data from Rust goes through `@tanstack/react-query`. Listen to events with `useTauriEvent` / `useLatestEvent` (`src/useTauriEvent.ts`), which unlisten on unmount.
 - Show command errors to the user (Chakra toast/alert) instead of only `console.log`.
 - Keep components small. Move IPC calls into hooks (`use<Thing>.ts`) when reused.
 

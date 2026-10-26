@@ -3,6 +3,7 @@ use thiserror::Error;
 use velo_ftms::{
     connectivity::{ConnectionError, SubscriptionError},
     control_point::ControlPointError,
+    gatt::ServiceKind,
 };
 use velo_workout::workout_parser::WorkoutParserError;
 
@@ -27,8 +28,9 @@ pub enum AppError {
     NotConnected,
     #[error("No trainer is set up. Connect to a trainer first.")]
     NoTrainer,
-    #[error("The connected device does not support the Fitness Machine Service.")]
-    UnsupportedDevice,
+    /** The service the device lacks */
+    #[error("The connected device does not support the {0}.")]
+    UnsupportedDevice(ServiceKind),
     #[error(transparent)]
     Bluetooth(#[from] BluetoothError),
     #[error(transparent)]
@@ -55,7 +57,7 @@ impl AppError {
             AppError::BluetoothOff => "bluetoothOff",
             AppError::NotConnected => "notConnected",
             AppError::NoTrainer => "noTrainer",
-            AppError::UnsupportedDevice => "unsupportedDevice",
+            AppError::UnsupportedDevice(_) => "unsupportedDevice",
             AppError::Bluetooth(_) => "bluetooth",
             AppError::Connection(_) => "connection",
             AppError::Subscription(_) => "subscription",
@@ -148,7 +150,7 @@ mod tests {
             | AppError::BluetoothOff
             | AppError::NotConnected
             | AppError::NoTrainer
-            | AppError::UnsupportedDevice
+            | AppError::UnsupportedDevice(_)
             | AppError::Bluetooth(_)
             | AppError::Connection(_)
             | AppError::Subscription(_)
@@ -162,7 +164,7 @@ mod tests {
             AppError::BluetoothOff,
             AppError::NotConnected,
             AppError::NoTrainer,
-            AppError::UnsupportedDevice,
+            AppError::UnsupportedDevice(ServiceKind::FitnessMachine),
             AppError::Bluetooth(BluetoothError::DeviceNotFound),
             AppError::Connection(ConnectionError::Timeout),
             AppError::Subscription(SubscriptionError::NotifyPropMissing),

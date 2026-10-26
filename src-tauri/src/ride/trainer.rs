@@ -6,7 +6,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tokio::time::{timeout, timeout_at, Instant};
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use velo_ftms::{
     control_point::ControlPointCommand, fitness_machine_service::FitnessMachineService,
@@ -15,19 +15,16 @@ use velo_ftms::{
 use velo_workout::target::{Target, TargetSink as _};
 
 use super::{
+    connected_devices::ConnectedDevice,
     ride_controller::{RideController, RideControllerError},
     ride_data::RideData,
     ride_data_provider::RideDataProvider,
     target::{ErrorSink, TargetWriter},
+    tasks::stop_tasks,
 };
 
 const LOGGER_TARGET: &str = "Trainer";
 const EVENT_BUFFER: usize = 16;
-/**
- * How long `shutdown` waits for the trainer's tasks to end after cancelling them, in total.
- * Tasks still running then are aborted.
- */
-const TASK_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 /** How long `shutdown` waits for the trainer to answer Reset. */
 const RESET_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -43,11 +40,23 @@ pub struct Trainer<P: GattPeripheral = Peripheral> {
     /** Where targets are set. Its task applies them, and applies them again after a reconnect. */
     pub(super) targets: Arc<TargetWriter>,
     events: broadcast::Sender<TrainerEvent>,
-    // Stops this trainer's tasks: the link supervisor, the target writer, the event mapper and
-    // the ride data stream.
+    // Stops this trainer's tasks and the ride data stream.
     token: CancellationToken,
-    // Their handles, which `shutdown` takes and awaits. The ride data stream's is in the provider.
-    tasks: Arc<StdMutex<Vec<JoinHandle<()>>>>,
+    // None once `shutdown` took them. The ride data stream's handle is in the provider.
+    tasks: Arc<StdMutex<Option<TrainerTasks>>>,
+}
+
+/**
+ * The handles of the trainer's tasks, which `shutdown` takes and awaits.
+ */
+#[derive(Debug)]
+struct TrainerTasks {
+    /** Reconnects whenever the link drops */
+    supervisor: JoinHandle<()>,
+    /** Applies the target, and applies it again after a reconnect */
+    target_writer: JoinHandle<()>,
+    /** Maps the trainer's statuses to `TrainerEvent`s */
+    event_mapper: JoinHandle<()>,
 }
 
 /**
@@ -112,7 +121,11 @@ impl<P: GattPeripheral> Trainer<P> {
             targets: Arc::new(targets),
             events,
             token,
-            tasks: Arc::new(StdMutex::new(vec![supervisor, writer, event_mapper])),
+            tasks: Arc::new(StdMutex::new(Some(TrainerTasks {
+                supervisor,
+                target_writer: writer,
+                event_mapper,
+            }))),
         })
     }
 
@@ -125,22 +138,6 @@ impl<P: GattPeripheral> Trainer<P> {
 
     pub fn peripheral_id(&self) -> P::Id {
         self.fms.peripheral_id()
-    }
-
-    /**
-     * Whether the trainer is on the peripheral `id` and its link is up. Uses the FMS's link
-     * state (`is_link_up`) instead of asking the peripheral, so it's cheap enough to run for
-     * every advertisement.
-     */
-    pub fn is_connected_to(&self, id: &P::Id) -> bool {
-        self.fms.peripheral_id() == *id && self.fms.is_link_up()
-    }
-
-    /**
-     * Whether the trainer's link is up, as `is_connected_to` sees it, and its changes.
-     */
-    pub fn link_up_changes(&self) -> watch::Receiver<bool> {
-        self.fms.link_up_changes()
     }
 
     /**
@@ -174,9 +171,9 @@ impl<P: GattPeripheral> Trainer<P> {
         // Stopped first, or they would reconnect right after the disconnect, and the target
         // writer would apply a target after the Reset.
         self.token.cancel();
-        let mut tasks = std::mem::take(&mut *self.tasks());
-        tasks.extend(self.ride_data_provider.stop_stream().await);
-        stop_tasks(tasks).await;
+        let tasks = self.tasks().take().map(TrainerTasks::into_handles);
+        let ride_data_stream = self.ride_data_provider.stop_stream().await;
+        stop_tasks(tasks.into_iter().flatten().chain(ride_data_stream)).await;
 
         if disconnect {
             self.release().await;
@@ -210,23 +207,26 @@ impl<P: GattPeripheral> Trainer<P> {
         }
     }
 
-    fn tasks(&self) -> MutexGuard<'_, Vec<JoinHandle<()>>> {
+    fn tasks(&self) -> MutexGuard<'_, Option<TrainerTasks>> {
         self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/**
- * Waits for cancelled tasks to end, and aborts those still running after `TASK_STOP_TIMEOUT`.
- */
-async fn stop_tasks(tasks: Vec<JoinHandle<()>>) {
-    let deadline = Instant::now() + TASK_STOP_TIMEOUT;
-    for mut task in tasks {
-        if timeout_at(deadline, &mut task).await.is_err() {
-            log::warn!(target: &LOGGER_TARGET, "A trainer task didn't stop in time, aborting it");
-            task.abort();
-            // Ends at its next await now.
-            let _ = task.await;
-        }
+impl<P: GattPeripheral> ConnectedDevice for Trainer<P> {
+    type Id = P::Id;
+
+    fn is_connected_to(&self, id: &P::Id) -> bool {
+        self.fms.peripheral_id() == *id && self.fms.is_link_up()
+    }
+
+    fn link_up_changes(&self) -> watch::Receiver<bool> {
+        self.fms.link_up_changes()
+    }
+}
+
+impl TrainerTasks {
+    fn into_handles(self) -> [JoinHandle<()>; 3] {
+        [self.supervisor, self.target_writer, self.event_mapper]
     }
 }
 
@@ -279,7 +279,7 @@ async fn forward_events(
 mod tests {
     use tokio::sync::mpsc;
     use tokio::task::AbortHandle;
-    use tokio::time::{sleep, timeout};
+    use tokio::time::{sleep, timeout, Instant};
     use velo_ftms::connectivity::ConnectionError;
     use velo_ftms::control_point::{ControlPointError, StopOrPause};
     use velo_ftms::testing::{fitness_machine_service, Call, FakePeripheral};
@@ -288,6 +288,7 @@ mod tests {
 
     use super::*;
     use crate::ride::ride_data_provider::RideDataProviderError;
+    use crate::ride::tasks::TASK_STOP_TIMEOUT;
 
     #[test]
     fn pause_stop_and_safety_key_pause_and_start_resumes() {
@@ -565,7 +566,8 @@ mod tests {
             let (trainer, _peripheral) = set_up().await;
             let hanging = tokio::spawn(std::future::pending::<()>());
             let hanging_handle = hanging.abort_handle();
-            trainer.tasks().push(hanging);
+            // Replaces the event mapper's handle. The mapper itself stops when cancelled.
+            trainer.tasks().as_mut().unwrap().event_mapper = hanging;
             let start = Instant::now();
 
             trainer.shutdown(true).await;
@@ -594,11 +596,14 @@ mod tests {
     }
 
     async fn task_handles(trainer: &Trainer<FakePeripheral>) -> Vec<AbortHandle> {
-        let mut handles: Vec<AbortHandle> = trainer
-            .tasks()
-            .iter()
-            .map(JoinHandle::abort_handle)
-            .collect();
+        let mut handles: Vec<AbortHandle> = {
+            let tasks = trainer.tasks();
+            let tasks = tasks.as_ref().unwrap();
+            [&tasks.supervisor, &tasks.target_writer, &tasks.event_mapper]
+                .into_iter()
+                .map(JoinHandle::abort_handle)
+                .collect()
+        };
         handles.extend(trainer.ride_data_provider.stream_task().await);
         handles
     }
