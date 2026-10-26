@@ -5,6 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { showError } from '@/errors';
 import { RideDataDisplay } from '@/ride';
 import { useWorkoutProgress } from './useWorkoutProgress';
+import { IntensityControl } from './IntensityControl';
 import { WorkoutProgress } from './workoutProgress.models';
 
 type WorkoutSettingsProps = {
@@ -119,11 +120,14 @@ export const WorkoutPage = () => {
         </Button>
       </Flex>
       {progress && status !== 'idle' && (
-        <Text>
-          {status === 'paused' ? 'Paused' : 'Running'}: {formatTime(progress.elapsedMs)} /{' '}
-          {formatTime(progress.totalMs)}
-          {progress.targetPower !== null && `, ${progress.targetPower} W`}
-        </Text>
+        <Flex direction="column" rowGap={4}>
+          <Text>
+            {status === 'paused' ? 'Paused' : 'Running'}: {formatTime(progress.elapsedMs)} /{' '}
+            {formatTime(progress.totalMs)}
+            {progress.targetPower !== null && `, ${progress.targetPower} W`}
+          </Text>
+          <IntensityControl progress={progress} />
+        </Flex>
       )}
       <RideDataDisplay />
     </Flex>

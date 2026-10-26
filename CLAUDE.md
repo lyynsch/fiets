@@ -47,7 +47,8 @@ src-tauri/src/
                    WORKOUT_STATUS, BLUETOOTH_STATUS)
   commands/        #[tauri::command]s: device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer), trainer.rs (POC set_target_power), workout.rs
-                   (parse/start/stop/pause/resume, get_workout_status)
+                   (parse/start/stop/pause/resume, set_workout_intensity,
+                   get_workout_status)
   bluetooth/       BLE discovery/connection (DeviceContext), adapter_state.rs (BluetoothStatus
                    on/off/unknown/unavailable/unauthorized, followed by a DeviceContext task
                    that also restarts the scan when Bluetooth comes back on),
@@ -70,10 +71,11 @@ crates/
                    GattPeripheral), link supervisor, connectivity errors, byte helpers;
                    testing.rs fakes (feature `testing`)
   velo-workout/    target.rs (Target, TargetSink), WorkoutParser (XML -> Vec<Block>),
-                   WorkoutPlan (blocks -> target segments at absolute offsets), runner.rs
-                   (WorkoutHandle: runner task that sets each segment's Target on a
-                   TargetSink, the trainer's TargetWriter in the app); testing.rs
-                   RecordingSink (feature `testing`)
+                   WorkoutPlan (blocks -> target segments at absolute offsets),
+                   intensity.rs (Intensity: W added to each power target or a % of it),
+                   runner.rs (WorkoutHandle: runner task that sets each segment's Target,
+                   adjusted by the Intensity, on a TargetSink, the trainer's TargetWriter
+                   in the app); testing.rs RecordingSink (feature `testing`)
 src/
   routing.tsx      routes: /device, /workout (children of App.tsx layout)
   device/          scan + connect UI
