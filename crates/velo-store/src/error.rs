@@ -48,6 +48,28 @@ pub enum StoreError {
     /** The worker thread stopped before it answered. The next call starts a new one. */
     #[error("The database worker stopped.")]
     WorkerGone,
+    /** Stored data that can't be written or read back. The row is left as it is. */
+    #[error(transparent)]
+    Codec(#[from] CodecError),
+    #[error("The workout isn't in the library (any more).")]
+    WorkoutNotFound(i64),
+    #[error("A workout needs a name.")]
+    EmptyName,
+}
+
+/**
+ * Turning a model into its stored JSON or back (`codec/`).
+ */
+#[derive(Debug, Error)]
+pub enum CodecError {
+    /** Written by a newer Velo, most likely. */
+    #[error("The data is stored in format version {0}, which this version of Velo can't read.")]
+    UnknownVersion(u32),
+    #[error("The stored data can't be read or written: {0}")]
+    Json(#[from] serde_json::Error),
+    /** JSON has no NaN or infinity: serde_json would write null, which can't be read back. */
+    #[error("The {0} is not a finite number, so it can't be stored.")]
+    NotFinite(&'static str),
 }
 
 impl StoreError {
@@ -68,7 +90,10 @@ impl StoreError {
             | StoreError::ForeignFile { .. }
             | StoreError::NewerSchema { .. }
             | StoreError::Corrupt(_)
-            | StoreError::SetAside(_) => false,
+            | StoreError::SetAside(_)
+            | StoreError::Codec(_)
+            | StoreError::WorkoutNotFound(_)
+            | StoreError::EmptyName => false,
         }
     }
 

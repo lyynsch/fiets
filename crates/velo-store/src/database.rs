@@ -119,13 +119,6 @@ impl Database {
      * must not duplicate anything: a commit that failed with an I/O error may have gone
      * through.
      */
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the repositories write, from implementation step 2 on"
-        )
-    )]
     pub(crate) async fn write<T, F>(&self, policy: RetryPolicy, op: F) -> Result<T, StoreError>
     where
         T: Send + 'static,
@@ -332,9 +325,7 @@ fn quick_check(connection: &Connection) -> Result<(), StoreError> {
  * one's write-ahead log.
  */
 fn set_aside(path: &Path) -> Result<PathBuf, StoreError> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis());
+    let stamp = unix_ms_now();
     let mut kept = sibling(path, &format!(".corrupt-{stamp}"));
     let mut copy = 1;
     while kept.exists() {
@@ -350,6 +341,17 @@ fn set_aside(path: &Path) -> Result<PathBuf, StoreError> {
     fs::rename(path, &kept)?;
     log::warn!(target: LOGGER_TARGET, "Kept the damaged database as {}", kept.display());
     Ok(kept)
+}
+
+/**
+ * Now, in ms since the Unix epoch: how the database stores points in time.
+ */
+pub(crate) fn unix_ms_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
 }
 
 /**

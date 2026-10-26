@@ -45,14 +45,15 @@ src-tauri/src/
                    emit channel messages as events), session.rs (get_or_create_context/
                    _provider, get_usable_context (fails fast while Bluetooth is off),
                    connect_trainer, replace_trainer, connect_heart_rate_monitor,
-                   replace_heart_rate_monitor, stop_running_workout, shutdown),
+                   replace_heart_rate_monitor, import_workout (reads the file once for the
+                   parser and the library), select_workout, stop_running_workout, shutdown),
                    error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>),
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS)
-  commands/        #[tauri::command]s: device.rs (Bluetooth status, scan, connect, which also
+  commands/        #[tauri::command]s: library.rs (import/list/rename/select/delete_workout,
+                   WorkoutSummary and SelectedWorkout IPC types), device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor), trainer.rs (POC set_target_power), workout.rs
-                   (parse/start/stop/pause/resume, set_workout_intensity,
-                   get_workout_status)
+                   (start/stop/pause/resume, set_workout_intensity, get_workout_status)
   bluetooth/       BLE discovery/connection (DeviceContext), adapter_state.rs (BluetoothStatus
                    on/off/unknown/unavailable/unauthorized, followed by a DeviceContext task
                    that also restarts the scan when Bluetooth comes back on),
@@ -84,7 +85,8 @@ crates/
                    helpers; the Heart Rate Service: heart_rate.rs (measurement parser),
                    HeartRateService (heart_rate_service.rs, on a GattLink like the FMS);
                    testing.rs fakes (feature `testing`)
-  velo-workout/    target.rs (Target, TargetSink), WorkoutParser (XML -> Vec<Block>),
+  velo-workout/    target.rs (Target, TargetSink), WorkoutParser (a file's text -> Workout
+                   { name, blocks }; rejects powers that aren't finite numbers),
                    WorkoutPlan (blocks -> target segments at absolute offsets),
                    intensity.rs (Intensity: W added to each power target or a % of it),
                    runner.rs (WorkoutHandle: runner task that sets each segment's Target,
@@ -98,11 +100,15 @@ crates/
                    synchronous=FULL/foreign keys, migrates), migrations.rs (schema v1, one
                    transaction per migration, user_version, `.bak-v<N>` copy before migrating),
                    retry.rs (RetryPolicy: Interactive, Background), error.rs (StoreError,
-                   is_transient; ErrorSink for files set aside)
+                   is_transient, CodecError; ErrorSink for files set aside), codec/ (Codec
+                   trait; block.rs: BlocksCodec with the frozen `mod v1`, golden file in
+                   tests/fixtures/), workout_library.rs (WorkoutLibrary: import by
+                   source_hash (SHA-256 of the file), list, get, rename, delete)
 src/
   routing.tsx      routes: /device, /workout (children of App.tsx layout)
   device/          scan + connect UI (trainers and heart rate monitors)
-  workout/         workout file selection, block visualization (recharts)
+  workout/         workout library (useWorkoutLibrary hooks, WorkoutLibraryList: select,
+                   rename, delete; import a file), block visualization (recharts)
   components/ui/   Chakra v3 snippets (provider, color-mode), imported via the `@/` alias
   errors.ts        AppError type + errorMessage() for rejected invokes
   useTauriEvent.ts useTauriEvent (listen while mounted, unlisten on unmount) and
@@ -115,8 +121,9 @@ and leaves orchestration across services (connecting, setting up or replacing th
 `DeviceContext` and `DeviceDiscovery` (created on first use, retried if Bluetooth is unavailable),
 `Trainer` (set by `connect_to_device`, the only record of the connected trainer) and
 `HeartRateMonitor` (set by `connect_to_heart_rate_monitor`, the same for the monitor).
-The `Store` needs no slot: it is always managed, and while the database can't be opened its
-calls fail with `StoreError::Unavailable` (`AppError::Storage`, kind `storage`) and try again.
+The store's repositories (`WorkoutLibrary`) need no slot: they are always managed, and while
+the database can't be opened their calls fail with `StoreError::Unavailable`
+(`AppError::Storage`, kind `storage`) and try again.
 Streaming data goes through tokio `mpsc` channels (the Bluetooth status through a `watch`,
 which `get_bluetooth_status` also reads) to an
 emitter task (`app/emitters.rs`), which calls `handle.emit(EVENT, payload)`. The frontend
@@ -156,7 +163,9 @@ Tauri, that only `velo-store` uses `rusqlite`, and that `velo-store` doesn't use
   `proptest` property tests (in the modules' own test modules) cover the FTMS and heart rate
   byte parsers (no panics on arbitrary bytes, length rules) and `WorkoutPlan` invariants.
   `velo-store` is tested against real SQLite files in a temp dir, in real time: the worker is a
-  thread, and paused tokio time would jump ahead while a test waits for it.
+  thread, and paused tokio time would jump ahead while a test waits for it. Each stored format
+  version has a golden file in `crates/velo-store/tests/fixtures/` that must keep decoding, and
+  property tests check that what the parser produces survives encode then decode.
 - **Known bugs and spec deviations are tracked in `KNOWN_ISSUES.md`.** Read the relevant section
   before changing an area. Remove an
   entry in the same commit that fixes it, and add new ones you find but don't fix.

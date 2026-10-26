@@ -26,10 +26,11 @@ use commands::{
         disconnect_from_heart_rate_monitor, get_bluetooth_status, get_connected_fms_device,
         get_devices, start_device_discovery, stop_device_discovery,
     },
+    library::{delete_workout, import_workout, list_workouts, rename_workout, select_workout},
     trainer::set_target_power,
     workout::{
-        get_workout_status, parse_workout, pause_workout, resume_workout, set_workout_intensity,
-        start_workout, stop_workout,
+        get_workout_status, pause_workout, resume_workout, set_workout_intensity, start_workout,
+        stop_workout,
     },
 };
 use ride::{heart_rate_monitor::HeartRateMonitor, trainer::Trainer, workout::WorkoutState};
@@ -98,7 +99,7 @@ pub fn run() {
             // Opening the database happens on its worker thread and never fails setup. Ask for
             // its schema version once, so a problem with it is reported right away.
             let store = open_store(app);
-            app.manage(store.clone());
+            app.manage(store.library.clone());
             let store_errors = app.state::<AppErrorChannel>().sender.clone();
             tauri::async_runtime::spawn(async move {
                 match store.schema_version().await {
@@ -142,7 +143,11 @@ pub fn run() {
             get_connected_fms_device,
             start_device_discovery,
             stop_device_discovery,
-            parse_workout,
+            import_workout,
+            list_workouts,
+            rename_workout,
+            select_workout,
+            delete_workout,
             start_workout,
             stop_workout,
             pause_workout,

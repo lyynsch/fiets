@@ -1,24 +1,28 @@
 //! The local SQLite database: the only code that knows SQL or the stored formats. Plan and
 //! decisions: `docs/DATABASE_PLAN.md`.
 
+mod codec;
 mod database;
 pub mod error;
 mod migrations;
 pub mod retry;
+pub mod workout_library;
 
 use std::path::PathBuf;
 
 use database::Database;
 use error::{ErrorSink, StoreError};
 use retry::RetryPolicy;
+use workout_library::WorkoutLibrary;
 
 /**
- * The app's database. Cheap to clone: every clone talks to the same worker thread, which owns
- * the only connection.
+ * The app's database, through one repository per kind of data. Cheap to clone: every clone
+ * talks to the same worker thread, which owns the only connection.
  */
 #[derive(Clone)]
 pub struct Store {
     database: Database,
+    pub library: WorkoutLibrary,
 }
 
 impl Store {
@@ -30,9 +34,7 @@ impl Store {
      * hears about it.
      */
     pub fn open(path: PathBuf, errors: ErrorSink) -> Store {
-        Store {
-            database: Database::open(path, errors),
-        }
+        Store::new(Database::open(path, errors))
     }
 
     /**
@@ -40,9 +42,7 @@ impl Store {
      * with `StoreError::Unavailable`, giving `reason`.
      */
     pub fn unavailable(reason: impl Into<String>) -> Store {
-        Store {
-            database: Database::missing(reason.into()),
-        }
+        Store::new(Database::missing(reason.into()))
     }
 
     /**
@@ -53,6 +53,13 @@ impl Store {
         self.database
             .read(RetryPolicy::Interactive, |tx| migrations::user_version(tx))
             .await
+    }
+
+    fn new(database: Database) -> Store {
+        Store {
+            library: WorkoutLibrary::new(database.clone()),
+            database,
+        }
     }
 }
 

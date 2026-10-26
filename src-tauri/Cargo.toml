@@ -42,6 +42,8 @@ velo-workout = { path = "../crates/velo-workout" }
 objc2-core-bluetooth = { version = "0.2.2", features = ["CBManager"] }
 
 [dev-dependencies]
+# The database for the library session tests.
+tempfile = "3.19.1"
 # Paused time (`#[tokio::test(start_paused = true)]`) for the workout ticker tests.
 tokio = { version = "1.35.0", features = ["test-util"] }
 velo-ftms = { path = "../crates/velo-ftms", features = ["testing"] }

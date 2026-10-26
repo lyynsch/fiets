@@ -1,4 +1,4 @@
-use std::{fs, io, path::Path, str::FromStr};
+use std::{io, str::FromStr};
 
 use roxmltree::{Document, Node};
 use thiserror::Error;
@@ -7,6 +7,7 @@ static LOGGER_TARGET: &str = "WorkoutParser";
 
 #[derive(Debug, Error)]
 pub enum WorkoutParserError {
+    /** The caller reads the file (`import_workout`), the parser only its text. */
     #[error("Could not read the workout file: {0}")]
     ReadFailed(#[from] io::Error),
     #[error("The workout file is not valid XML: {0}")]
@@ -32,24 +33,38 @@ pub enum Block {
     FreeRide { duration_ms: u64 },
 }
 
+/**
+ * A workout as the file describes it.
+ */
+#[derive(Debug, Clone, PartialEq)]
+pub struct Workout {
+    pub name: String,
+    pub blocks: Vec<Block>,
+}
+
 #[derive(Debug, Default)]
 pub struct WorkoutParser {
 }
 
 /**
- * Takes a workout file path and parses the file into separate blocks. A block it can't read
- * fails the whole file: skipping it would move every later block.
+ * Parses the text of a workout file into its name and blocks. A block it can't read fails the
+ * whole file: skipping it would move every later block.
  */
 impl WorkoutParser {
     pub fn new() -> WorkoutParser {
         WorkoutParser {}
     }
 
-    pub fn parse(&self, file_path: &Path) -> Result<Vec<Block>, WorkoutParserError> {
-        let file_content = fs::read_to_string(file_path)?;
-        let doc = Document::parse(&file_content)?;
+    /**
+     * The name comes from `<name>`, or is `fallback_name` (the file name, say) when that is
+     * missing or empty.
+     */
+    pub fn parse(&self, xml: &str, fallback_name: &str) -> Result<Workout, WorkoutParserError> {
+        let doc = Document::parse(xml)?;
+        let blocks = self.get_workout_blocks(&doc)?;
+        let name = workout_name(&doc).unwrap_or(fallback_name).to_owned();
 
-        self.get_workout_blocks(&doc)
+        Ok(Workout { name, blocks })
     }
 
     fn get_workout_blocks(&self, document: &Document) -> Result<Vec<Block>, WorkoutParserError> {
@@ -75,6 +90,19 @@ impl WorkoutParser {
 }
 
 /**
+ * The trimmed text of the root's <name>, None if it is missing or blank.
+ */
+fn workout_name<'a>(document: &'a Document) -> Option<&'a str> {
+    document
+        .root_element()
+        .children()
+        .find(|node| node.has_tag_name("name"))
+        .and_then(|node| node.text())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
+
+/**
  * A child element of <workout>. Its errors say which element and line.
  */
 struct BlockElement<'a, 'input> {
@@ -90,21 +118,21 @@ impl BlockElement<'_, '_> {
         let block = match self.name() {
             "SteadyState" => Block::SteadyState {
                 duration_ms: self.duration_ms("Duration")?,
-                power: self.attr("Power")?,
+                power: self.power("Power")?,
             },
             // Zwift's Warmup and Cooldown are ramps too, from PowerLow to PowerHigh in either
             // direction.
             "Ramp" | "Warmup" | "Cooldown" => Block::Ramp {
                 duration_ms: self.duration_ms("Duration")?,
-                power_low: self.attr("PowerLow")?,
-                power_high: self.attr("PowerHigh")?,
+                power_low: self.power("PowerLow")?,
+                power_high: self.power("PowerHigh")?,
             },
             "IntervalsT" => Block::Interval {
                 repeat: self.attr("Repeat")?,
                 on_duration_ms: self.duration_ms("OnDuration")?,
-                on_power: self.attr("OnPower")?,
+                on_power: self.power("OnPower")?,
                 off_duration_ms: self.duration_ms("OffDuration")?,
-                off_power: self.attr("OffPower")?,
+                off_power: self.power("OffPower")?,
             },
             "FreeRide" => Block::FreeRide {
                 duration_ms: self.duration_ms("Duration")?,
@@ -136,11 +164,27 @@ impl BlockElement<'_, '_> {
         self.node
             .attribute(attribute)
             .and_then(|value| value.parse().ok())
-            .ok_or_else(|| WorkoutParserError::InvalidAttribute {
-                block: self.name().to_owned(),
-                attribute,
-                line: self.line(),
-            })
+            .ok_or_else(|| self.invalid(attribute))
+    }
+
+    /**
+     * A power as a fraction of FTP. `f64` also parses "NaN" and "inf", which no workout means
+     * and which can't be stored as JSON, so they are invalid.
+     */
+    fn power(&self, attribute: &'static str) -> Result<f64, WorkoutParserError> {
+        let power: f64 = self.attr(attribute)?;
+        if !power.is_finite() {
+            return Err(self.invalid(attribute));
+        }
+        Ok(power)
+    }
+
+    fn invalid(&self, attribute: &'static str) -> WorkoutParserError {
+        WorkoutParserError::InvalidAttribute {
+            block: self.name().to_owned(),
+            attribute,
+            line: self.line(),
+        }
     }
 
     /**
@@ -159,10 +203,11 @@ mod tests {
 
     #[test]
     fn parses_the_sample_workout() {
-        let blocks = WorkoutParser::new().parse(&sample_path()).unwrap();
+        let workout = WorkoutParser::new().parse(SAMPLE, "sample").unwrap();
 
+        assert_eq!(workout.name, "sample", "the sample's <name/> is empty");
         assert_eq!(
-            blocks,
+            workout.blocks,
             vec![
                 Block::SteadyState { duration_ms: 300_000, power: 0.605 },
                 Block::Ramp { duration_ms: 300_000, power_low: 0.25, power_high: 0.75 },
@@ -283,15 +328,55 @@ mod tests {
     }
 
     #[test]
-    fn negative_and_nan_powers_parse() {
-        let blocks = parse(
-            r#"<SteadyState Duration="60" Power="-1"/>
-               <SteadyState Duration="60" Power="NaN"/>"#,
+    fn a_negative_power_parses() {
+        assert_eq!(
+            parse(r#"<SteadyState Duration="60" Power="-1"/>"#),
+            vec![Block::SteadyState { duration_ms: 60_000, power: -1.0 }]
         );
+    }
 
-        assert_eq!(blocks[0], Block::SteadyState { duration_ms: 60_000, power: -1.0 });
-        assert!(matches!(blocks[1], Block::SteadyState { power, .. } if power.is_nan()));
-        assert_eq!(blocks.len(), 2);
+    #[test]
+    fn a_power_that_is_not_a_finite_number_is_invalid() {
+        for (block, attribute) in [
+            (r#"<SteadyState Duration="60" Power="NaN"/>"#, "Power"),
+            (r#"<SteadyState Duration="60" Power="inf"/>"#, "Power"),
+            (r#"<Ramp Duration="60" PowerLow="-infinity" PowerHigh="1"/>"#, "PowerLow"),
+            (r#"<Warmup Duration="60" PowerLow="0.5" PowerHigh="nan"/>"#, "PowerHigh"),
+            (r#"<IntervalsT Repeat="2" OnDuration="30" OffDuration="30" OnPower="Infinity" OffPower="0.5"/>"#, "OnPower"),
+            (r#"<IntervalsT Repeat="2" OnDuration="30" OffDuration="30" OnPower="1" OffPower="NAN"/>"#, "OffPower"),
+        ] {
+            let error = parse_error(block);
+
+            assert!(
+                matches!(&error, WorkoutParserError::InvalidAttribute { attribute: a, .. } if *a == attribute),
+                "{block}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_name_comes_from_the_name_element() {
+        let workout = WorkoutParser::new()
+            .parse(
+                r#"<workout_file><name>  Sweet spot 3x10  </name><workout/></workout_file>"#,
+                "file name",
+            )
+            .unwrap();
+
+        assert_eq!(workout.name, "Sweet spot 3x10");
+    }
+
+    #[test]
+    fn a_missing_or_blank_name_falls_back() {
+        for xml in [
+            "<workout_file><workout/></workout_file>",
+            "<workout_file><name/><workout/></workout_file>",
+            "<workout_file><name> </name><workout/></workout_file>",
+        ] {
+            let workout = WorkoutParser::new().parse(xml, "file name").unwrap();
+
+            assert_eq!(workout.name, "file name", "{xml}");
+        }
     }
 
     #[test]
@@ -339,20 +424,10 @@ mod tests {
     }
 
     #[test]
-    fn missing_file_is_a_read_error() {
-        let result = WorkoutParser::new().parse(Path::new("does/not/exist.xml"));
-
-        assert!(matches!(result, Err(WorkoutParserError::ReadFailed(_))));
-    }
-
-    #[test]
     fn invalid_xml_is_an_error() {
-        let result = Document::parse("<workout_file><workout>");
+        let result = WorkoutParser::new().parse("<workout_file><workout>", "broken");
 
-        assert!(matches!(
-            result.map_err(WorkoutParserError::from),
-            Err(WorkoutParserError::InvalidXml(_))
-        ));
+        assert!(matches!(result, Err(WorkoutParserError::InvalidXml(_))));
     }
 
     #[test]
@@ -384,7 +459,5 @@ mod tests {
         WorkoutParser::new().get_workout_blocks(&doc)
     }
 
-    fn sample_path() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/workouts/sample.xml")
-    }
+    const SAMPLE: &str = include_str!("../../../assets/workouts/sample.xml");
 }

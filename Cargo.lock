@@ -4889,6 +4889,7 @@ dependencies = [
  "tauri-plugin-fs",
  "tauri-plugin-log",
  "tauri-plugin-shell",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -4920,10 +4921,15 @@ name = "velo-store"
 version = "0.0.0"
 dependencies = [
  "log",
+ "proptest",
  "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "velo-workout",
 ]
 
 [[package]]

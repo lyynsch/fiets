@@ -11,10 +11,16 @@ publish = false
 log = "0.4.20"
 # SQLite is compiled in, so every platform runs the same version without a system library.
 rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1.0.11", features = ["derive", "alloc"] }
+# float_roundtrip: a stored f64 (a block's power) reads back as exactly the same value.
+serde_json = { version = "1.0.2", features = ["float_roundtrip"] }
+sha2 = "0.10.8"
 thiserror = "2.0.12"
 tokio = { version = "1.35.0", features = ["full"] }
+velo-workout = { path = "../velo-workout" }
 
 [dev-dependencies]
+proptest = { version = "1.9.0", default-features = false, features = ["std"] }
 tempfile = "3.19.1"
 
 [lints]

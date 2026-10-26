@@ -1,11 +1,5 @@
-use std::path::Path;
-
 use tauri::State;
-use velo_workout::{
-    intensity::Intensity,
-    runner::Command,
-    workout_parser::{Block, WorkoutParser},
-};
+use velo_workout::{intensity::Intensity, runner::Command};
 
 use crate::{
     app::{error::AppResult, session, state::Slot},
@@ -15,28 +9,8 @@ use crate::{
     },
 };
 
-const LOGGER_TARGET: &str = "WorkoutCommands";
-
 /**
- * Parse a selected workout file
- */
-#[tauri::command(async)]
-pub async fn parse_workout(
-    file: &Path,
-    workout_state: State<'_, WorkoutState>,
-) -> AppResult<Vec<Block>> {
-    log::debug!(target: &LOGGER_TARGET, "Selected workout file path {}", file.display());
-
-    let blocks = WorkoutParser::new().parse(file).inspect_err(|e| {
-        log::debug!(target: &LOGGER_TARGET, "Failed to parse workout file: {e}");
-    })?;
-
-    workout_state.select(blocks.clone()).await?;
-    Ok(blocks)
-}
-
-/**
- * Starts a workout with the previously parsed workout file and the given ftp
+ * Starts the selected workout (`select_workout`) with the given FTP
  */
 #[tauri::command(async)]
 pub async fn start_workout(

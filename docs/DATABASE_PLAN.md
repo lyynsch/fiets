@@ -1,7 +1,9 @@
 # Plan: a local SQLite database
 
-Status: step 1 of the [implementation steps](#implementation-steps-one-pr-each-verify_backendsh-passing)
-(the `velo-store` foundation) is implemented; steps 2–8 are not (2026-10-26). The requirements come from the "introduce a
+Status: steps 1 and 2 of the
+[implementation steps](#implementation-steps-one-pr-each-verify_backendsh-passing) (the
+`velo-store` foundation, the codec and the workout library) are implemented; steps 3–8 are not
+(2026-10-26). The requirements come from the "introduce a
 local db (sqlite)" section of `backend-todos.md`: store the available workouts, the user data
 (name, weight, FTP) and completed workouts (the workout itself, elapsed and paused time, the
 intensities used, and the heart rate, cadence and power series). Speed, distance and target power
@@ -200,7 +202,7 @@ pub(crate) trait Codec {
   that test.
 - **An unknown version leaves the row alone.** If a newer Velo wrote it, the app returns an error
   for that row and never deletes it.
-- **Bug found while planning:** the parser accepts `Power="NaN"` (`str::parse::<f64>`).
+- **Bug found while planning (fixed in step 2):** the parser accepted `Power="NaN"` (`str::parse::<f64>`).
   `serde_json` writes NaN as `null`, which then fails to decode, so that workout could be saved
   but never read back. Fix: reject non-finite values in the parser and in `encode`, plus a
   property test that every block the parser produces survives encode then decode unchanged.
@@ -385,7 +387,8 @@ New commands:
 | `import_workout` (replaces `parse_workout`) | `file` | `WorkoutSummary` (the existing one for a file imported before) |
 | `list_workouts` | – | `WorkoutSummary[]` |
 | `rename_workout` | `id`, `name` | `WorkoutSummary` |
-| `select_workout`, `delete_workout` | `id` | – |
+| `select_workout` | `id` | `SelectedWorkout { id, name, blocks }`, so the page can show the blocks without another call |
+| `delete_workout` | `id` | – |
 | `get_user_profile`, `save_user_profile` | –, `profile` | `UserProfile` |
 | `list_completed_workouts`, `get_completed_workout`, `delete_completed_workout` | –, `id`, `id` | summaries (from the columns only), full record (IPC DTO, with `workoutMs` on every point) |
 | `get_live_recording` | – | `LiveRecording`, or `null` when no workout is recording |
@@ -430,7 +433,7 @@ New commands:
    - `Store::open` in setup and `AppError::Storage`.
    - The new layering checks.
    - Docs: `CLAUDE.md`, `docs/ARCHITECTURE.md`, `.claude/rules/rust.md`.
-2. **Codec and workout library:**
+2. **Codec and workout library** (done):
    - `Workout { name, blocks }` in the parser, rejecting NaN values.
    - The parser parses a string instead of reading the file itself. `import_workout` reads the
      file once and passes the same bytes to the parser and to `WorkoutLibrary::import`, which
@@ -438,6 +441,11 @@ New commands:
    - Block and workout codecs v1 with golden files, and `WorkoutLibrary`.
    - The library commands (import, list, rename, select, delete) and a list on the Workout page.
      `parse_workout` is removed; `WorkoutSelection.tsx` calls `import_workout`.
+   - As built: only the block codec exists. The workout codec (`{ name, blocks }`) has no user
+     until the completed workout's format, so it comes with step 5. The library stores the
+     name in its own column, since it can be renamed. `WorkoutState::select` still takes the
+     blocks; `Workout { library_id, name, blocks }` comes with the recorder (steps 4 and 5),
+     which is the first to need the id and name.
 3. **User profile:** repository, commands, a form, and the FTP pre-filled from the profile.
 4. **Recording domain, in `velo-workout` only:** `WorkoutEvent` (including `TargetChanged`),
    `record.rs` (`Recording`, `WorkoutRecord`, `workout_ms`), `recorder.rs`, `MemoryJournal`.

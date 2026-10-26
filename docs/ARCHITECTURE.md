@@ -60,7 +60,9 @@ src-tauri/src/
                           Bluetooth is off or not allowed), connect_trainer, replace_trainer,
                           connect_heart_rate_monitor, replace_heart_rate_monitor (both
                           through connect_and_set_up: connect, find the GattService, set up,
-                          disconnect on any failure), stop_running_workout, shutdown (exit hook)
+                          disconnect on any failure), import_workout (reads the file once,
+                          parses it, adds it to the library), select_workout (library ->
+                          WorkoutState), stop_running_workout, shutdown (exit hook)
     error.rs              AppError / AppResult, serialized as { kind, message }
     state.rs              Slot<T>: replaceable, possibly-empty service
     events.rs             event name constants
@@ -69,8 +71,10 @@ src-tauri/src/
                           start/stop_device_discovery, connect_to_device,
                           disconnect_from_device, connect_to_heart_rate_monitor,
                           disconnect_from_heart_rate_monitor, get_connected_fms_device
+    library.rs            import/list/rename/select/delete_workout; WorkoutSummary and
+                          SelectedWorkout (IPC types)
     trainer.rs            set_target_power (POC)
-    workout.rs            parse/start/stop/pause/resume_workout, set_workout_intensity,
+    workout.rs            start/stop/pause/resume_workout, set_workout_intensity,
                           get_workout_status
   bluetooth/
     adapter_state.rs      BluetoothStatus for an adapter state or a failed setup (asks
@@ -154,8 +158,10 @@ crates/velo-ftms/src/     the FTMS client and the Heart Rate Service, Tauri-free
 
 crates/velo-workout/src/  workouts, Tauri-free and BLE-free
   target.rs               Target: Power(W) or Free; TargetSink: where a workout puts it
-  workout_parser.rs       .zwo-style XML -> Vec<Block>; an element it can't read fails the
-                          file with its line (skipping it would move the later blocks)
+  workout_parser.rs       a .zwo-style file's text -> Workout { name (<name>, else the file
+                          name), blocks }; an element it can't read, or a power that isn't a
+                          finite number, fails the file with its line (skipping it would
+                          move the later blocks)
   intensity.rs            Intensity: W added to each power target, or a % of it
   plan.rs                 WorkoutPlan: blocks -> segments at absolute offsets
   runner.rs               WorkoutHandle + runner task: state machine on one clock, sets each
@@ -178,7 +184,14 @@ crates/velo-store/src/    the local SQLite database, Tauri-free and BLE-free; th
                           `<file>.bak-v<N>` before migrating an existing database)
   retry.rs                RetryPolicy: Interactive (3 attempts, 100/400 ms), Background (7
                           attempts, 1 s doubling to 30 s)
-  error.rs                StoreError (is_transient), ErrorSink
+  error.rs                StoreError (is_transient), CodecError, ErrorSink
+  codec/mod.rs            Codec trait: encode writes CURRENT, decode reads every version
+  codec/block.rs          BlocksCodec (a workout's blocks) and its frozen `mod v1` storage DTO;
+                          golden file tests/fixtures/blocks.v1.json
+  workout_library.rs      WorkoutLibrary: import (by source_hash, the SHA-256 of the file's
+                          bytes; a file imported before returns its entry), list (from the
+                          columns), get (decodes the blocks), rename, delete; WorkoutId,
+                          LibraryEntry, LibraryWorkout
 ```
 
 ### Dependencies between modules
@@ -200,6 +213,8 @@ graph TD
     app --> store
     cmd --> app
     cmd --> wo
+    cmd --> store
+    store --> wo
     cmd --> ride
     cmd --> fms
     cmd --> dc
@@ -226,7 +241,7 @@ which the app crate turns on in its dev-dependencies.
 | Domain | `ride`; `velo-workout` (knows only `Target`/`TargetSink`) | the layers below |
 | Platform | `bluetooth::device_context`, `bluetooth::discovery` | btleplug, `velo-ftms` |
 | Protocol | `velo-ftms` (control point, Indoor Bike Data, UUIDs, link) | btleplug |
-| Storage | `velo-store` (`Store`, the worker, migrations) | rusqlite (SQLite compiled in) |
+| Storage | `velo-store` (`Store`, the worker, migrations, codecs, `WorkoutLibrary`) | rusqlite (SQLite compiled in), `velo-workout`'s types |
 
 ## App setup
 
@@ -246,7 +261,8 @@ which the app crate turns on in its dev-dependencies.
      status, ride data, heart rate, device info, Bluetooth status) on the receivers, and on
      `WorkoutState::progress_changes` for the workout status.
    - `open_store` (`lib.rs`) creates the `Store` for `velo.db` (`velo-dev.db` in debug builds)
-     in the app data folder (`~/.local/share/dev.ligr/` on Linux), and `manage`s it. It
+     in the app data folder (`~/.local/share/dev.ligr/` on Linux), and `manage`s its
+     `WorkoutLibrary`. It
      returns at once; the `velo-db` worker opens the file on the first call. Without an app
      data folder the store is unavailable. A one-shot task calls `schema_version`, which opens
      and migrates the file, and sends a failure to the error channel. A damaged file set
@@ -255,7 +271,7 @@ which the app crate turns on in its dev-dependencies.
      adapter's state (task 5b). On failure it sets the Bluetooth status to `unavailable` or
      `unauthorized`, sends an `AppError` to the error channel, and the next Bluetooth command
      retries.
-5. `.invoke_handler(generate_handler![...])` registers 17 commands.
+5. `.invoke_handler(generate_handler![...])` registers 21 commands.
 6. `.build(generate_context!())`. An error is logged and the process exits with code 1.
 7. `app.run(...)` with the exit hook: on `RunEvent::Exit`, `on_exit` blocks the main thread on
    `session::shutdown` for at most 3 s (`EXIT_TIMEOUT`). It stops the running workout, shuts
@@ -278,12 +294,12 @@ of the same type).
 | `Slot<DeviceDiscovery>` | lazy, retried | `get_or_create_discovery` | `start/stop_device_discovery` |
 | `Slot<Trainer>` | replaced / cleared | `connect_to_device` (cleared first, then set) and `disconnect_from_device` (cleared), through `replace_trainer`. The only record of the connected trainer. | ride and workout commands, `get_devices`, device info emitter |
 | `Slot<HeartRateMonitor>` | replaced / cleared | `connect_to_heart_rate_monitor` (cleared first, then set) and `disconnect_from_heart_rate_monitor` (cleared), through `replace_heart_rate_monitor`. The only record of the connected monitor. Independent of the trainer slot and the workout. | `get_devices`, device info emitter, `shutdown` |
-| `WorkoutState` (`ride/workout.rs`, a `Mutex` inside, and a `watch` of the latest `WorkoutProgress`) | fixed | `parse_workout`, `start_workout`, `stop_workout`; the progress by task 8b | workout commands, `stop_running_workout`, task 2b |
+| `WorkoutState` (`ride/workout.rs`, a `Mutex` inside, and a `watch` of the latest `WorkoutProgress`) | fixed | `select_workout`, `start_workout`, `stop_workout`; the progress by task 8b | workout commands, `stop_running_workout`, task 2b |
 | `RideDataChannel` | fixed | setup | `connect_to_device` |
 | `HeartRateChannel` | fixed | setup | `connect_to_heart_rate_monitor` |
 | `DiscoveredDeviceChannel` | fixed | setup | `start_device_discovery` |
 | `AppErrorChannel` | fixed | setup | `connect_to_device` (the trainer's `ErrorSink`) |
-| `Store` (`velo-store`) | fixed (unavailable instead of missing) | setup (`open_store`) | the database check task (1b); the repositories, from step 2 of `docs/DATABASE_PLAN.md` |
+| `WorkoutLibrary` (`velo-store`) | fixed (unavailable instead of missing; a clone of the `Store`'s) | setup (`open_store`) | the library commands |
 | `BluetoothStatusChannel` (a `watch`) | fixed | setup; written by `get_or_create_context` and task 5b | `get_bluetooth_status`, `get_usable_context`, `get_or_create_discovery`, task 4b |
 
 ### `Slot<T>` (`app/state.rs`)
@@ -623,11 +639,15 @@ Velo keeps control.
 ### Workout
 
 ```
-parse_workout(file)   WorkoutParser: XML -> Vec<Block> (before taking the lock), stored in
-                      WorkoutState unless a workout is active. Warmup and Cooldown are
-                      ramps, MaxEffort a free ride, text events are ignored. Any other
-                      element, or a missing or invalid attribute, fails the file
-                      (UnsupportedBlock / InvalidAttribute, with the line)
+import_workout(file)  session::import_workout: reads the file once, WorkoutParser: text ->
+                      Workout { name, blocks }. Warmup and Cooldown are ramps, MaxEffort a
+                      free ride, text events are ignored. Any other element, or a missing
+                      or invalid attribute (a power must be a finite number), fails the
+                      file (UnsupportedBlock / InvalidAttribute, with the line). Then
+                      WorkoutLibrary::import stores it under the SHA-256 of the same
+                      bytes, or returns the entry imported from them before
+select_workout(id)    session::select_workout: WorkoutLibrary::get (decodes the blocks),
+                      then stored in WorkoutState unless a workout is active
 start_workout(ftp)    session::start_workout, holding the trainer slot (see Trainer above):
                       rejects ftp 0, no selected workout, then no trainer, then
                       WorkoutHandle::start(WorkoutPlan::new(blocks, ftp), the trainer's
@@ -675,7 +695,7 @@ workout stopped by connecting a trainer show up. A runner that was aborted witho
 an end is published as stopped. Each workout gets a number, and only the latest workout's task
 publishes, so one that ends late can't overwrite a newer one. The status is terminal before an
 end is published, so `WorkoutHandle::is_active` is already false when the frontend hears it,
-and the next `parse_workout` / `start_workout` works without `stop_workout`.
+and the next `select_workout` / `start_workout` works without `stop_workout`.
 
 The runner only calls `TargetSink::set`, which never blocks. Retries and errors are task 11's
 job. The command logic lives in `WorkoutState` (`ride/workout.rs`: `select`, `start`,
@@ -686,6 +706,8 @@ recording sink under paused tokio time.
 
 ## Error handling
 
+- A library workout stored in a format this Velo can't read (a newer one) still lists, since
+  the list reads only columns. Selecting it fails with `storage`, and the row stays as it is.
 - Module errors are `thiserror` enums (`BluetoothError`, `ConnectionError`, `SubscriptionError`,
   `ControlPointError`, `RideControllerError`, `WorkoutParserError`, `WorkoutError`,
   `StoreError`) and convert into `AppError` with `?`. `Trainer::setup` only logs a `RideDataProviderError`.
@@ -721,7 +743,11 @@ recording sink under paused tokio time.
 | `disconnect_from_heart_rate_monitor` | device | – (disconnects the heart rate monitor; nothing without one) | – | yes |
 | `get_connected_fms_device` | device | – | `BluetoothDevice` | no |
 | `set_target_power` | trainer (POC) | `power` (returns at once, failures as `APP_ERROR`) | – | no |
-| `parse_workout` | workout | `file` | `Block[]` | yes |
+| `import_workout` | library | `file` (adds it to the library, or finds it there) | `WorkoutSummary` (`{ id, name, importedAt }`) | yes |
+| `list_workouts` | library | – | `WorkoutSummary[]` (by name) | yes |
+| `rename_workout` | library | `id`, `name` (trimmed, not empty) | `WorkoutSummary` | yes |
+| `select_workout` | library | `id` (the workout `start_workout` runs) | `SelectedWorkout` (`{ id, name, blocks: Block[] }`) | yes |
+| `delete_workout` | library | `id` | – | yes |
 | `start_workout` | workout | `baseFtp` | – | yes |
 | `stop_workout` / `pause_workout` / `resume_workout` | workout | – | – | yes |
 | `set_workout_intensity` | workout | `intensity` (`{ kind: 'offset' \| 'percent', value }`, applied to each power target) | – | yes |

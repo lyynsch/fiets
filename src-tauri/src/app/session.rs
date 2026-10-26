@@ -1,6 +1,9 @@
 use std::future::Future;
+use std::path::Path;
 
 use velo_ftms::gatt::{GattPeripheral, GattService};
+use velo_store::workout_library::{LibraryEntry, LibraryWorkout, WorkoutId, WorkoutLibrary};
+use velo_workout::workout_parser::{WorkoutParser, WorkoutParserError};
 
 use crate::{
     bluetooth::{
@@ -257,6 +260,40 @@ pub async fn start_workout<P: GattPeripheral>(
 }
 
 /**
+ * Adds a workout file to the library, or finds it there from an earlier import. The file is
+ * read once: the parser and the library get the same bytes, so the library recognizes the file
+ * by exactly what was parsed. A file that doesn't parse isn't stored. Without a `<name>` the
+ * workout is named after the file.
+ */
+pub async fn import_workout(file: &Path, library: &WorkoutLibrary) -> AppResult<LibraryEntry> {
+    let xml = tokio::fs::read_to_string(file)
+        .await
+        .map_err(WorkoutParserError::from)?;
+    let file_name = file
+        .file_stem()
+        .map_or_else(|| "Workout".into(), |stem| stem.to_string_lossy());
+    let workout = WorkoutParser::new().parse(&xml, &file_name)?;
+
+    let entry = library.import(xml.as_bytes(), &workout).await?;
+    log::info!(target: &LOGGER_TARGET, "Imported {} as workout {}", file.display(), entry.id.0);
+    Ok(entry)
+}
+
+/**
+ * Makes a library workout the one the next start runs, and returns it. Rejected while a
+ * workout is running.
+ */
+pub async fn select_workout(
+    id: WorkoutId,
+    library: &WorkoutLibrary,
+    workout_state: &WorkoutState,
+) -> AppResult<LibraryWorkout> {
+    let workout = library.get(id).await?;
+    workout_state.select(workout.blocks.clone()).await?;
+    Ok(workout)
+}
+
+/**
  * Stops the running workout, if any. It sets targets on the current trainer, so this has to
  * happen before the trainer is replaced.
  */
@@ -322,6 +359,86 @@ mod tests {
     use super::*;
     use crate::bluetooth::testing::FakeDeviceEvents;
     use crate::ride::connected_devices::ConnectedDevice;
+    use crate::ride::workout::WorkoutError;
+
+    #[tokio::test]
+    async fn importing_a_file_adds_it_to_the_library_once() {
+        let (dir, library) = library();
+        let file = workout_file(&dir, "sweet-spot.zwo", SAMPLE);
+
+        let first = import_workout(&file, &library).await.unwrap();
+        let again = import_workout(&file, &library).await.unwrap();
+
+        assert_eq!(first.name, "sweet-spot", "the sample has an empty <name/>");
+        assert_eq!(again, first);
+        assert_eq!(library.list().await.unwrap(), vec![first]);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_does_not_parse_is_not_stored() {
+        let (dir, library) = library();
+        let file = workout_file(&dir, "broken.zwo", "<workout_file><workout>");
+
+        let error = import_workout(&file, &library).await.unwrap_err();
+
+        assert_eq!(error.kind(), "workoutParser");
+        assert!(library.list().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_missing_file_is_a_read_error() {
+        let (dir, library) = library();
+
+        let error = import_workout(&dir.path().join("gone.zwo"), &library)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            AppError::WorkoutParser(WorkoutParserError::ReadFailed(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_selected_workout_is_the_one_the_next_start_runs() {
+        let (dir, library) = library();
+        let entry = import_workout(&workout_file(&dir, "sample.zwo", SAMPLE), &library)
+            .await
+            .unwrap();
+        let workout_state = WorkoutState::default();
+
+        let selected = select_workout(entry.id, &library, &workout_state)
+            .await
+            .unwrap();
+
+        assert_eq!(selected.entry, entry);
+        assert_eq!(selected.blocks.len(), 9);
+        assert!(
+            matches!(
+                workout_state.start(200, None).await,
+                Err(WorkoutError::NoTrainer)
+            ),
+            "selected, so only the trainer is missing"
+        );
+    }
+
+    #[tokio::test]
+    async fn selecting_a_workout_that_is_gone_keeps_the_selection() {
+        let (_dir, library) = library();
+        let workout_state = selected_workout().await;
+
+        let error = select_workout(WorkoutId(7), &library, &workout_state)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.kind(), "storage");
+        assert!(matches!(
+            workout_state.start(200, None).await,
+            Err(WorkoutError::NoTrainer)
+        ));
+    }
+
+    const SAMPLE: &str = include_str!("../../../assets/workouts/sample.xml");
 
     #[test]
     fn bluetooth_that_is_off_or_not_allowed_is_not_usable() {
@@ -910,6 +1027,21 @@ mod tests {
         let workout_state = WorkoutState::default();
         workout_state.set_running(handle).await;
         (workout_state, status)
+    }
+
+    /**
+     * A library in a new database in a temp dir. Real time: the database runs on a thread.
+     */
+    fn library() -> (tempfile::TempDir, WorkoutLibrary) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = velo_store::Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
+        (dir, store.library)
+    }
+
+    fn workout_file(dir: &tempfile::TempDir, file_name: &str, xml: &str) -> std::path::PathBuf {
+        let path = dir.path().join(file_name);
+        std::fs::write(&path, xml).unwrap();
+        path
     }
 
     /**
