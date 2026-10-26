@@ -24,7 +24,7 @@ use commands::{
         connect_to_device, disconnect_from_device, get_bluetooth_status, get_connected_fms_device,
         get_fms_devices, start_fms_device_listener, stop_fms_device_listener,
     },
-    trainer::{set_target_power, start_emit_ibd, stop_emit_ibd},
+    trainer::set_target_power,
     workout::{
         get_workout_status, parse_workout, pause_workout, resume_workout, start_workout,
         stop_workout,
@@ -103,8 +103,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_bluetooth_status,
             get_fms_devices,
-            start_emit_ibd,
-            stop_emit_ibd,
             set_target_power,
             connect_to_device,
             disconnect_from_device,

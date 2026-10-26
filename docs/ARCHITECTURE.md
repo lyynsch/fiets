@@ -66,7 +66,7 @@ src-tauri/src/
                           start/stop_fms_device_listener, connect_to_device,
                           disconnect_from_device,
                           get_connected_fms_device
-    trainer.rs            start/stop_emit_ibd (POC), set_target_power (POC)
+    trainer.rs            set_target_power (POC)
     workout.rs            parse/start/stop/pause/resume_workout, get_workout_status
   bluetooth/
     adapter_state.rs      BluetoothStatus for an adapter state or a failed setup (asks
@@ -192,7 +192,7 @@ which the app crate turns on in its dev-dependencies.
      adapter's state (task 5b). On failure it sets the Bluetooth status to `unavailable` or
      `unauthorized`, sends an `AppError` to the error channel, and the next Bluetooth command
      retries.
-5. `.invoke_handler(generate_handler![...])` registers 16 commands.
+5. `.invoke_handler(generate_handler![...])` registers 14 commands.
 6. `.build(generate_context!())`. An error is logged and the process exits with code 1.
 7. `app.run(...)` with the exit hook: on `RunEvent::Exit`, `on_exit` blocks the main thread on
    `session::shutdown` for at most 3 s (`EXIT_TIMEOUT`). It stops the running workout, shuts
@@ -248,8 +248,8 @@ Trainer<P: GattPeripheral = Peripheral>
 
 The fields are private, apart from `targets` for `WorkoutTrainer::from` in `ride/`. The app
 layer uses `Trainer`'s methods: `peripheral_id`, `is_connected_to` (the trainer is on this
-peripheral and its link is up), `connected_peripheral`, `set_target`, `start_ride_data` /
-`stop_ride_data`, `events` and `shutdown`. So "is this device the trainer?" has one answer,
+peripheral and its link is up), `connected_peripheral`, `set_target`, `events` and `shutdown`. Ride data streams from
+`setup` until `shutdown`. So "is this device the trainer?" has one answer,
 for the DEVICE_INFO emitter and `get_fms_devices` alike.
 
 `Trainer`, `RideController` and `RideDataProvider` are generic over the peripheral, so tests
@@ -444,13 +444,15 @@ sequenceDiagram
 
 ### Ride data
 
-`start_emit_ibd` → `RideDataProvider::start_stream` connects if needed →
+`Trainer::setup` starts it (a trainer without Indoor Bike Data is set up all the same, with a
+warning) → `RideDataProvider::start_stream` connects if needed →
 `FitnessMachineService::get_indoor_bike_data` asks the link's session (task 9) for an Indoor
 Bike Data channel (bounded, 32; the session drops records with a warning when it is full),
 subscribes to Indoor Bike Data (if needed) and spawns task 7. Task 7 parses each value
 (`parse_indoor_bike_data`), merges split records (`IndoorBikeDataAssembler`, §4.19), maps
 complete records to `RideData` (stamped with the receive time, ms since the Unix epoch) and sends them to the ride data channel. Task 3 emits them as
-`indoor_bike_data`. `stop_emit_ibd` cancels the token. The channel ends with the session. Then
+`indoor_bike_data`, which the Workout page shows (`RideDataDisplay`, `src/ride/`).
+`Trainer::shutdown` cancels the token. The channel ends with the session. Then
 task 7 waits for the next `link` change (or 2 s), asks the new session for a channel, subscribes
 again and starts over with a new assembler, so split records aren't merged across a link loss
 (§4.18).
@@ -555,8 +557,8 @@ recording sink under paused tokio time.
 ## Error handling
 
 - Module errors are `thiserror` enums (`BluetoothError`, `ConnectionError`, `SubscriptionError`,
-  `ControlPointError`, `RideControllerError`, `RideDataProviderError`, `WorkoutParserError`,
-  `WorkoutError`) and convert into `AppError` with `?`.
+  `ControlPointError`, `RideControllerError`, `WorkoutParserError`, `WorkoutError`) and
+  convert into `AppError` with `?`. `Trainer::setup` only logs a `RideDataProviderError`.
 - `AppError` serializes as `{ kind, message }`. `kind` is a stable string the frontend matches on
   (`src/errors.ts`), `message` is the `Display` text including the cause.
 - Commands that use Bluetooth (`get_fms_devices`, `start_fms_device_listener`,
@@ -582,7 +584,6 @@ recording sink under paused tokio time.
 | `connect_to_device` | device | `deviceId` (`BluetoothDevice.id`; connects and sets up the trainer) | – | yes |
 | `disconnect_from_device` | device | – (stops the workout, resets and disconnects the trainer; nothing without one) | – | yes |
 | `get_connected_fms_device` | device | – | `BluetoothDevice` | no |
-| `start_emit_ibd` / `stop_emit_ibd` | trainer (POC) | – | – | no |
 | `set_target_power` | trainer (POC) | `power` (returns at once, failures as `APP_ERROR`) | – | no |
 | `parse_workout` | workout | `file` | `Block[]` | yes |
 | `start_workout` | workout | `baseFtp` | – | yes |
