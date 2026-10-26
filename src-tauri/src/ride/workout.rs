@@ -9,6 +9,7 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::{watch, Mutex};
 use velo_ftms::gatt::GattPeripheral;
 use velo_workout::{
+    intensity::Intensity,
     plan::WorkoutPlan,
     runner::{Command, Phase, WorkoutHandle, WorkoutStatus},
     target::{Target, TargetSink},
@@ -38,6 +39,8 @@ pub enum WorkoutError {
     NoWorkoutSelected,
     #[error("The FTP must be greater than 0 W.")]
     InvalidFtp,
+    #[error("The intensity is too low: a block at FTP would get 0 W.")]
+    InvalidIntensity,
     #[error("No trainer is set up. Connect to a trainer first.")]
     NoTrainer,
 }
@@ -71,6 +74,10 @@ pub struct WorkoutProgress {
     pub total_ms: u64,
     /** W. None while the trainer rides freely: a free ride, a pause, or the workout ended */
     pub target_power: Option<u16>,
+    /** W, the FTP the workout was started with */
+    pub ftp: u16,
+    /** Applied to each power target, `target_power` included */
+    pub intensity: Intensity,
 }
 
 #[derive(Default)]
@@ -161,14 +168,25 @@ impl WorkoutState {
             .ok_or(WorkoutError::NotRunning)?
             .commands();
 
-        match commands.try_send(command) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(command)) => {
-                log::warn!(target: &LOGGER_TARGET, "Dropping {command:?}, the runner is busy");
-                Ok(())
-            }
-            Err(TrySendError::Closed(_)) => Err(WorkoutError::NotRunning),
+        try_send_command(&commands, command)
+    }
+
+    /**
+     * Makes the active workout harder or easier, like `send_command`. Rejects an intensity
+     * that would take a target at FTP down to 0 W. Lower targets may still reach 0 W, which
+     * `RideController` clamps to the trainer's Supported Power Range if it has one.
+     */
+    pub async fn set_intensity(&self, intensity: Intensity) -> Result<(), WorkoutError> {
+        let (commands, ftp) = {
+            let mut state = self.inner.lock().await;
+            let workout = state.active().ok_or(WorkoutError::NotRunning)?;
+            (workout.commands(), workout.ftp())
+        };
+        if intensity.apply(ftp) == 0 {
+            return Err(WorkoutError::InvalidIntensity);
         }
+
+        try_send_command(&commands, Command::SetIntensity(intensity))
     }
 
     /**
@@ -231,6 +249,23 @@ impl WorkoutStateInner {
     }
 }
 
+/**
+ * A full channel means the runner has unprocessed commands already, so this one is dropped.
+ */
+fn try_send_command(
+    commands: &mpsc::Sender<Command>,
+    command: Command,
+) -> Result<(), WorkoutError> {
+    match commands.try_send(command) {
+        Ok(()) => Ok(()),
+        Err(TrySendError::Full(command)) => {
+            log::warn!(target: &LOGGER_TARGET, "Dropping {command:?}, the runner is busy");
+            Ok(())
+        }
+        Err(TrySendError::Closed(_)) => Err(WorkoutError::NotRunning),
+    }
+}
+
 impl From<&WorkoutStatus> for WorkoutProgress {
     fn from(status: &WorkoutStatus) -> WorkoutProgress {
         WorkoutProgress {
@@ -241,6 +276,8 @@ impl From<&WorkoutStatus> for WorkoutProgress {
                 Some(Target::Power(watts)) => Some(watts),
                 Some(Target::Free) | None => None,
             },
+            ftp: status.ftp,
+            intensity: status.intensity,
         }
     }
 }
@@ -388,8 +425,62 @@ mod tests {
                 "elapsedMs": 0,
                 "totalMs": 1_000,
                 "targetPower": null,
+                "ftp": 200,
+                "intensity": { "kind": "offset", "value": 10 },
             })
         );
+    }
+
+    #[test]
+    fn an_intensity_reads_the_frontend_s_shape() {
+        let read = |json| serde_json::from_value::<Intensity>(json).unwrap();
+
+        assert_eq!(
+            read(serde_json::json!({ "kind": "percent", "value": 104 })),
+            Intensity::Percent(104)
+        );
+        assert_eq!(
+            read(serde_json::json!({ "kind": "offset", "value": -5 })),
+            Intensity::Offset(-5)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_intensity_is_published_with_the_adjusted_target() {
+        guard(async {
+            let state = selected(vec![steady(60)]).await;
+            let mut progress = state.progress_changes();
+            state.start(200, trainer()).await.unwrap();
+
+            state.set_intensity(Intensity::Offset(15)).await.unwrap();
+
+            let published = progress
+                .wait_for(|p| p.as_ref().is_some_and(|p| p.target_power == Some(115)))
+                .await
+                .unwrap()
+                .clone()
+                .unwrap();
+            assert_eq!(published.ftp, 200);
+            assert_eq!(published.intensity, Intensity::Offset(15));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_intensity_that_leaves_no_power_at_ftp_is_rejected() {
+        guard(async {
+            let state = selected(vec![steady(60)]).await;
+            state.start(200, trainer()).await.unwrap();
+
+            for intensity in [Intensity::Offset(-200), Intensity::Percent(0)] {
+                let result = state.set_intensity(intensity).await;
+
+                assert!(matches!(result, Err(WorkoutError::InvalidIntensity)));
+            }
+            sleep(Duration::from_millis(1)).await;
+            assert_eq!(state.progress().unwrap().intensity, Intensity::default());
+        })
+        .await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -487,6 +578,10 @@ mod tests {
                 Err(WorkoutError::NotRunning)
             ));
             assert!(matches!(state.stop().await, Err(WorkoutError::NotRunning)));
+            assert!(matches!(
+                state.set_intensity(Intensity::Offset(5)).await,
+                Err(WorkoutError::NotRunning)
+            ));
         })
         .await;
     }
@@ -621,6 +716,8 @@ mod tests {
             elapsed_ms: 0,
             total_ms: 1_000,
             target_power: None,
+            ftp: 200,
+            intensity: Intensity::Offset(10),
         }
     }
 

@@ -26,8 +26,8 @@ use commands::{
     },
     trainer::set_target_power,
     workout::{
-        get_workout_status, parse_workout, pause_workout, resume_workout, start_workout,
-        stop_workout,
+        get_workout_status, parse_workout, pause_workout, resume_workout, set_workout_intensity,
+        start_workout, stop_workout,
     },
 };
 use ride::{trainer::Trainer, workout::WorkoutState};
@@ -114,6 +114,7 @@ pub fn run() {
             stop_workout,
             pause_workout,
             resume_workout,
+            set_workout_intensity,
             get_workout_status
         ])
         .build(tauri::generate_context!());

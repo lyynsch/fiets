@@ -5,6 +5,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep_until, timeout, Instant};
 
+use crate::intensity::Intensity;
 use crate::target::{Target, TargetSink};
 
 use super::plan::WorkoutPlan;
@@ -41,6 +42,8 @@ pub enum Command {
     Pause,
     Resume,
     Stop,
+    /** Adjusts each power target from now on, the current one included. */
+    SetIntensity(Intensity),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,7 +54,11 @@ pub struct WorkoutStatus {
     pub total: Duration,
     /** Index into `WorkoutPlan::segments`, None once the workout has ended */
     pub segment: Option<usize>,
+    /** As set on the sink, adjusted by `intensity` */
     pub target: Option<Target>,
+    /** W, the FTP the plan was made for */
+    pub ftp: u16,
+    pub intensity: Intensity,
 }
 
 /**
@@ -92,6 +99,8 @@ impl WorkoutHandle {
             total: plan.total(),
             segment: None,
             target: None,
+            ftp: plan.ftp(),
+            intensity: Intensity::default(),
         });
         let task = tokio::spawn(run(plan, Arc::clone(&sink), commands_rx, status_tx));
         WorkoutHandle {
@@ -104,6 +113,11 @@ impl WorkoutHandle {
 
     pub fn status(&self) -> watch::Receiver<WorkoutStatus> {
         self.status.clone()
+    }
+
+    /** W, the FTP the plan was made for. */
+    pub fn ftp(&self) -> u16 {
+        self.status.borrow().ftp
     }
 
     /** Running or Paused. */
@@ -152,6 +166,8 @@ async fn run(
     status: watch::Sender<WorkoutStatus>,
 ) {
     let total = plan.total();
+    let ftp = plan.ftp();
+    let mut intensity = Intensity::default();
     let mut clock = Clock::started();
     let end = loop {
         let Some((index, segment)) = plan.segment_at(clock.elapsed()) else {
@@ -160,7 +176,7 @@ async fn run(
         let (phase, target) = if clock.is_paused() {
             (Phase::Paused, PAUSE_TARGET)
         } else {
-            (Phase::Running, segment.target)
+            (Phase::Running, intensity.adjust(segment.target))
         };
         // The writer only writes changes.
         sink.set(target);
@@ -170,6 +186,8 @@ async fn run(
             total,
             segment: Some(index),
             target: Some(target),
+            ftp,
+            intensity,
         });
 
         let progress = Instant::now() + PROGRESS_INTERVAL;
@@ -181,6 +199,10 @@ async fn run(
             command = commands.recv() => match command {
                 Some(Command::Pause) => clock.pause(),
                 Some(Command::Resume) => clock.resume(),
+                Some(Command::SetIntensity(new)) => {
+                    log::info!(target: LOGGER_TARGET, "Intensity {new:?}");
+                    intensity = new;
+                }
                 Some(Command::Stop) | None => break Phase::Stopped,
             },
         }
@@ -194,6 +216,8 @@ async fn run(
         total,
         segment: None,
         target: Some(Target::Free),
+        ftp,
+        intensity,
     });
 }
 
@@ -315,6 +339,104 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_new_intensity_adjusts_the_current_and_the_later_targets() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let plan = WorkoutPlan::new(&[steady(30, 1.0), steady(30, 0.5)], 200);
+            let handle = WorkoutHandle::start(plan, sink.clone());
+
+            sleep(secs(10)).await;
+            set_intensity(&handle, Intensity::Percent(110));
+            sleep(secs(10)).await;
+            set_intensity(&handle, Intensity::Offset(-10));
+            let end = wait_for_end(&handle).await;
+
+            assert_eq!(
+                sink.targets(),
+                vec![
+                    (secs(0), Target::Power(200)),
+                    (secs(10), Target::Power(220)),
+                    (secs(20), Target::Power(190)),
+                    (secs(30), Target::Power(90)),
+                    (secs(60), Target::Free),
+                ]
+            );
+            assert_eq!(end, (Phase::Finished, secs(60)));
+            let status = handle.status();
+            assert_eq!(status.borrow().ftp, 200);
+            assert_eq!(status.borrow().intensity, Intensity::Offset(-10));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_intensity_set_while_paused_applies_on_resume() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let plan = WorkoutPlan::new(&[steady(60, 1.0)], 200);
+            let handle = WorkoutHandle::start(plan, sink.clone());
+
+            sleep(secs(10)).await;
+            handle.commands().try_send(Command::Pause).unwrap();
+            set_intensity(&handle, Intensity::Percent(95));
+            sleep(secs(5)).await;
+            handle.commands().try_send(Command::Resume).unwrap();
+            settle().await;
+
+            assert_eq!(
+                sink.targets(),
+                vec![
+                    (secs(0), Target::Power(200)),
+                    (secs(10), PAUSE_TARGET),
+                    (secs(15), Target::Power(190)),
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_intensity_in_a_ramp_keeps_its_steps_and_adjusts_their_powers() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let ramp = Block::Ramp {
+                duration_ms: 100_000,
+                power_low: 0.5,
+                power_high: 1.0,
+            };
+            // 100 to 200 W in 21 steps.
+            let handle = WorkoutHandle::start(WorkoutPlan::new(&[ramp], 200), sink.clone());
+
+            sleep(secs(50)).await;
+            set_intensity(&handle, Intensity::Offset(10));
+            let end = wait_for_end(&handle).await;
+
+            let targets = sink.targets();
+            let at = targets
+                .iter()
+                .position(|t| t.0 == secs(50))
+                .expect("no target at 50 s");
+            assert_eq!(
+                targets[at - 1..=at + 1],
+                [
+                    (Duration::from_millis(47_619), Target::Power(150)),
+                    (secs(50), Target::Power(160)),
+                    (Duration::from_millis(52_380), Target::Power(165)),
+                ]
+            );
+            assert_eq!(
+                targets[targets.len() - 2..],
+                [
+                    (Duration::from_millis(95_238), Target::Power(210)),
+                    (secs(100), Target::Free),
+                ]
+            );
+            assert_eq!(end, (Phase::Finished, secs(100)));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn elapsed_grows_while_running_and_stays_frozen_while_paused() {
         guard(async {
             let plan = WorkoutPlan::new(&[steady(60, 1.0)], 200);
@@ -418,6 +540,13 @@ mod tests {
             off_duration_ms: off_secs * 1_000,
         };
         WorkoutPlan::new(&[block], 250)
+    }
+
+    fn set_intensity(handle: &WorkoutHandle, intensity: Intensity) {
+        handle
+            .commands()
+            .try_send(Command::SetIntensity(intensity))
+            .unwrap();
     }
 
     fn steady(duration_secs: u64, power: f64) -> Block {

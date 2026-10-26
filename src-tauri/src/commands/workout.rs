@@ -2,6 +2,7 @@ use std::path::Path;
 
 use tauri::State;
 use velo_workout::{
+    intensity::Intensity,
     runner::Command,
     workout_parser::{Block, WorkoutParser},
 };
@@ -64,6 +65,19 @@ pub async fn pause_workout(workout_state: State<'_, WorkoutState>) -> AppResult<
 #[tauri::command(async)]
 pub async fn resume_workout(workout_state: State<'_, WorkoutState>) -> AppResult<()> {
     workout_state.send_command(Command::Resume).await?;
+    Ok(())
+}
+
+/**
+ * Makes the running workout harder or easier: `intensity` adjusts each power target from now
+ * on.
+ */
+#[tauri::command(async)]
+pub async fn set_workout_intensity(
+    intensity: Intensity,
+    workout_state: State<'_, WorkoutState>,
+) -> AppResult<()> {
+    workout_state.set_intensity(intensity).await?;
     Ok(())
 }
 
