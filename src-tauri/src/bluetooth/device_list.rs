@@ -106,6 +106,7 @@ mod tests {
 
     fn device(name: &str, is_connected: bool) -> BluetoothDevice {
         BluetoothDevice {
+            id: name.to_owned(),
             name: name.to_owned(),
             is_connected,
             address: String::from("00:00:00:00:00:00"),

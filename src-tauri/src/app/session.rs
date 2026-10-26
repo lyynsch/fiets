@@ -95,13 +95,13 @@ fn check_usable(status: BluetoothStatus) -> AppResult<()> {
 }
 
 /**
- * Connects to the named device and makes it the app's trainer. The old trainer is shut down
+ * Connects to the device `device_id` and makes it the app's trainer. The old trainer is shut down
  * first, which also stops the workout, so nothing writes to the trainer while the new one
  * requests control. A device without an FMS, one whose services can't be read, or one whose
  * setup fails, is disconnected again: the trainer slot is the only record of a connection.
  */
 pub async fn connect_trainer<C: TrainerConnector>(
-    name: &str,
+    device_id: &str,
     connector: &C,
     trainer: &Slot<Trainer<C::Peripheral>>,
     workout_state: &WorkoutState,
@@ -111,13 +111,13 @@ pub async fn connect_trainer<C: TrainerConnector>(
     // It may be the same peripheral, so shut down before connecting.
     replace_trainer(trainer, workout_state, None).await;
 
-    let peripheral = connector.connect_by_name(name).await?;
-    log::info!(target: &LOGGER_TARGET, "Connected to {name}.");
+    let peripheral = connector.connect(device_id).await?;
+    log::info!(target: &LOGGER_TARGET, "Connected to {device_id}.");
 
     let fms = match connector.find_fms(&peripheral).await {
         Ok(Some(fms)) => fms,
         Ok(None) => {
-            log::debug!(target: &LOGGER_TARGET, "{name} has no fitness machine service");
+            log::debug!(target: &LOGGER_TARGET, "{device_id} has no fitness machine service");
             disconnect_best_effort(&peripheral).await;
             return Err(AppError::UnsupportedDevice);
         }
@@ -502,7 +502,7 @@ mod tests {
     }
 
     /**
-     * Connects its one fake, whatever the name, and finds an FMS on it as `with_fms` says.
+     * Connects its one fake, whatever the id, and finds an FMS on it as `with_fms` says.
      */
     struct FakeConnector {
         peripheral: FakePeripheral,
@@ -537,7 +537,7 @@ mod tests {
     impl TrainerConnector for FakeConnector {
         type Peripheral = FakePeripheral;
 
-        async fn connect_by_name(&self, _name: &str) -> Result<FakePeripheral, BluetoothError> {
+        async fn connect(&self, _device_id: &str) -> Result<FakePeripheral, BluetoothError> {
             self.peripheral
                 .connect()
                 .await
@@ -575,7 +575,7 @@ mod tests {
             sender: mpsc::channel(8).0,
         };
         connect_trainer(
-            "Trainer",
+            "fake-trainer",
             connector,
             trainer,
             workout_state,

@@ -241,49 +241,41 @@ impl DeviceContext {
     }
 
     /**
-     * Connect to a device using its local name. Gives up after `CONNECT_TIMEOUT` and then
-     * disconnects, since dropping the connect doesn't cancel the OS connect on every platform.
+     * Connects to the device whose `PeripheralId` reads `device_id` (`BluetoothDevice::id`).
+     * Gives up after `CONNECT_TIMEOUT` and then disconnects, since dropping the connect doesn't
+     * cancel the OS connect on every platform.
      */
-    pub async fn try_connect_to_device_by_name(
+    pub async fn try_connect_to_device(
         &self,
-        device_name: &str,
+        device_id: &str,
     ) -> Result<Peripheral, BluetoothError> {
         let devices = self.central.peripherals().await.map_err(|e| {
             log::warn!(target: &CONTEXT_LOGGER_TARGET, "Getting peripherals failed: {e}");
             BluetoothError::GettingPeripheralsFailed
         })?;
+        let Some(p) = devices
+            .into_iter()
+            .find(|p| ApiPeripheral::id(p).to_string() == device_id)
+        else {
+            return Err(BluetoothError::DeviceNotFound);
+        };
 
-        for p in devices {
-            let local_name = match p.properties().await {
-                Ok(Some(props)) => props.local_name,
-                Ok(None) => None,
-                Err(e) => {
-                    log::debug!(target: &CONTEXT_LOGGER_TARGET, "Skipping peripheral {}, no properties: {e}", p.address());
-                    None
-                }
-            };
-
-            if local_name.is_some_and(|name| name.eq_ignore_ascii_case(device_name)) {
-                // GattPeripheral has a connect too.
-                match time::timeout(CONNECT_TIMEOUT, ApiPeripheral::connect(&p)).await {
-                    Ok(Ok(_)) => {
-                        log::info!(target: &CONTEXT_LOGGER_TARGET, "Connected to device {device_name}");
-                        return Ok(p);
-                    }
-                    Ok(Err(e)) => {
-                        log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to connect to device {device_name}, reason: {:?}", e);
-                        return Err(BluetoothError::DeviceConnectionFailed(e.to_string()));
-                    }
-                    Err(_) => {
-                        log::warn!(target: &CONTEXT_LOGGER_TARGET, "Connecting to device {device_name} timed out");
-                        disconnect_best_effort(&p).await;
-                        return Err(BluetoothError::ConnectTimeout);
-                    }
-                }
+        // GattPeripheral has a connect too.
+        match time::timeout(CONNECT_TIMEOUT, ApiPeripheral::connect(&p)).await {
+            Ok(Ok(_)) => {
+                log::info!(target: &CONTEXT_LOGGER_TARGET, "Connected to device {device_id}");
+                Ok(p)
+            }
+            Ok(Err(e)) => {
+                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to connect to device {device_id}, reason: {:?}", e);
+                Err(BluetoothError::DeviceConnectionFailed(e.to_string()))
+            }
+            Err(_) => {
+                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Connecting to device {device_id} timed out");
+                disconnect_best_effort(&p).await;
+                Err(BluetoothError::ConnectTimeout)
             }
         }
-
-        Err(BluetoothError::DeviceNotFound)
     }
 
     /**
@@ -441,14 +433,14 @@ impl DeviceContext {
 }
 
 /**
- * Connects to a device by its name and finds its FMS: `DeviceContext` in the app, a fake in
- * tests.
+ * Connects to a device by its id (`BluetoothDevice::id`) and finds its FMS: `DeviceContext` in
+ * the app, a fake in tests.
  */
 #[async_trait]
 pub trait TrainerConnector: Send + Sync {
     type Peripheral: GattPeripheral;
 
-    async fn connect_by_name(&self, name: &str) -> Result<Self::Peripheral, BluetoothError>;
+    async fn connect(&self, device_id: &str) -> Result<Self::Peripheral, BluetoothError>;
 
     /**
      * The FMS of a connected device, None if it has none that Velo can control. An error if its
@@ -464,8 +456,8 @@ pub trait TrainerConnector: Send + Sync {
 impl TrainerConnector for DeviceContext {
     type Peripheral = Peripheral;
 
-    async fn connect_by_name(&self, name: &str) -> Result<Peripheral, BluetoothError> {
-        self.try_connect_to_device_by_name(name).await
+    async fn connect(&self, device_id: &str) -> Result<Peripheral, BluetoothError> {
+        self.try_connect_to_device(device_id).await
     }
 
     async fn find_fms(

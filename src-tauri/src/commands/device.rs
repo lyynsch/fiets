@@ -48,7 +48,7 @@ pub async fn get_fms_devices(
             let is_connected = trainer
                 .as_ref()
                 .is_some_and(|trainer| trainer.is_connected_to(&info.id));
-            BluetoothDevice::new(info.name, is_connected, info.address)
+            BluetoothDevice::new(&info.id, info.name, is_connected, info.address)
         })
         .collect();
     log::info!(target: &LOGGER_TARGET, "Found {} devices", devices.len());
@@ -102,15 +102,21 @@ pub async fn get_connected_fms_device(
         .ok_or(AppError::NotConnected)?;
 
     let info = device_info(&peripheral).await?;
-    Ok(BluetoothDevice::new(info.name, true, info.address))
+    Ok(BluetoothDevice::new(
+        &info.id,
+        info.name,
+        true,
+        info.address,
+    ))
 }
 
 /**
- * Connect to a device by its name and set it up as the trainer, replacing the old one
+ * Connect to a device by its id (`BluetoothDevice::id`) and set it up as the trainer, replacing
+ * the old one
  */
 #[tauri::command(async)]
 pub async fn connect_to_device(
-    name: String,
+    device_id: String,
     device_context: State<'_, Slot<DeviceContext>>,
     bluetooth_status: State<'_, BluetoothStatusChannel>,
     trainer: State<'_, Slot<Trainer>>,
@@ -120,7 +126,7 @@ pub async fn connect_to_device(
 ) -> AppResult<()> {
     let device_context = get_usable_context(&device_context, &bluetooth_status).await?;
     connect_trainer(
-        &name,
+        &device_id,
         &device_context,
         &trainer,
         &workout_state,
