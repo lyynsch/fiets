@@ -364,6 +364,17 @@ impl FakePeripheral {
         self.state().connected = true;
     }
 
+    /**
+     * Notification streams whose reader is still there, e.g. a session that hasn't ended.
+     */
+    pub fn open_notification_streams(&self) -> usize {
+        self.state()
+            .streams
+            .iter()
+            .filter(|stream| !stream.is_closed())
+            .count()
+    }
+
     pub fn calls(&self) -> Vec<Call> {
         self.state().calls.clone()
     }
