@@ -36,7 +36,9 @@ pub type ErrorSink = Arc<dyn Fn(RideControllerError) + Send + Sync>;
 /**
  * Holds the desired target. A task per trainer makes the trainer match it: it writes only the
  * latest target, retries failures with backoff, and applies the target again after a
- * reconnect or when a status revokes control.
+ * reconnect or when a status revokes control. A target the trainer rejects (see
+ * `RideControllerError::is_rejection`) is reported and not retried until a new target is set
+ * or the link is new.
  */
 #[derive(Debug)]
 pub struct TargetWriter {
@@ -88,6 +90,8 @@ async fn write_targets(
     token: CancellationToken,
 ) {
     let mut applied: Option<Target> = None;
+    // The last target the trainer rejected. Not written again until it changes.
+    let mut rejected: Option<Target> = None;
     let mut retry_at: Option<Instant> = None;
     let mut delay = RETRY_DELAY_MIN;
     let mut failing = false;
@@ -95,7 +99,8 @@ async fn write_targets(
     loop {
         let wanted = *desired.borrow_and_update();
         let backing_off = retry_at.is_some_and(|at| Instant::now() < at);
-        if let Some(target) = wanted.filter(|t| applied != Some(*t) && !backing_off) {
+        let pending = wanted.filter(|t| applied != Some(*t) && rejected != Some(*t));
+        if let Some(target) = pending.filter(|_| !backing_off) {
             let result = tokio::select! {
                 _ = token.cancelled() => break,
                 result = timeout(WRITE_TIMEOUT, control.apply(target)) => {
@@ -108,6 +113,14 @@ async fn write_targets(
                         log::info!(target: LOGGER_TARGET, "Applied {target:?} again");
                     }
                     applied = Some(target);
+                    retry_at = None;
+                    delay = RETRY_DELAY_MIN;
+                    failing = false;
+                }
+                Err(e) if e.is_rejection() => {
+                    log::warn!(target: LOGGER_TARGET, "The trainer rejected {target:?}, not retrying it: {e}");
+                    errors(e);
+                    rejected = Some(target);
                     retry_at = None;
                     delay = RETRY_DELAY_MIN;
                     failing = false;
@@ -130,10 +143,12 @@ async fn write_targets(
                 if changed.is_err() { break }
                 // A new target is written right away, even while backing off.
                 retry_at = None;
+                rejected = None;
             }
             changed = link.changed() => {
                 if changed.is_err() { break }
                 applied = None;
+                rejected = None;
                 retry_at = None;
             }
             changed = revocations.changed() => {
@@ -152,6 +167,7 @@ async fn write_targets(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::sync::Mutex;
 
     use tokio::sync::Semaphore;
@@ -221,6 +237,55 @@ mod tests {
                 vec![secs(0), secs(1), secs(3), secs(7)]
             );
             assert_eq!(harness.errors().len(), 1);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rejected_target_is_reported_and_not_retried() {
+        guard(async {
+            let harness = Harness::start(FakeControl::new());
+            harness.control.reject_next();
+
+            harness.writer.set(Target::Power(100));
+            // Retries would have come after 1, 3, 7, 15 and 31 s.
+            sleep(secs(45)).await;
+
+            assert_eq!(harness.control.targets(), vec![Target::Power(100)]);
+            assert!(matches!(
+                harness.errors()[..],
+                [RideControllerError::PowerTargetUnsupported]
+            ));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_target_or_link_after_a_rejection_is_written() {
+        guard(async {
+            let harness = Harness::start(FakeControl::new());
+            harness.control.reject_next();
+            harness.control.reject_next();
+            harness.writer.set(Target::Power(100));
+            settle().await;
+
+            harness.writer.set(Target::Free);
+            settle().await;
+            harness.writer.set(Target::Power(100));
+            settle().await;
+            harness.link.send_modify(|count| *count += 1);
+            settle().await;
+
+            assert_eq!(
+                harness.control.targets(),
+                vec![
+                    Target::Power(100),
+                    Target::Free,
+                    Target::Power(100),
+                    Target::Power(100)
+                ]
+            );
+            assert_eq!(harness.errors().len(), 2);
         })
         .await;
     }
@@ -319,7 +384,8 @@ mod tests {
      */
     struct FakeControl {
         calls: Mutex<Vec<(Instant, Target)>>,
-        failures: Mutex<usize>,
+        // What the next calls fail with, in order. The others succeed.
+        failures: Mutex<VecDeque<RideControllerError>>,
         gate: Option<Semaphore>,
     }
 
@@ -327,7 +393,7 @@ mod tests {
         fn new() -> Arc<FakeControl> {
             Arc::new(FakeControl {
                 calls: Mutex::new(vec![]),
-                failures: Mutex::new(0),
+                failures: Mutex::new(VecDeque::new()),
                 gate: None,
             })
         }
@@ -335,13 +401,21 @@ mod tests {
         fn gated() -> Arc<FakeControl> {
             Arc::new(FakeControl {
                 calls: Mutex::new(vec![]),
-                failures: Mutex::new(0),
+                failures: Mutex::new(VecDeque::new()),
                 gate: Some(Semaphore::new(0)),
             })
         }
 
+        /** The next `count` calls fail with an error worth retrying. */
         fn fail_next(&self, count: usize) {
-            *self.failures.lock().unwrap() += count;
+            let mut failures = self.failures.lock().unwrap();
+            failures.extend((0..count).map(|_| RideControllerError::Timeout));
+        }
+
+        /** The next call is rejected. */
+        fn reject_next(&self) {
+            let mut failures = self.failures.lock().unwrap();
+            failures.push_back(RideControllerError::PowerTargetUnsupported);
         }
 
         fn release(&self, calls: usize) {
@@ -367,12 +441,10 @@ mod tests {
             if let Some(gate) = &self.gate {
                 gate.acquire().await.unwrap().forget();
             }
-            let mut failures = self.failures.lock().unwrap();
-            if *failures == 0 {
-                return Ok(());
+            match self.failures.lock().unwrap().pop_front() {
+                Some(error) => Err(error),
+                None => Ok(()),
             }
-            *failures -= 1;
-            Err(RideControllerError::NotInitialized)
         }
     }
 

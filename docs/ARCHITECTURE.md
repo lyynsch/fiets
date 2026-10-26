@@ -492,7 +492,9 @@ Targets go through the target writer (task 11), not straight to `RideController`
 desired `Target` and never waits for BLE. Task 11 calls `RideController::apply` with the latest
 desired target (intermediate ones are dropped), with a 20 s timeout. It retries a failure after
 1 s, doubling up to 30 s, and reports only the first error of a streak through the `ErrorSink`
-(`AppErrorChannel::trainer_errors`, `app/channels.rs`) as `APP_ERROR`. It applies the target again when
+(`AppErrorChannel::trainer_errors`, `app/channels.rs`) as `APP_ERROR`. A rejection
+(`RideControllerError::is_rejection`: target or op code unsupported, invalid parameter) is
+reported and not retried until a new target is set or the link is new. It applies the target again when
 `FitnessMachineService::link_changes` changes (every connect) and, for a power target, when
 `control_revocations` changes. `Target::Free` sends `release_command`: a flat road in
 simulation mode (`0x11`), else resistance level 0, else the minimum power. Never Reset, so
