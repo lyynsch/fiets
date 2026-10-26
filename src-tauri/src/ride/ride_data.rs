@@ -2,8 +2,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use velo_ftms::{
+    heart_rate::HeartRateMeasurement,
     indoor_bike_data::IndoorBikeData,
-    units::{Cadence, Incline, Power, Resistance, Speed},
+    units::{Cadence, HeartRate, Incline, Power, Resistance, Speed},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -31,6 +32,32 @@ impl RideData {
             inclination: 0,
             timestamp,
         }
+    }
+}
+
+/**
+ * The heart rate monitor's latest measurement (IPC payload of HEART_RATE).
+ */
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeartRateData {
+    /** None while the monitor has no skin contact */
+    heart_rate: Option<HeartRate>,
+    /** ms since the Unix epoch, when the measurement was received */
+    timestamp: u64,
+}
+
+impl HeartRateData {
+    pub fn from_measurement(measurement: &HeartRateMeasurement, timestamp: u64) -> HeartRateData {
+        HeartRateData {
+            heart_rate: measurement.current_heart_rate(),
+            timestamp,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn heart_rate(&self) -> Option<HeartRate> {
+        self.heart_rate
     }
 }
 
@@ -82,6 +109,22 @@ mod tests {
                 "distance": 0,
                 "timestamp": 5,
             })
+        );
+    }
+
+    #[test]
+    fn heart_rate_data_serializes_camel_case_without_a_rate_while_there_is_no_contact() {
+        let measurement = HeartRateMeasurement {
+            heart_rate: 72,
+            sensor_contact: Some(false),
+            ..HeartRateMeasurement::default()
+        };
+
+        let json = serde_json::to_value(HeartRateData::from_measurement(&measurement, 5)).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({ "heartRate": null, "timestamp": 5 })
         );
     }
 

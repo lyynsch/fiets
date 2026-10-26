@@ -1,9 +1,16 @@
-import { Badge, Box, Button, Flex, Heading, Text } from '@chakra-ui/react';
+import { Box, Button, Flex, Heading } from '@chakra-ui/react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen, Event } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { showError } from '@/errors';
-import { BluetoothDevice } from './device.models';
+import { useTauriEvent } from '@/useTauriEvent';
+import { BluetoothDevice, DeviceKind } from './device.models';
+import { DeviceList } from './DeviceList';
+
+/** The command that connects a device as what discovery found it to be. */
+const CONNECT_COMMAND: Record<DeviceKind, string> = {
+  trainer: 'connect_to_device',
+  heartRateMonitor: 'connect_to_heart_rate_monitor',
+};
 
 export const DevicePage = () => {
   const [devices, setDevices] = useState<BluetoothDevice[]>([]);
@@ -30,9 +37,9 @@ export const DevicePage = () => {
   }, []);
 
   const getDevices = useCallback(() => {
-    invoke('get_fms_devices')
-      .then((d: unknown) => {
-        setDevices(d as BluetoothDevice[]);
+    invoke<BluetoothDevice[]>('get_fms_devices')
+      .then((d) => {
+        setDevices(d);
         console.log('devices', d);
       })
       .catch((e) => showError('Failed to get devices', e));
@@ -48,41 +55,35 @@ export const DevicePage = () => {
       });
   }, []);
 
-  const connectToDevice = useCallback((deviceId: string) => {
+  const connectToDevice = useCallback((device: BluetoothDevice) => {
     if (isConnecting.current) {
       return;
     }
 
     isConnecting.current = true;
-    invoke('connect_to_device', { deviceId })
+    invoke(CONNECT_COMMAND[device.kind], { deviceId: device.id })
       .catch((e) => showError('Failed to connect', e))
       .finally(() => (isConnecting.current = false));
   }, []);
 
-  const disconnect = useCallback(() => {
+  const disconnectTrainer = useCallback(() => {
     invoke('disconnect_from_device').catch((e) => showError('Failed to disconnect', e));
   }, []);
 
-  useEffect(() => {
-    const unlisten = listen('fms_devices_updated', (event: Event<BluetoothDevice[]>) => {
-      console.log(JSON.stringify(event));
-      setDevices(event.payload);
-    });
-    startScanning();
-    return () => {
-      unlisten.then((f) => f());
-    };
+  const disconnectHeartRateMonitor = useCallback(() => {
+    invoke('disconnect_from_heart_rate_monitor').catch((e) => showError('Failed to disconnect', e));
   }, []);
 
-  // The id, not the address: some platforms (macOS) report the same placeholder for every device.
-  const deviceList = devices?.map((d) => (
-    <Flex key={d.id} columnGap={2} alignItems="center">
-      <Text cursor={'pointer'} onClick={() => connectToDevice(d.id)}>
-        {d.name}
-      </Text>
-      {d.isConnected && <Badge colorPalette="green">Connected</Badge>}
-    </Flex>
-  ));
+  useTauriEvent<BluetoothDevice[]>('fms_devices_updated', (updated) => {
+    console.log(JSON.stringify(updated));
+    setDevices(updated);
+  });
+
+  useEffect(() => {
+    startScanning();
+  }, [startScanning]);
+
+  const ofKind = (kind: DeviceKind) => devices.filter((d) => d.kind === kind);
 
   return (
     <Box>
@@ -99,17 +100,24 @@ export const DevicePage = () => {
         <Button size="md" onClick={getDevices}>
           Get device list
         </Button>
-        <Button size="md" onClick={disconnect}>
-          Disconnect
+        <Button size="md" onClick={disconnectTrainer}>
+          Disconnect trainer
+        </Button>
+        <Button size="md" onClick={disconnectHeartRateMonitor}>
+          Disconnect heart rate monitor
         </Button>
         <Button size="md" onClick={initFms}>
           Init FMS context
         </Button>
       </Flex>
       <Heading size="md" marginBottom={2} marginTop={4}>
-        Compatible devices
+        Trainers
       </Heading>
-      <Flex direction="column">{deviceList ?? 'No devices found'}</Flex>
+      <DeviceList devices={ofKind('trainer')} onConnect={connectToDevice} />
+      <Heading size="md" marginBottom={2} marginTop={4}>
+        Heart rate monitors
+      </Heading>
+      <DeviceList devices={ofKind('heartRateMonitor')} onConnect={connectToDevice} />
     </Box>
   );
 };

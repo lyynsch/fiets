@@ -1,30 +1,26 @@
 use async_trait::async_trait;
-use btleplug::api::{CharPropFlags, Characteristic, Peripheral as _, Service, WriteType};
+use btleplug::api::{CharPropFlags, Characteristic, Service, ValueNotification, WriteType};
 use btleplug::platform::Peripheral;
-use futures::StreamExt;
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::mpsc::{self, error::TrySendError, Sender};
-use tokio::sync::{broadcast, watch, Mutex};
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio::time;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::connectivity::{ConnectionError, ReadError, SubscriptionError, CONNECT_TIMEOUT};
+use crate::connectivity::{ConnectionError, ReadError, SubscriptionError, GATT_TIMEOUT};
 use crate::control_point::ControlPointError;
-use crate::utils::get_peripheral_name;
 
 use super::control_point::ControlPointCommand;
 use super::control_point_client::{ControlPointClient, ControlPointTransport};
 use super::feature::{
     parse_features, parse_supported_power_range, FitnessMachineFeatures, SupportedPowerRange,
 };
-// Bounds name the trait by path: importing it would make btleplug's methods on `Peripheral`
-// ambiguous in the discovery functions above the service.
-use super::gatt::{self, NotificationStream};
+// Bounds name the trait by path, so btleplug's methods on `Peripheral` can't become ambiguous.
+use super::gatt::{self, GattService, ServiceKind};
+use super::gatt_link::{GattLink, SessionHandler};
 use super::indoor_bike_data::{parse_indoor_bike_data, IndoorBikeData, IndoorBikeDataAssembler};
 use super::link_supervisor::Link;
 use super::machine_status::FitnessMachineStatus;
@@ -54,67 +50,17 @@ const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(2);
  */
 const INDOOR_BIKE_DATA_BUFFER: usize = 32;
 
-const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
-/** Bounds subscribe, read, write, disconnect and getting the notification stream. */
-const GATT_TIMEOUT: Duration = Duration::from_secs(5);
-/** `is_connected` counts as false after this. */
-const IS_CONNECTED_TIMEOUT: Duration = Duration::from_secs(2);
-
-/**
- * Discovers the peripheral's services and returns its FMS. Ok(None) if it has none that Velo can
- * control, an error if discovering the services failed or took longer than `DISCOVER_TIMEOUT`.
- */
-pub async fn find_fms_in_peripheral(
-    peripheral: &Peripheral,
-) -> Result<Option<FitnessMachineService>, ConnectionError> {
-    let discovered = time::timeout(DISCOVER_TIMEOUT, peripheral.discover_services()).await;
-    let error = match discovered {
-        Ok(Ok(())) => None,
-        Ok(Err(e)) => Some(ConnectionError::ServiceDiscoveryFailed(e.to_string())),
-        Err(_) => Some(ConnectionError::Timeout),
-    };
-    if let Some(error) = error {
-        let device_name = get_peripheral_name(peripheral)
-            .await
-            .unwrap_or_else(|| String::from("unknown"));
-        log::warn!(target: &FMS_LOGGER_TARGET, "Could not discover services for peripheral '{device_name}': {error}");
-        return Err(error);
-    }
-
-    let Some(service) = peripheral
-        .services()
-        .into_iter()
-        .find(|s| s.uuid == FITNESS_MACHINE_SERVICE_UUID)
-    else {
-        return Ok(None);
-    };
-
-    log::debug!(target: &FMS_LOGGER_TARGET, "Found FMS service");
-    Ok(FitnessMachineService::new(peripheral.to_owned(), service))
-}
-
 static FMS_LOGGER_TARGET: &str = "FMS";
 
 /**
  * The FTMS of a peripheral: btleplug's `Peripheral` in the app, `FakePeripheral` in tests.
- * Clones share the link state, the control point client and the connect lock.
+ * Clones share the link and the control point client.
  */
 #[derive(Debug, Clone)]
 pub struct FitnessMachineService<P: gatt::GattPeripheral = Peripheral> {
-    // A cheap handle whose methods take &self, so it needs no lock.
-    peripheral: P,
     characteristics: Arc<Characteristics>,
     control_point: Arc<ControlPointClient<BleControlPoint<P>>>,
-    // Lock order: `connecting`, then `link_state`. `link_state` is never held across an await.
-    // Serializes connect and disconnect, and is held across their BLE calls.
-    connecting: Arc<Mutex<()>>,
-    link_state: Arc<StdMutex<LinkState>>,
-    // Counts successful connects, so streams know when to subscribe again.
-    link: Arc<watch::Sender<u64>>,
-    // `is_link_up`, published while `link_state` is held, so it changes in the same order.
-    link_up: Arc<watch::Sender<bool>>,
-    // Set by `close`. Then nothing connects through this service or its clones again.
-    closed: Arc<AtomicBool>,
+    link: GattLink<P, NotificationRouter<P>>,
 }
 
 /**
@@ -130,33 +76,25 @@ struct Characteristics {
 }
 
 /**
- * What doesn't survive the link. Reset on every connect, disconnect and adopted link.
+ * The service's `SessionHandler`: routes every notification by characteristic, control point
+ * indications and status to the control point client, Indoor Bike Data to the Indoor Bike Data
+ * task's channel.
  */
-#[derive(Debug, Default)]
-struct LinkState {
-    // Bumped on every reset, so a subscribe that finishes after one doesn't record a
-    // subscription for the new link.
-    generation: u64,
-    subscriptions: HashSet<Uuid>,
-    // The link's notification session. None until the link is adopted, and again after its
-    // stream ended.
-    session: Option<Session>,
-    next_session_id: u64,
+#[derive(Debug)]
+struct NotificationRouter<P> {
+    control_point: Arc<ControlPointClient<BleControlPoint<P>>>,
+    // The Indoor Bike Data task's channel, once it asked for one. Dropped when the link is
+    // lost, which ends that task's receiver.
+    indoor_bike_data: StdMutex<Option<IndoorBikeDataRoute>>,
 }
 
 /**
- * The one task per link that reads the peripheral's notification stream and routes it by
- * characteristic: control point indications and status to the control point client, Indoor
- * Bike Data to `indoor_bike_data`.
+ * Where the Indoor Bike Data of one session goes.
  */
 #[derive(Debug)]
-struct Session {
-    id: u64,
-    // Ends the session task.
-    token: CancellationToken,
-    // The Indoor Bike Data task's channel, once it asked for one. Dropped with the session,
-    // which ends that task's receiver.
-    indoor_bike_data: Option<mpsc::Sender<Vec<u8>>>,
+struct IndoorBikeDataRoute {
+    session: u64,
+    sender: mpsc::Sender<Vec<u8>>,
 }
 
 impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
@@ -187,73 +125,28 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
             peripheral: peripheral.clone(),
             characteristic: control_point,
         };
+        let control_point = Arc::new(ControlPointClient::new(transport));
+        let router = NotificationRouter {
+            control_point: control_point.clone(),
+            indoor_bike_data: StdMutex::new(None),
+        };
 
         Some(FitnessMachineService {
-            peripheral,
             characteristics: Arc::new(characteristics),
-            control_point: Arc::new(ControlPointClient::new(transport)),
-            connecting: Arc::new(Mutex::new(())),
-            link_state: Arc::new(StdMutex::new(LinkState::default())),
-            link: Arc::new(watch::channel(0).0),
-            link_up: Arc::new(watch::channel(false).0),
-            closed: Arc::new(AtomicBool::new(false)),
+            control_point,
+            link: GattLink::new(peripheral, router, FMS_LOGGER_TARGET),
         })
     }
 
     /**
-     * Connects unless connected. Gives up after `CONNECT_TIMEOUT` and then disconnects, since
-     * dropping the connect doesn't cancel the OS connect on every platform.
+     * Connects unless connected (see `GattLink::connect`).
      */
     pub async fn connect(&self) -> Result<(), ConnectionError> {
-        let _connecting = self.connecting.lock().await;
-        // Checked under the lock, so a connect that waited for it sees a `close` in between.
-        if self.is_closed() {
-            return Err(ConnectionError::Closed);
-        }
-        // If the state can't be read, try connecting anyway.
-        if self.is_connected().await {
-            log::info!(target: &FMS_LOGGER_TARGET, "Device already connected.");
-            // Connected another way (by discovery, or by the OS), so the link may be new to it.
-            if !self.is_link_up() {
-                self.adopt_link().await?;
-            }
-            return Ok(());
-        }
-
-        // Control and subscriptions don't survive the link.
-        self.reset_link_state();
-
-        match time::timeout(CONNECT_TIMEOUT, self.peripheral.connect()).await {
-            Ok(Ok(())) => {
-                // Without a session the link still works. The next command, the Indoor Bike
-                // Data task or the supervisor try again.
-                if let Err(e) = self.adopt_link().await {
-                    log::warn!(target: &FMS_LOGGER_TARGET, "Connected, but could not read notifications yet: {e}");
-                }
-                Ok(())
-            }
-            Ok(Err(e)) => {
-                log::error!(target: &FMS_LOGGER_TARGET, "Could not connect to peripheral {}. Error: {e}", self.peripheral.id());
-                Err(ConnectionError::Unknown(e.to_string()))
-            }
-            Err(_) => {
-                log::error!(target: &FMS_LOGGER_TARGET, "Connecting to peripheral {} timed out", self.peripheral.id());
-                match time::timeout(GATT_TIMEOUT, self.peripheral.disconnect()).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                        log::warn!(target: &FMS_LOGGER_TARGET, "Could not cancel the connect: {e}")
-                    }
-                    Err(_) => {
-                        log::warn!(target: &FMS_LOGGER_TARGET, "Cancelling the connect timed out")
-                    }
-                }
-                Err(ConnectionError::Timeout)
-            }
-        }
+        self.link.connect().await
     }
 
     pub fn peripheral_id(&self) -> P::Id {
-        self.peripheral.id()
+        self.link.peripheral().id()
     }
 
     /**
@@ -261,68 +154,40 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
      * command, also through clones. For a trainer that is shut down. Disconnecting still works.
      */
     pub fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
-        self.reset_link_state();
+        self.link.close();
     }
 
     pub async fn get_connected_device(&self) -> Option<P> {
         if !self.is_connected().await {
             return None;
         }
-        Some(self.peripheral.clone())
+        Some(self.link.peripheral().clone())
     }
 
     /**
-     * Whether the link is up as far as the service knows: it has a notification session.
-     * Doesn't ask the peripheral, so it's cheap, but it notices a lost link only when the
-     * session's stream ends or the link supervisor checks. Use `is_connected` to be sure.
+     * Whether the link has a notification session (see `GattLink::is_link_up`). Cheap, but it
+     * notices a lost link late. Use `is_connected` to be sure.
      */
     pub fn is_link_up(&self) -> bool {
-        self.link_state().session.is_some()
+        self.link.is_link_up()
     }
 
     /**
      * `is_link_up`, and its changes: when a session starts or ends.
      */
     pub fn link_up_changes(&self) -> watch::Receiver<bool> {
-        self.link_up.subscribe()
+        self.link.link_up_changes()
     }
 
     /**
      * False if the state can't be read within `IS_CONNECTED_TIMEOUT`.
      */
     pub async fn is_connected(&self) -> bool {
-        matches!(
-            time::timeout(IS_CONNECTED_TIMEOUT, self.peripheral.is_connected()).await,
-            Ok(Ok(true))
-        )
+        self.link.is_connected().await
     }
 
     pub async fn disconnect(&self) -> Result<(), ConnectionError> {
-        let _connecting = self.connecting.lock().await;
-
-        // If the state can't be read, try disconnecting anyway.
-        if let Ok(Ok(false)) =
-            time::timeout(IS_CONNECTED_TIMEOUT, self.peripheral.is_connected()).await
-        {
-            log::info!(target: &FMS_LOGGER_TARGET, "Device not connected.");
-            return Ok(());
-        }
-
-        let result = time::timeout(GATT_TIMEOUT, self.peripheral.disconnect()).await;
-        self.reset_link_state();
-
-        match result {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => {
-                log::error!(target: &FMS_LOGGER_TARGET, "Could not disconnect from peripheral. Error: {e}");
-                Err(ConnectionError::Unknown(e.to_string()))
-            }
-            Err(_) => {
-                log::error!(target: &FMS_LOGGER_TARGET, "Disconnecting from peripheral timed out");
-                Err(ConnectionError::Timeout)
-            }
-        }
+        self.link.disconnect().await
     }
 
     /**
@@ -354,31 +219,7 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
             return Err(SubscriptionError::NotifyPropMissing);
         }
 
-        let generation = {
-            let state = self.link_state();
-            if state.subscriptions.contains(&uuid) {
-                return Ok(());
-            }
-            state.generation
-        };
-
-        match time::timeout(GATT_TIMEOUT, self.peripheral.subscribe(characteristic)).await {
-            Ok(Ok(())) => {
-                let mut state = self.link_state();
-                if state.generation == generation {
-                    state.subscriptions.insert(uuid);
-                }
-                Ok(())
-            }
-            Ok(Err(e)) => {
-                log::error!(target: &FMS_LOGGER_TARGET, "Could not subscribe to {uuid}. Error: {e}");
-                Err(SubscriptionError::Unknown(e.to_string()))
-            }
-            Err(_) => {
-                log::error!(target: &FMS_LOGGER_TARGET, "Subscribing to {uuid} timed out");
-                Err(SubscriptionError::Timeout)
-            }
-        }
+        self.link.subscribe(characteristic).await
     }
 
     /**
@@ -404,7 +245,7 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
      * don't survive the link, so whatever was set on the trainer has to be set again.
      */
     pub fn link_changes(&self) -> watch::Receiver<u64> {
-        self.link.subscribe()
+        self.link.link_changes()
     }
 
     /**
@@ -467,7 +308,7 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
         token: CancellationToken,
     ) -> Result<JoinHandle<()>, SubscriptionError> {
         // Taken before the first subscription, so the task sees every later link.
-        let mut link = self.link.subscribe();
+        let mut link = self.link_changes();
         let first = self.indoor_bike_data_channel().await?;
 
         let fms = self.clone();
@@ -519,16 +360,14 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
      * session.
      */
     async fn indoor_bike_data_channel(&self) -> Result<mpsc::Receiver<Vec<u8>>, SubscriptionError> {
-        self.ensure_session().await?;
-        let records = {
-            let mut state = self.link_state();
-            let Some(session) = state.session.as_mut() else {
-                // Ended in between. The caller tries again after the next link change.
-                return Err(ConnectionError::Unknown(String::from("the link was lost")).into());
-            };
-            let (sender, records) = mpsc::channel(INDOOR_BIKE_DATA_BUFFER);
-            session.indoor_bike_data = Some(sender);
-            records
+        self.link.ensure_session().await?;
+        let router = self.link.handler();
+        let Some(records) = self
+            .link
+            .with_session(|session| router.open_indoor_bike_data(session))
+        else {
+            // Ended in between. The caller tries again after the next link change.
+            return Err(ConnectionError::Unknown(String::from("the link was lost")).into());
         };
 
         // Asked for first, so no notification is missed.
@@ -547,7 +386,7 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
             .get(uuid)
             .ok_or(ReadError::CharacteristicNotFound)?;
 
-        match time::timeout(GATT_TIMEOUT, self.peripheral.read(characteristic)).await {
+        match time::timeout(GATT_TIMEOUT, self.link.peripheral().read(characteristic)).await {
             Ok(Ok(data)) => Ok(data),
             Ok(Err(e)) => {
                 log::error!(target: &FMS_LOGGER_TARGET, "Could not read {uuid}. Error: {e}");
@@ -565,7 +404,7 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
      * reach the control point client.
      */
     async fn ensure_control_point_ready(&self) -> Result<(), ControlPointError> {
-        if self.is_closed() {
+        if self.link.is_closed() {
             return Err(ConnectionError::Closed.into());
         }
         if !self.is_connected().await {
@@ -574,13 +413,12 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
                 log::error!(target: &FMS_LOGGER_TARGET, "Failed to connect, cannot use the control point: {e}");
             })?;
         }
-        self.ensure_session().await?;
+        self.link.ensure_session().await.map_err(|e| match e {
+            SubscriptionError::Connection(e) => ControlPointError::Connection(e),
+            e => ControlPointError::IndicationsUnavailable(e.to_string()),
+        })?;
 
-        let is_subscribed = self
-            .link_state()
-            .subscriptions
-            .contains(&FMC_CONTROL_POINT_UUID);
-        if !is_subscribed {
+        if !self.link.is_subscribed(FMC_CONTROL_POINT_UUID) {
             // Without indications the trainer rejects every write (§4.16.3).
             self.subscribe(FMC_CONTROL_POINT_UUID)
                 .await
@@ -590,172 +428,6 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
             }
         }
         Ok(())
-    }
-
-    /**
-     * Adopts the link unless it already has a session: after the session's stream ended, or
-     * when the link came up without `connect` (restored by the OS).
-     */
-    async fn ensure_session(&self) -> Result<(), ConnectionError> {
-        let _connecting = self.connecting.lock().await;
-        if self.is_closed() {
-            return Err(ConnectionError::Closed);
-        }
-        if self.is_link_up() {
-            return Ok(());
-        }
-        self.adopt_link().await
-    }
-
-    /**
-     * Treats the link as new: resets the link state, starts its notification session and
-     * bumps `link`, so the Indoor Bike Data task subscribes again and the target writer applies
-     * the target again. The caller holds `connecting`.
-     */
-    async fn adopt_link(&self) -> Result<(), ConnectionError> {
-        let notifications = match time::timeout(GATT_TIMEOUT, self.peripheral.notifications()).await
-        {
-            Ok(Ok(notifications)) => notifications,
-            Ok(Err(e)) => return Err(ConnectionError::Unknown(e.to_string())),
-            Err(_) => return Err(ConnectionError::Timeout),
-        };
-
-        let token = CancellationToken::new();
-        let id = {
-            let mut state = self.link_state();
-            Self::reset(&mut state);
-            let id = state.next_session_id;
-            state.next_session_id = id.wrapping_add(1);
-            state.session = Some(Session {
-                id,
-                token: token.clone(),
-                indoor_bike_data: None,
-            });
-            self.publish_link_up(&state);
-            id
-        };
-        self.control_point.on_disconnect();
-        tokio::spawn(self.clone().run_session(id, token, notifications));
-
-        self.link
-            .send_modify(|count| *count = count.wrapping_add(1));
-        log::debug!(target: &FMS_LOGGER_TARGET, "Notification session {id} started");
-        Ok(())
-    }
-
-    /**
-     * The session task: routes every notification until the stream ends or the session is
-     * reset.
-     */
-    async fn run_session(
-        self,
-        id: u64,
-        token: CancellationToken,
-        mut notifications: NotificationStream,
-    ) {
-        loop {
-            let notification = tokio::select! {
-                _ = token.cancelled() => break,
-                notification = notifications.next() => notification,
-            };
-            let Some(notification) = notification else {
-                log::info!(target: &FMS_LOGGER_TARGET, "Notification stream ended, treating control as lost");
-                self.on_session_end(id);
-                break;
-            };
-
-            match notification.uuid {
-                FMC_CONTROL_POINT_UUID => self.control_point.on_indication(&notification.value),
-                FMC_STATUS_UUID => self.control_point.on_status(&notification.value),
-                FMC_INDOOR_BIKE_DATA_UUID => self.route_indoor_bike_data(id, notification.value),
-                _ => {}
-            }
-        }
-        log::debug!(target: &FMS_LOGGER_TARGET, "Notification session {id} ended");
-    }
-
-    fn route_indoor_bike_data(&self, id: u64, value: Vec<u8>) {
-        let state = self.link_state();
-        let Some(sender) = state
-            .session
-            .as_ref()
-            .filter(|session| session.id == id)
-            .and_then(|session| session.indoor_bike_data.as_ref())
-        else {
-            return;
-        };
-        if let Err(TrySendError::Full(_)) = sender.try_send(value) {
-            log::warn!(target: &FMS_LOGGER_TARGET, "Dropping indoor bike data, the consumer is behind");
-        }
-    }
-
-    /**
-     * The session's stream ended. Unless a newer session replaced it, forgets the session and
-     * the subscriptions, so the next command or the Indoor Bike Data task adopts the link again.
-     */
-    fn on_session_end(&self, id: u64) {
-        {
-            let mut state = self.link_state();
-            if state.session.as_ref().map(|session| session.id) != Some(id) {
-                return;
-            }
-            state.session = None;
-            state.subscriptions.clear();
-            self.publish_link_up(&state);
-        }
-        self.control_point.on_disconnect();
-    }
-
-    /**
-     * The supervisor found the link down. Resets the link state unless it's up again by now,
-     * so a link that comes back without `connect` isn't mistaken for the old one.
-     */
-    async fn on_link_down(&self) {
-        let _connecting = self.connecting.lock().await;
-        if !self.is_connected().await {
-            self.reset_link_state();
-        }
-    }
-
-    fn reset_link_state(&self) {
-        self.control_point.on_disconnect();
-        let mut state = self.link_state();
-        Self::reset(&mut state);
-        self.publish_link_up(&state);
-    }
-
-    /**
-     * Publishes whether `state` has a session. The caller holds `link_state`.
-     */
-    fn publish_link_up(&self, state: &LinkState) {
-        let up = state.session.is_some();
-        self.link_up.send_if_modified(|current| {
-            let changed = *current != up;
-            *current = up;
-            changed
-        });
-    }
-
-    /**
-     * Ends the session (and with it the Indoor Bike Data channel) and forgets the subscriptions.
-     */
-    fn reset(state: &mut LinkState) {
-        state.generation = state.generation.wrapping_add(1);
-        state.subscriptions.clear();
-        if let Some(session) = state.session.take() {
-            session.token.cancel();
-        }
-    }
-
-    fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
-    }
-
-    fn link_state(&self) -> MutexGuard<'_, LinkState> {
-        // The state stays consistent if a holder panicked: every update is a single step.
-        self.link_state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -769,6 +441,53 @@ impl Characteristics {
             FMC_SUPPORTED_POWER_RANGE_UUID => self.power_range.as_ref(),
             _ => None,
         }
+    }
+}
+
+impl<P> NotificationRouter<P> {
+    /**
+     * A channel for the Indoor Bike Data of `session`, replacing an earlier one. It ends when
+     * the link is lost.
+     */
+    fn open_indoor_bike_data(&self, session: u64) -> mpsc::Receiver<Vec<u8>> {
+        let (sender, records) = mpsc::channel(INDOOR_BIKE_DATA_BUFFER);
+        *self.indoor_bike_data() = Some(IndoorBikeDataRoute { session, sender });
+        records
+    }
+
+    fn route_indoor_bike_data(&self, session: u64, value: Vec<u8>) {
+        let route = self.indoor_bike_data();
+        let Some(route) = route.as_ref().filter(|route| route.session == session) else {
+            return;
+        };
+        if let Err(TrySendError::Full(_)) = route.sender.try_send(value) {
+            log::warn!(target: &FMS_LOGGER_TARGET, "Dropping indoor bike data, the consumer is behind");
+        }
+    }
+
+    fn indoor_bike_data(&self) -> MutexGuard<'_, Option<IndoorBikeDataRoute>> {
+        self.indoor_bike_data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl<P: gatt::GattPeripheral> SessionHandler for NotificationRouter<P> {
+    fn on_notification(&self, session: u64, notification: ValueNotification) {
+        match notification.uuid {
+            FMC_CONTROL_POINT_UUID => self.control_point.on_indication(&notification.value),
+            FMC_STATUS_UUID => self.control_point.on_status(&notification.value),
+            FMC_INDOOR_BIKE_DATA_UUID => self.route_indoor_bike_data(session, notification.value),
+            _ => {}
+        }
+    }
+
+    /**
+     * Control doesn't survive the link, and the Indoor Bike Data task subscribes again.
+     */
+    fn on_link_lost(&self) {
+        self.control_point.on_disconnect();
+        *self.indoor_bike_data() = None;
     }
 }
 
@@ -829,27 +548,34 @@ impl<P: gatt::GattPeripheral> ControlPointTransport for BleControlPoint<P> {
     }
 }
 
+impl<P: gatt::GattPeripheral> GattService<P> for FitnessMachineService<P> {
+    const UUID: Uuid = FITNESS_MACHINE_SERVICE_UUID;
+    const KIND: ServiceKind = ServiceKind::FitnessMachine;
+
+    fn from_service(peripheral: P, service: Service) -> Option<Self> {
+        FitnessMachineService::new(peripheral, service)
+    }
+}
+
 #[async_trait]
 impl<P: gatt::GattPeripheral> Link for FitnessMachineService<P> {
     async fn is_connected(&self) -> bool {
-        FitnessMachineService::is_connected(self).await
+        Link::is_connected(&self.link).await
     }
 
     async fn connect(&self) -> Result<(), ConnectionError> {
-        FitnessMachineService::connect(self).await
+        Link::connect(&self.link).await
     }
 
     /**
      * Adopts a link that came up without `connect`, e.g. restored by the OS (A6).
      */
     async fn on_connected(&self) {
-        if let Err(e) = self.ensure_session().await {
-            log::warn!(target: &FMS_LOGGER_TARGET, "Could not adopt the link: {e}");
-        }
+        self.link.on_connected().await;
     }
 
     async fn on_disconnected(&self) {
-        self.on_link_down().await;
+        self.link.on_disconnected().await;
     }
 }
 
@@ -860,6 +586,7 @@ mod tests {
     use tokio::time::{sleep, timeout, Instant};
 
     use super::*;
+    use crate::connectivity::CONNECT_TIMEOUT;
     use crate::control_point::StopOrPause;
     use crate::testing::{fitness_machine_service, Call, ConnectBehaviour, FakePeripheral};
 
@@ -1050,7 +777,7 @@ mod tests {
             fms.request_control().await.unwrap();
             let new = session_id(&fms);
 
-            fms.on_session_end(old);
+            fms.link.on_session_end(old);
             fms.send_command(&ControlPointCommand::SetTargetPower(200))
                 .await
                 .unwrap();
@@ -1133,7 +860,7 @@ mod tests {
             sleep(Duration::from_millis(10)).await;
 
             assert!(!fms.is_link_up());
-            assert!(fms.link_state().subscriptions.is_empty());
+            assert!(!fms.link.has_subscriptions());
         })
         .await;
     }
@@ -1195,11 +922,7 @@ mod tests {
     }
 
     fn session_id(fms: &FitnessMachineService<FakePeripheral>) -> u64 {
-        fms.link_state()
-            .session
-            .as_ref()
-            .map(|session| session.id)
-            .unwrap()
+        fms.link.session_id().unwrap()
     }
 
     async fn until(condition: impl Fn() -> bool) {

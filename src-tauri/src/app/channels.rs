@@ -5,8 +5,11 @@ use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::sync::watch;
 
 use crate::{
-    bluetooth::{device_context::DeviceInfo, dto::BluetoothStatus},
-    ride::{ride_data::RideData, target::ErrorSink},
+    bluetooth::{dto::BluetoothStatus, fms_provider::DiscoveredDevice},
+    ride::{
+        ride_data::{HeartRateData, RideData},
+        target::ErrorSink,
+    },
 };
 
 use super::error::AppError;
@@ -15,8 +18,15 @@ pub struct RideDataChannel {
     pub sender: Sender<RideData>,
 }
 
+/**
+ * The heart rate monitor's measurements, emitted to the frontend as HEART_RATE
+ */
+pub struct HeartRateChannel {
+    pub sender: Sender<HeartRateData>,
+}
+
 pub struct DeviceInfoChannel {
-    pub sender: Sender<DeviceInfo>,
+    pub sender: Sender<DiscoveredDevice>,
 }
 
 /**
@@ -40,7 +50,8 @@ pub struct BluetoothStatusChannel {
  */
 pub struct Receivers {
     pub ride_data: Receiver<RideData>,
-    pub device_info: Receiver<DeviceInfo>,
+    pub heart_rate: Receiver<HeartRateData>,
+    pub device_info: Receiver<DiscoveredDevice>,
     pub app_errors: Receiver<AppError>,
     pub bluetooth_status: watch::Receiver<BluetoothStatus>,
 }
@@ -65,12 +76,16 @@ impl AppErrorChannel {
  */
 pub fn manage_channels(app: &App) -> Receivers {
     let (ride_data_sender, ride_data) = channel::<RideData>(32);
-    let (device_info_sender, device_info) = channel::<DeviceInfo>(32);
+    let (heart_rate_sender, heart_rate) = channel::<HeartRateData>(32);
+    let (device_info_sender, device_info) = channel::<DiscoveredDevice>(32);
     let (app_error_sender, app_errors) = channel::<AppError>(32);
     let (bluetooth_status_sender, bluetooth_status) = watch::channel(BluetoothStatus::Unknown);
 
     app.manage(RideDataChannel {
         sender: ride_data_sender,
+    });
+    app.manage(HeartRateChannel {
+        sender: heart_rate_sender,
     });
     app.manage(DeviceInfoChannel {
         sender: device_info_sender,
@@ -84,6 +99,7 @@ pub fn manage_channels(app: &App) -> Receivers {
 
     Receivers {
         ride_data,
+        heart_rate,
         device_info,
         app_errors,
         bluetooth_status,

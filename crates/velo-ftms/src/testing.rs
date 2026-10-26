@@ -17,6 +17,7 @@ use super::gatt::{GattPeripheral, NotificationStream};
 use super::uuids::{
     FITNESS_MACHINE_SERVICE_UUID, FMC_CONTROL_POINT_UUID, FMC_FEATURES_UUID,
     FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID, FMC_SUPPORTED_POWER_RANGE_UUID,
+    HEART_RATE_SERVICE_UUID, HRC_MEASUREMENT_UUID,
 };
 
 /**
@@ -510,6 +511,23 @@ pub fn fitness_machine_service() -> Service {
             ),
             characteristic(FMC_STATUS_UUID, CharPropFlags::NOTIFY),
         ]),
+    }
+}
+
+/**
+ * A Heart Rate Service as a heart rate monitor exposes it: a Heart Rate Measurement that
+ * notifies (Body Sensor Location and the Control Point aren't used).
+ */
+pub fn heart_rate_service() -> Service {
+    Service {
+        uuid: HEART_RATE_SERVICE_UUID,
+        primary: true,
+        characteristics: BTreeSet::from([Characteristic {
+            uuid: HRC_MEASUREMENT_UUID,
+            service_uuid: HEART_RATE_SERVICE_UUID,
+            properties: CharPropFlags::NOTIFY,
+            descriptors: BTreeSet::new(),
+        }]),
     }
 }
 

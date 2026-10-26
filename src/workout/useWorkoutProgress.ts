@@ -1,7 +1,6 @@
-import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { useTauriEvent } from '@/useTauriEvent';
 import { WorkoutProgress } from './workoutProgress.models';
 
 const WORKOUT_PROGRESS_KEY = ['workoutProgress'];
@@ -14,14 +13,9 @@ const WORKOUT_PROGRESS_KEY = ['workoutProgress'];
 export const useWorkoutProgress = () => {
   const queryClient = useQueryClient();
 
-  useEffect(() => {
-    const unlisten = listen<WorkoutProgress>('workout_status', (e) => {
-      queryClient.setQueryData(WORKOUT_PROGRESS_KEY, e.payload);
-    });
-    return () => {
-      unlisten.then((f) => f());
-    };
-  }, [queryClient]);
+  useTauriEvent<WorkoutProgress>('workout_status', (progress) => {
+    queryClient.setQueryData(WORKOUT_PROGRESS_KEY, progress);
+  });
 
   return useQuery({
     queryKey: WORKOUT_PROGRESS_KEY,

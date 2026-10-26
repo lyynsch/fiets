@@ -21,7 +21,8 @@ use app::{
 use bluetooth::{device_context::DeviceContext, fms_provider::FmsProvider};
 use commands::{
     device::{
-        connect_to_device, disconnect_from_device, get_bluetooth_status, get_connected_fms_device,
+        connect_to_device, connect_to_heart_rate_monitor, disconnect_from_device,
+        disconnect_from_heart_rate_monitor, get_bluetooth_status, get_connected_fms_device,
         get_fms_devices, start_fms_device_listener, stop_fms_device_listener,
     },
     trainer::set_target_power,
@@ -30,10 +31,11 @@ use commands::{
         start_workout, stop_workout,
     },
 };
-use ride::{trainer::Trainer, workout::WorkoutState};
+use ride::{heart_rate_monitor::HeartRateMonitor, trainer::Trainer, workout::WorkoutState};
 
 /**
- * How long the exit hook may take to stop the workout, release the trainer and disconnect.
+ * How long the exit hook may take to stop the workout, release the trainer and disconnect it
+ * and the heart rate monitor.
  */
 const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -78,6 +80,7 @@ pub fn run() {
             app.manage(Slot::<DeviceContext>::default());
             app.manage(Slot::<FmsProvider>::default());
             app.manage(Slot::<Trainer>::default());
+            app.manage(Slot::<HeartRateMonitor>::default());
 
             spawn_emitters(app.handle(), receivers);
 
@@ -106,6 +109,8 @@ pub fn run() {
             set_target_power,
             connect_to_device,
             disconnect_from_device,
+            connect_to_heart_rate_monitor,
+            disconnect_from_heart_rate_monitor,
             get_connected_fms_device,
             start_fms_device_listener,
             stop_fms_device_listener,
@@ -135,15 +140,22 @@ pub fn run() {
 
 /**
  * Leaves the trainer as another app would expect it: no workout setting targets, out of ERG,
- * not controlled and disconnected. Runs on the main thread, outside the async runtime, so it
- * may block on it. Gives up after `EXIT_TIMEOUT`, so a hanging trainer can't keep the app open.
+ * not controlled and disconnected. Disconnects the heart rate monitor too. Runs on the main
+ * thread, outside the async runtime, so it may block on it. Gives up after `EXIT_TIMEOUT`, so a
+ * hanging trainer can't keep the app open.
  */
 fn on_exit(handle: &AppHandle) {
     log::info!("Exiting, shutting the session down.");
     let workout_state = handle.state::<WorkoutState>();
     let trainer = handle.state::<Slot<Trainer>>();
+    let heart_rate_monitor = handle.state::<Slot<HeartRateMonitor>>();
     let fms_provider = handle.state::<Slot<FmsProvider>>();
-    let shutdown = session::shutdown(&workout_state, &trainer, &fms_provider);
+    let shutdown = session::shutdown(
+        &workout_state,
+        &trainer,
+        &heart_rate_monitor,
+        &fms_provider,
+    );
 
     let result = tauri::async_runtime::block_on(tokio::time::timeout(EXIT_TIMEOUT, shutdown));
     if result.is_err() {

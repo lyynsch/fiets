@@ -22,6 +22,27 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   (`0x2AD6`). If the trainer rejects it, the error is reported once and the trainer stays at
   its last target.
 
+## Heart rate monitor
+
+- **Not verified on a heart rate monitor.** The measurement parser follows GSS and is tested
+  against byte fixtures, `HeartRateService` against `FakePeripheral`, but nothing ran on a real
+  strap yet. Check that discovery lists it (it must advertise `0x180D`, which the Heart Rate
+  Profile only recommends), that `heart_rate` arrives about once a second, that it comes back
+  after walking out of range, and how a strap without skin contact reports itself.
+- **The heart rate is only shown, not recorded.** It streams to the Workout page during a
+  workout, but no time series is kept: storing completed workouts (`backend-todos.md`, "track/
+  store workout data") doesn't exist yet.
+- **Connecting one device as the other kind can drop its link for a moment.** The connect
+  commands don't check the other slot. `connect_to_device` on the heart rate monitor's device
+  finds no FMS and disconnects it, and `connect_to_heart_rate_monitor` on the trainer's device
+  does the same if it has no Heart Rate Service. The other supervisor reconnects within about
+  2 s. The UI picks the command by the device's `kind`, so it doesn't happen from there, but a
+  trainer that also advertises the Heart Rate Service is listed only as a trainer and can't be
+  used as the monitor.
+- **An exit during `connect_to_heart_rate_monitor` can leave the new link up**, as for
+  `connect_to_device` (see "Async / lifecycle"): `shutdown` only sees the monitor once it is in
+  its slot.
+
 ## Bluetooth status
 
 - **Not verified on any platform.** The status (`bluetooth/adapter_state.rs`,

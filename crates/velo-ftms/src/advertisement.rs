@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::byte_utility::{is_flag_set_u16, is_flag_set_u8, ByteReader};
 
-use super::uuids::FITNESS_MACHINE_SERVICE_UUID;
+use super::uuids::{FITNESS_MACHINE_SERVICE_UUID, HEART_RATE_SERVICE_UUID};
 
 const AVAILABLE_FLAG_BIT: u8 = 0;
 const INDOOR_BIKE_TYPE_BIT: u8 = 5;
@@ -55,6 +55,14 @@ pub fn advertises_indoor_bike(service_data: &HashMap<Uuid, Vec<u8>>, services: &
     }
 }
 
+/**
+ * Whether an advertisement looks like a heart rate monitor: it lists the Heart Rate Service,
+ * which a heart rate sensor should advertise (Heart Rate Profile §3.1.1).
+ */
+pub fn advertises_heart_rate_service(services: &[Uuid]) -> bool {
+    services.contains(&HEART_RATE_SERVICE_UUID)
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -99,6 +107,15 @@ mod tests {
             &[FITNESS_MACHINE_SERVICE_UUID]
         ));
         assert!(!advertises_indoor_bike(&HashMap::new(), &[]));
+    }
+
+    #[test]
+    fn a_heart_rate_monitor_advertises_the_heart_rate_service() {
+        assert!(advertises_heart_rate_service(&[HEART_RATE_SERVICE_UUID]));
+        assert!(!advertises_heart_rate_service(&[
+            FITNESS_MACHINE_SERVICE_UUID
+        ]));
+        assert!(!advertises_heart_rate_service(&[]));
     }
 
     proptest! {

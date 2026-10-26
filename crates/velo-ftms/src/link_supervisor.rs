@@ -20,7 +20,8 @@ const RECONNECT_DELAY_MIN: Duration = Duration::from_secs(1);
 const RECONNECT_DELAY_MAX: Duration = Duration::from_secs(30);
 
 /**
- * The connection the supervisor keeps up: `FitnessMachineService` in the app, a fake in tests.
+ * The connection the supervisor keeps up: `FitnessMachineService` or `HeartRateService` in the
+ * app, a fake in tests.
  */
 #[async_trait]
 pub trait Link: Send + Sync {
@@ -55,7 +56,7 @@ pub async fn supervise_link(link: impl Link, token: CancellationToken) {
             continue;
         }
 
-        log::info!(target: &LOGGER_TARGET, "Link to the trainer is down, reconnecting");
+        log::info!(target: &LOGGER_TARGET, "The link is down, reconnecting");
         tokio::select! {
             _ = token.cancelled() => break,
             _ = link.on_disconnected() => {}
@@ -82,7 +83,7 @@ pub async fn supervise_link(link: impl Link, token: CancellationToken) {
             }
             retry_delay = next_reconnect_delay(retry_delay);
         }
-        log::info!(target: &LOGGER_TARGET, "Reconnected to the trainer");
+        log::info!(target: &LOGGER_TARGET, "Reconnected");
         check.reset();
     }
     log::debug!(target: &LOGGER_TARGET, "Stopped supervising the link");

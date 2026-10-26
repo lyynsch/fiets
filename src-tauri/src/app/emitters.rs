@@ -3,13 +3,17 @@ use tokio::sync::{mpsc::Receiver, watch};
 use velo_ftms::gatt::GattPeripheral;
 
 use crate::{
-    bluetooth::{device_context::DeviceInfo, device_list::DeviceList, dto::BluetoothDevice},
-    ride::{trainer::Trainer, workout::WorkoutState},
+    bluetooth::{device_list::DeviceList, dto::BluetoothDevice, fms_provider::DiscoveredDevice},
+    ride::{
+        connected_devices::ConnectedDevice, heart_rate_monitor::HeartRateMonitor, trainer::Trainer,
+        workout::WorkoutState,
+    },
 };
 
 use super::{
     channels::Receivers,
-    events::{APP_ERROR, BLUETOOTH_STATUS, DEVICE_INFO, RIDE_DATA, WORKOUT_STATUS},
+    events::{APP_ERROR, BLUETOOTH_STATUS, DEVICE_INFO, HEART_RATE, RIDE_DATA, WORKOUT_STATUS},
+    session::connected_devices,
     state::Slot,
 };
 
@@ -21,6 +25,7 @@ use super::{
 pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
     let Receivers {
         mut ride_data,
+        mut heart_rate,
         device_info,
         mut app_errors,
         mut bluetooth_status,
@@ -71,10 +76,20 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
         }
     });
 
+    let heart_rate_handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        while let Some(heart_rate) = heart_rate.recv().await {
+            if let Err(e) = heart_rate_handle.emit(HEART_RATE, heart_rate) {
+                log::error!("Failed to emit the heart rate: {e}");
+            }
+        }
+    });
+
     let device_info_handle = handle.clone();
     tauri::async_runtime::spawn(async move {
         let trainers = device_info_handle.state::<Slot<Trainer>>();
-        follow_devices(device_info, &trainers, |devices| {
+        let monitors = device_info_handle.state::<Slot<HeartRateMonitor>>();
+        follow_devices(device_info, &trainers, &monitors, |devices| {
             if let Err(e) = device_info_handle.emit(DEVICE_INFO, devices) {
                 log::error!("Failed to emit device info: {e}");
             }
@@ -85,49 +100,43 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
 
 /**
  * Keeps the list of discovered devices and passes it to `emit` whenever it changes: discovery
- * reports a device or something new about it, or the trainer's device connects or disconnects
- * (the trainer is replaced, or its link goes up or down). Runs until `device_info` closes.
+ * reports a device or something new about it, or the trainer's or the heart rate monitor's
+ * device connects or disconnects (it is replaced, or its link goes up or down). Runs until
+ * `device_info` closes.
  */
 async fn follow_devices<P: GattPeripheral>(
-    mut device_info: Receiver<DeviceInfo<P::Id>>,
+    mut device_info: Receiver<DiscoveredDevice<P::Id>>,
     trainers: &Slot<Trainer<P>>,
+    monitors: &Slot<HeartRateMonitor<P>>,
     emit: impl Fn(Vec<BluetoothDevice>),
 ) {
     let mut devices = DeviceList::new();
-    let mut trainer_changes = trainers.changes();
-    let mut link_up = trainers
-        .get()
-        .await
-        .map(|trainer| trainer.link_up_changes());
+    let mut trainer = Followed::new(trainers).await;
+    let mut monitor = Followed::new(monitors).await;
     loop {
         let found = tokio::select! {
-            info = device_info.recv() => match info {
-                Some(info) => Some(info),
+            device = device_info.recv() => match device {
+                Some(device) => Some(device),
                 None => break,
             },
-            changed = trainer_changes.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                link_up = trainers.get().await.map(|trainer| trainer.link_up_changes());
-                None
-            }
-            () = link_change(&mut link_up) => None,
+            changed = trainer.changed() => match changed {
+                Ok(()) => None,
+                Err(_) => break,
+            },
+            changed = monitor.changed() => match changed {
+                Ok(()) => None,
+                Err(_) => break,
+            },
         };
 
-        let trainer = trainers.get().await;
-        let is_connected = |id: &P::Id| {
-            trainer
-                .as_ref()
-                .is_some_and(|trainer| trainer.is_connected_to(id))
-        };
+        let connected = connected_devices(trainers, monitors).await;
         let mut changed = false;
-        if let Some(info) = found {
-            let device =
-                BluetoothDevice::new(&info.id, info.name, is_connected(&info.id), info.address);
-            changed |= devices.update(info.id, device);
+        if let Some(found) = found {
+            let is_connected = connected.is_connected(found.kind, &found.info.id);
+            let device = BluetoothDevice::from_discovered(&found, is_connected);
+            changed |= devices.update(found.info.id, device);
         }
-        changed |= devices.set_connected(is_connected);
+        changed |= devices.set_connected(|kind, id| connected.is_connected(kind, id));
         if changed {
             emit(devices.devices());
         }
@@ -135,8 +144,53 @@ async fn follow_devices<P: GattPeripheral>(
 }
 
 /**
- * Waits until the trainer's link goes up or down. Never ready without a trainer, or once its
- * FMS is gone.
+ * A slot `follow_devices` follows: when its device is replaced, and when the device's link goes
+ * up or down.
+ */
+struct Followed<'a, T> {
+    slot: &'a Slot<T>,
+    changes: watch::Receiver<u64>,
+    // The current device's, None without one.
+    link_up: Option<watch::Receiver<bool>>,
+    // The slot changed, but `link_up` is still the old device's.
+    replaced: bool,
+}
+
+impl<'a, T: ConnectedDevice + Clone> Followed<'a, T> {
+    async fn new(slot: &'a Slot<T>) -> Followed<'a, T> {
+        let changes = slot.changes();
+        let link_up = slot.get().await.map(|device| device.link_up_changes());
+        Followed {
+            slot,
+            changes,
+            link_up,
+            replaced: false,
+        }
+    }
+
+    /**
+     * Waits until the device is replaced, or its link goes up or down. An error once the slot
+     * is gone. Cancel safe: a replacement noticed by a cancelled call is reported by the next.
+     */
+    async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        if !self.replaced {
+            tokio::select! {
+                changed = self.changes.changed() => {
+                    changed?;
+                    self.replaced = true;
+                }
+                () = link_change(&mut self.link_up) => return Ok(()),
+            }
+        }
+        self.link_up = self.slot.get().await.map(|device| device.link_up_changes());
+        self.replaced = false;
+        Ok(())
+    }
+}
+
+/**
+ * Waits until the device's link goes up or down. Never ready without a device, or once its
+ * service is gone.
  */
 async fn link_change(link_up: &mut Option<watch::Receiver<bool>>) {
     let Some(receiver) = link_up else {
@@ -157,10 +211,15 @@ mod tests {
     use btleplug::api::BDAddr;
     use tokio::sync::mpsc;
     use tokio::time::{sleep, timeout};
+    use uuid::Uuid;
     use velo_ftms::fitness_machine_service::FitnessMachineService;
-    use velo_ftms::testing::{fitness_machine_service, FakePeripheral};
+    use velo_ftms::heart_rate_service::HeartRateService;
+    use velo_ftms::testing::{fitness_machine_service, heart_rate_service, FakePeripheral};
+    use velo_ftms::uuids::{FITNESS_MACHINE_SERVICE_UUID, HEART_RATE_SERVICE_UUID};
 
     use super::*;
+    use crate::bluetooth::device_context::DeviceInfo;
+    use crate::bluetooth::dto::DeviceKind;
 
     /** Every list `follow_devices` emitted. */
     type Emitted = Arc<Mutex<Vec<Vec<BluetoothDevice>>>>;
@@ -170,7 +229,7 @@ mod tests {
         guard(async {
             let peripheral = FakePeripheral::new().with_control_point_responder();
             let trainers = Arc::new(Slot::default());
-            let (infos, emitted) = follow(&trainers);
+            let (infos, emitted) = follow(&trainers, &Arc::default());
 
             infos.send(advertising(peripheral.id())).await.unwrap();
             until(|| connected(&emitted) == Some(false)).await;
@@ -196,11 +255,45 @@ mod tests {
             let peripheral = FakePeripheral::new().with_control_point_responder();
             let trainers = Arc::new(Slot::default());
             trainers.replace(Some(trainer_on(&peripheral).await)).await;
-            let (infos, emitted) = follow(&trainers);
+            let (infos, emitted) = follow(&trainers, &Arc::default());
 
             infos.send(advertising("other-trainer")).await.unwrap();
 
             until(|| connected(&emitted) == Some(false)).await;
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_heart_rate_monitor_s_device_is_connected_while_its_link_is_up() {
+        guard(async {
+            let peripheral = FakePeripheral::new().with_id("fake-hrm");
+            let monitors = Arc::new(Slot::default());
+            let (infos, emitted) = follow(&Arc::default(), &monitors);
+
+            infos
+                .send(advertising_service("fake-hrm", HEART_RATE_SERVICE_UUID))
+                .await
+                .unwrap();
+            until(|| connected(&emitted) == Some(false)).await;
+            assert_eq!(kind(&emitted), Some(DeviceKind::HeartRateMonitor));
+
+            monitors.replace(Some(monitor_on(&peripheral).await)).await;
+            until(|| connected(&emitted) == Some(true)).await;
+
+            peripheral.end_streams();
+            until(|| connected(&emitted) == Some(false)).await;
+
+            // A monitor that isn't in the slot doesn't count, even after its supervisor
+            // subscribed again (within one 2 s check).
+            monitors.replace(None).await;
+            sleep(Duration::from_secs(3)).await;
+            infos
+                .send(advertising_service("fake-hrm", HEART_RATE_SERVICE_UUID))
+                .await
+                .unwrap();
+            sleep(Duration::from_millis(10)).await;
+            assert_eq!(connected(&emitted), Some(false));
         })
         .await;
     }
@@ -211,12 +304,13 @@ mod tests {
      */
     fn follow(
         trainers: &Arc<Slot<Trainer<FakePeripheral>>>,
-    ) -> (mpsc::Sender<DeviceInfo<&'static str>>, Emitted) {
+        monitors: &Arc<Slot<HeartRateMonitor<FakePeripheral>>>,
+    ) -> (mpsc::Sender<DiscoveredDevice<&'static str>>, Emitted) {
         let (infos, infos_rx) = mpsc::channel(8);
         let emitted = Arc::new(Mutex::new(vec![]));
-        let (trainers, sink) = (trainers.clone(), emitted.clone());
+        let (trainers, monitors, sink) = (trainers.clone(), monitors.clone(), emitted.clone());
         tokio::spawn(async move {
-            follow_devices(infos_rx, &trainers, |devices| {
+            follow_devices(infos_rx, &trainers, &monitors, |devices| {
                 sink.lock().unwrap().push(devices)
             })
             .await;
@@ -234,20 +328,46 @@ mod tests {
         Some(devices[0].is_connected)
     }
 
-    fn advertising(id: &'static str) -> DeviceInfo<&'static str> {
-        DeviceInfo {
+    /**
+     * The kind of the one device in the last emitted list.
+     */
+    fn kind(emitted: &Mutex<Vec<Vec<BluetoothDevice>>>) -> Option<DeviceKind> {
+        let emitted = emitted.lock().unwrap();
+        Some(emitted.last()?.first()?.kind)
+    }
+
+    /**
+     * A trainer as discovery reports it: it advertises the FTMS UUID, without service data.
+     */
+    fn advertising(id: &'static str) -> DiscoveredDevice<&'static str> {
+        advertising_service(id, FITNESS_MACHINE_SERVICE_UUID)
+    }
+
+    /**
+     * A device that advertises `service`, which discovery must pass on.
+     */
+    fn advertising_service(id: &'static str, service: Uuid) -> DiscoveredDevice<&'static str> {
+        DiscoveredDevice::classify(DeviceInfo {
             id,
             name: Some(String::from("KICKR")),
             address: BDAddr::default(),
-            services: vec![],
+            services: vec![service],
             service_data: HashMap::new(),
-        }
+        })
+        .unwrap()
     }
 
     async fn trainer_on(peripheral: &FakePeripheral) -> Trainer<FakePeripheral> {
         let fms =
             FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
         Trainer::setup(fms, mpsc::channel(8).0, Arc::new(|_| {}))
+            .await
+            .unwrap()
+    }
+
+    async fn monitor_on(peripheral: &FakePeripheral) -> HeartRateMonitor<FakePeripheral> {
+        let hrs = HeartRateService::new(peripheral.clone(), heart_rate_service()).unwrap();
+        HeartRateMonitor::setup(hrs, mpsc::channel(8).0)
             .await
             .unwrap()
     }
