@@ -51,8 +51,8 @@ src-tauri/src/
                           handler list, exit hook (on_exit)
   app/                    the app layer: the only code besides commands/ that uses Tauri
     channels.rs           RideDataChannel, DeviceInfoChannel, AppErrorChannel,
-                          WorkoutFinishedChannel, BluetoothStatusChannel (a watch);
-                          manage_channels (creates and manages them)
+                          BluetoothStatusChannel (a watch); manage_channels (creates and
+                          manages them)
     emitters.rs           spawn_emitters: one task per channel that emits to the frontend
     session.rs            get_or_create_context (also starts following the adapter's state),
                           get_usable_context/get_or_create_provider (fail fast while
@@ -67,7 +67,7 @@ src-tauri/src/
                           disconnect_from_device,
                           get_connected_fms_device
     trainer.rs            start/stop_emit_ibd (POC), set_target_power (POC)
-    workout.rs            parse/start/stop/pause/resume_workout
+    workout.rs            parse/start/stop/pause/resume_workout, get_workout_status
   bluetooth/
     adapter_state.rs      BluetoothStatus for an adapter state or a failed setup (asks
                           CoreBluetooth about permission on Apple platforms);
@@ -182,16 +182,17 @@ which the app crate turns on in its dev-dependencies.
 3. `tauri::Builder`: plugins `fs`, `shell`, `dialog`, `log` (Debug level, webview + stdout).
 4. `.setup(...)` (runs before any command can be invoked):
    - `manage`s all state (see [App state](#app-state)). `manage_channels` (`app/channels.rs`)
-     creates the bounded `mpsc` channels (ride data, device info, app errors: capacity 32;
-     workout finished: capacity 4) and the Bluetooth status `watch` (starts `Unknown`),
-     manages their sending ends and returns the receivers.
+     creates the bounded `mpsc` channels (ride data, device info, app errors: capacity 32) and
+     the Bluetooth status `watch` (starts `Unknown`), manages their sending ends and returns the
+     receivers.
    - `spawn_emitters` (`app/emitters.rs`) spawns the five emitter tasks (app error, workout
-     finished, ride data, device info, Bluetooth status) on the receivers.
+     status, ride data, device info, Bluetooth status) on the receivers, and on
+     `WorkoutState::progress_changes` for the workout status.
    - Spawns a one-shot task that creates the `DeviceContext`, which starts following the
      adapter's state (task 5b). On failure it sets the Bluetooth status to `unavailable` or
      `unauthorized`, sends an `AppError` to the error channel, and the next Bluetooth command
      retries.
-5. `.invoke_handler(generate_handler![...])` registers 15 commands.
+5. `.invoke_handler(generate_handler![...])` registers 16 commands.
 6. `.build(generate_context!())`. An error is logged and the process exits with code 1.
 7. `app.run(...)` with the exit hook: on `RunEvent::Exit`, `on_exit` blocks the main thread on
    `session::shutdown` for at most 3 s (`EXIT_TIMEOUT`). It stops the running workout, shuts
@@ -213,11 +214,10 @@ of the same type).
 | `Slot<DeviceContext>` | lazy, retried | `get_or_create_context` (setup task, any BLE command) | BLE commands |
 | `Slot<FmsProvider>` | lazy, retried | `get_or_create_provider` | `start/stop_fms_device_listener` |
 | `Slot<Trainer>` | replaced / cleared | `connect_to_device` (cleared first, then set) and `disconnect_from_device` (cleared), through `replace_trainer`. The only record of the connected device. | ride and workout commands, `get_fms_devices`, device info emitter |
-| `WorkoutState` (`ride/workout.rs`, a `Mutex` inside) | fixed | `parse_workout`, `start_workout`, `stop_workout` | workout commands, `stop_running_workout` |
+| `WorkoutState` (`ride/workout.rs`, a `Mutex` inside, and a `watch` of the latest `WorkoutProgress`) | fixed | `parse_workout`, `start_workout`, `stop_workout`; the progress by task 8b | workout commands, `stop_running_workout`, task 2b |
 | `RideDataChannel` | fixed | setup | `connect_to_device` |
 | `DeviceInfoChannel` | fixed | setup | `start_fms_device_listener` |
 | `AppErrorChannel` | fixed | setup | `connect_to_device` (the trainer's `ErrorSink`) |
-| `WorkoutFinishedChannel` | fixed | setup | `start_workout` |
 | `BluetoothStatusChannel` (a `watch`) | fixed | setup; written by `get_or_create_context` and task 5b | `get_bluetooth_status`, `get_usable_context`, `get_or_create_provider`, task 4b |
 
 ### `Slot<T>` (`app/state.rs`)
@@ -299,7 +299,7 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 |---|---|---|---|---|---|
 | 1 | Bluetooth init | `setup` (`lib.rs:92`) | `tauri::async_runtime` | `DeviceContext` created or failed | finishes |
 | 2 | APP_ERROR emitter | `setup` → `spawn_emitters` (`app/emitters.rs`) | `tauri::async_runtime` | app exit | channel never closes |
-| 2b | WORKOUT_FINISHED emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
+| 2b | WORKOUT_STATUS emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | the `watch` sender is never dropped |
 | 3 | RIDE_DATA emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 4 | DEVICE_INFO emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 4b | BLUETOOTH_STATUS emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | the `watch` sender is never dropped |
@@ -391,7 +391,7 @@ flowchart LR
     WT -- "WorkoutStatus (watch)" --> WF
     TE -- "TrainerEvent (broadcast 16)" --> WF
     WF -- "Pause/Resume (try_send)" --> WT
-    WF -- "() (mpsc 4), all segments done" --> E2b[WORKOUT_FINISHED emitter<br/>task 2b]
+    WF -- "WorkoutProgress (watch), on each status change" --> E2b[WORKOUT_STATUS emitter<br/>task 2b]
     BI -- AppError --> E2
     BI -- "BluetoothStatus (watch),<br/>setup failed" --> E4b[BLUETOOTH_STATUS emitter<br/>task 4b]
     AS -- "BluetoothStatus (watch)" --> E4b
@@ -400,7 +400,7 @@ flowchart LR
     E4 -- "fms_devices_updated<br/>BluetoothDevice[]" --> UI((frontend))
     E3 -- "indoor_bike_data<br/>RideData" --> UI
     E2 -- "app_error<br/>AppError" --> UI
-    E2b -- "workout_finished" --> UI
+    E2b -- "workout_status<br/>WorkoutProgress" --> UI
     E4b -- "bluetooth_status<br/>BluetoothStatus" --> UI
 ```
 
@@ -409,7 +409,7 @@ flowchart LR
 | `DEVICE_INFO` | `fms_devices_updated` | `Vec<BluetoothDevice>` | task 4: keeps a `DeviceList` and emits it when a `DeviceInfo` changes it, or the trainer's device connects or disconnects |
 | `RIDE_DATA` | `indoor_bike_data` | `RideData` | task 3 |
 | `APP_ERROR` | `app_error` | `AppError` (`{ kind, message }`) | task 2 |
-| `WORKOUT_FINISHED` | `workout_finished` | none | task 2b, when a workout ran all its blocks |
+| `WORKOUT_STATUS` | `workout_status` | `WorkoutProgress` (`{ phase, elapsedMs, totalMs, targetPower }`) | task 2b, on each change of the latest workout's progress: about once a second while it runs, and when it pauses, resumes, finishes or is stopped (also by `replace_trainer`). A `watch` keeps the latest. |
 | `BLUETOOTH_STATUS` | `bluetooth_status` | `BluetoothStatus` (`"on" \| "off" \| "unknown" \| "unavailable" \| "unauthorized"`) | task 4b, on each change. A `watch` keeps only the latest value, so a quick off and on can arrive as just `on`. |
 
 ## Data flows
@@ -536,10 +536,14 @@ by Safety Key (`0x03`) give `PausedByUser`, Started or Resumed by the User (`0x0
 is one paused state, so a resume on the trainer also ends a pause started in the app. Velo's
 own writes aren't notified back to it (§4.17.1), so this can't loop.
 
-When the workout has finished, task 8b sends on the finished channel (→ `workout_finished`,
-the Workout page goes back to idle). The status is terminal before that, so
-`WorkoutHandle::is_active` is already false when the frontend hears it, and the next
-`parse_workout` / `start_workout` works without `stop_workout`.
+Task 8b publishes the workout's progress (`WorkoutProgress`) on every change of the runner's
+status to `WorkoutState`'s `watch` (→ `workout_status`; `get_workout_status` reads the
+latest). The Workout page follows that, not its own buttons, so pauses on the trainer and a
+workout stopped by connecting a trainer show up. A runner that was aborted without publishing
+an end is published as stopped. Each workout gets a number, and only the latest workout's task
+publishes, so one that ends late can't overwrite a newer one. The status is terminal before an
+end is published, so `WorkoutHandle::is_active` is already false when the frontend hears it,
+and the next `parse_workout` / `start_workout` works without `stop_workout`.
 
 The runner only calls `TargetSink::set`, which never blocks. Retries and errors are task 11's
 job. The command logic lives in `WorkoutState` (`ride/workout.rs`: `select`, `start`,
@@ -583,6 +587,7 @@ recording sink under paused tokio time.
 | `parse_workout` | workout | `file` | `Block[]` | yes |
 | `start_workout` | workout | `baseFtp` | – | yes |
 | `stop_workout` / `pause_workout` / `resume_workout` | workout | – | – | yes |
+| `get_workout_status` | workout | – | `WorkoutProgress \| null` (latest; changes come as `workout_status`) | yes |
 
 Capabilities: `src-tauri/capabilities/migrated.json` (core, fs read, dialog, shell open, log).
 Adding a command end to end: `.claude/skills/add-tauri-command/SKILL.md`.

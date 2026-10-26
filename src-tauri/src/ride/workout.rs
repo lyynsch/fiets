@@ -1,15 +1,17 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Serialize;
 use thiserror::Error;
 use tokio::sync::broadcast::{self, error::RecvError};
-use tokio::sync::mpsc::{self, error::TrySendError, Sender};
+use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::{watch, Mutex};
 use velo_ftms::gatt::GattPeripheral;
 use velo_workout::{
     plan::WorkoutPlan,
     runner::{Command, Phase, WorkoutHandle, WorkoutStatus},
-    target::TargetSink,
+    target::{Target, TargetSink},
     workout_parser::Block,
 };
 
@@ -18,12 +20,12 @@ use super::trainer::{Trainer, TrainerEvent};
 const LOGGER_TARGET: &str = "Workout";
 
 /**
- * The selected workout and, once one is started, its runner. The lock is only held for short
- * state access, never while waiting for the runner or the trainer.
+ * The selected workout and, once one is started, its runner and its progress. The lock is only
+ * held for short state access, never while waiting for the runner or the trainer.
  */
-#[derive(Default)]
 pub struct WorkoutState {
     inner: Mutex<WorkoutStateInner>,
+    progress: ProgressPublisher,
 }
 
 #[derive(Debug, Clone, Serialize, Error)]
@@ -57,10 +59,46 @@ impl<P: GattPeripheral> From<&Trainer<P>> for WorkoutTrainer {
     }
 }
 
+/**
+ * A workout's progress, for the frontend (`get_workout_status`, WORKOUT_STATUS).
+ */
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkoutProgress {
+    pub phase: Phase,
+    /** Workout time, frozen while paused */
+    pub elapsed_ms: u64,
+    pub total_ms: u64,
+    /** W. None while the trainer rides freely: a free ride, a pause, or the workout ended */
+    pub target_power: Option<u16>,
+}
+
 #[derive(Default)]
 struct WorkoutStateInner {
     blocks: Vec<Block>,
     running: Option<WorkoutHandle>,
+}
+
+/**
+ * Publishes the progress of the latest workout. A workout's task publishes only while its
+ * workout is the latest, so one that ends late can't overwrite a newer one's progress.
+ */
+#[derive(Debug, Clone)]
+struct ProgressPublisher {
+    progress: Arc<watch::Sender<Option<WorkoutProgress>>>,
+    latest: Arc<AtomicU64>,
+}
+
+impl Default for WorkoutState {
+    fn default() -> WorkoutState {
+        WorkoutState {
+            inner: Mutex::default(),
+            progress: ProgressPublisher {
+                progress: Arc::new(watch::channel(None).0),
+                latest: Arc::new(AtomicU64::new(0)),
+            },
+        }
+    }
 }
 
 impl WorkoutState {
@@ -78,13 +116,12 @@ impl WorkoutState {
 
     /**
      * Starts the runner on the trainer (None if there is none), and the per-workout task that
-     * follows the trainer's pauses and reports when all segments are done.
+     * publishes its progress and follows the trainer's pauses.
      */
     pub async fn start(
         &self,
         ftp: u16,
         trainer: Option<WorkoutTrainer>,
-        finished: Sender<()>,
     ) -> Result<(), WorkoutError> {
         if ftp == 0 {
             return Err(WorkoutError::InvalidFtp);
@@ -104,7 +141,8 @@ impl WorkoutState {
             handle.status(),
             Some(trainer.events),
             handle.commands(),
-            finished,
+            self.progress.clone(),
+            self.progress.next_workout(),
         ));
         state.running = Some(handle);
         Ok(())
@@ -149,6 +187,21 @@ impl WorkoutState {
     }
 
     /**
+     * The latest workout's progress, None before the first one.
+     */
+    pub fn progress(&self) -> Option<WorkoutProgress> {
+        self.progress.progress.borrow().clone()
+    }
+
+    /**
+     * Changes with `progress`: about once a second while a workout runs, and when it pauses,
+     * resumes or ends.
+     */
+    pub fn progress_changes(&self) -> watch::Receiver<Option<WorkoutProgress>> {
+        self.progress.progress.subscribe()
+    }
+
+    /**
      * Takes the workout out, whether it is still active or not.
      */
     pub async fn take_running(&self) -> Option<WorkoutHandle> {
@@ -178,35 +231,78 @@ impl WorkoutStateInner {
     }
 }
 
+impl From<&WorkoutStatus> for WorkoutProgress {
+    fn from(status: &WorkoutStatus) -> WorkoutProgress {
+        WorkoutProgress {
+            phase: status.phase,
+            elapsed_ms: millis(status.elapsed),
+            total_ms: millis(status.total),
+            target_power: match status.target {
+                Some(Target::Power(watts)) => Some(watts),
+                Some(Target::Free) | None => None,
+            },
+        }
+    }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+impl ProgressPublisher {
+    /**
+     * A number for a new workout, which makes it the latest.
+     */
+    fn next_workout(&self) -> u64 {
+        self.latest.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+    }
+
+    fn publish(&self, workout: u64, progress: WorkoutProgress) {
+        // Checked under the watch's lock, so a newer workout's publish can't come in between.
+        self.progress.send_if_modified(|current| {
+            if self.latest.load(Ordering::SeqCst) != workout {
+                return false;
+            }
+            let changed = current.as_ref() != Some(&progress);
+            *current = Some(progress);
+            changed
+        });
+    }
+}
+
 /**
  * The per-workout task.
+ * - Publishes the workout's progress whenever its status changes. The status is terminal
+ *   before the end is published, so the workout no longer counts as active when the frontend
+ *   hears it.
  * - Pauses and resumes the workout when the rider does that on the trainer.
- * - Sends on `finished` once the workout is Finished. The status is terminal before that, so
- *   the workout no longer counts as active when the frontend hears it.
  *
- * Ends on a terminal phase, or when the runner is gone.
+ * Ends on a terminal phase, or when the runner is gone, which is published as stopped.
  */
 async fn follow_workout(
     mut status: watch::Receiver<WorkoutStatus>,
     mut events: Option<broadcast::Receiver<TrainerEvent>>,
     commands: mpsc::Sender<Command>,
-    finished: Sender<()>,
+    progress: ProgressPublisher,
+    workout: u64,
 ) {
     loop {
-        let phase = status.borrow_and_update().phase;
-        match phase {
-            Phase::Finished => {
-                if finished.try_send(()).is_err() {
-                    log::warn!(target: &LOGGER_TARGET, "Could not report the finished workout");
-                }
-                return;
-            }
-            Phase::Stopped => return,
-            Phase::Running | Phase::Paused => {}
+        let current = WorkoutProgress::from(&*status.borrow_and_update());
+        let phase = current.phase;
+        progress.publish(workout, current);
+        if !phase.is_active() {
+            return;
         }
 
         tokio::select! {
-            changed = status.changed() => if changed.is_err() { return },
+            changed = status.changed() => if changed.is_err() {
+                // Aborted before it published an end.
+                let mut stopped = WorkoutProgress::from(&*status.borrow());
+                stopped.phase = Phase::Stopped;
+                stopped.target_power = None;
+                progress.publish(workout, stopped);
+                return;
+            },
             event = next_event(&mut events) => match event {
                 Ok(TrainerEvent::PausedByUser) => forward(&commands, Command::Pause),
                 Ok(TrainerEvent::ResumedByUser) => forward(&commands, Command::Resume),
@@ -249,31 +345,96 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
-    async fn finished_message_comes_after_the_workout_ended() {
+    async fn progress_is_published_while_running_and_the_end_after_the_workout_ended() {
         guard(async {
             let state = selected(vec![steady(2)]).await;
-            let (finished, mut finished_rx) = mpsc::channel(1);
+            let mut progress = state.progress_changes();
 
-            state.start(200, trainer(), finished).await.unwrap();
-            finished_rx.recv().await.unwrap();
+            state.start(200, trainer()).await.unwrap();
 
+            let running = wait_for_phase(&mut progress, Phase::Running).await;
+            assert_eq!((running.total_ms, running.target_power), (2_000, Some(100)));
+            let finished = wait_for_phase(&mut progress, Phase::Finished).await;
+            assert_eq!((finished.elapsed_ms, finished.target_power), (2_000, None));
             assert!(state.inner.lock().await.active().is_none());
+            assert_eq!(state.progress(), Some(finished));
         })
         .await;
     }
 
     #[tokio::test(start_paused = true)]
-    async fn stop_takes_the_workout_out_and_sends_no_finished_message() {
+    async fn stop_takes_the_workout_out_and_publishes_stopped() {
         guard(async {
             let state = selected(vec![steady(60)]).await;
-            let (finished, mut finished_rx) = mpsc::channel(1);
-            state.start(200, trainer(), finished).await.unwrap();
+            let mut progress = state.progress_changes();
+            state.start(200, trainer()).await.unwrap();
 
             state.stop().await.unwrap();
-            sleep(Duration::from_secs(120)).await;
 
+            wait_for_phase(&mut progress, Phase::Stopped).await;
             assert!(state.inner.lock().await.running.is_none());
-            assert!(finished_rx.try_recv().is_err());
+        })
+        .await;
+    }
+
+    #[test]
+    fn progress_serializes_camel_case() {
+        let json = serde_json::to_value(progress(Phase::Paused)).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "phase": "paused",
+                "elapsedMs": 0,
+                "totalMs": 1_000,
+                "targetPower": null,
+            })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_older_workout_cannot_overwrite_a_newer_one_s_progress() {
+        guard(async {
+            let state = WorkoutState::default();
+            let older = state.progress.next_workout();
+            let newer = state.progress.next_workout();
+
+            state.progress.publish(newer, progress(Phase::Running));
+            state.progress.publish(older, progress(Phase::Finished));
+
+            assert_eq!(state.progress(), Some(progress(Phase::Running)));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_on_the_trainer_is_published() {
+        guard(async {
+            let (handle, _sink, events, _task, publisher) = followed(600);
+            let mut progress = publisher.progress.subscribe();
+            wait_for_phase(&mut progress, Phase::Running).await;
+
+            events.send(TrainerEvent::PausedByUser).unwrap();
+
+            let paused = wait_for_phase(&mut progress, Phase::Paused).await;
+            assert_eq!(paused.target_power, None);
+            drop(handle);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_runner_that_is_gone_is_published_as_stopped() {
+        guard(async {
+            let (handle, _sink, _events, task, publisher) = followed(600);
+            let mut progress = publisher.progress.subscribe();
+            wait_for_phase(&mut progress, Phase::Running).await;
+
+            // Aborts the runner.
+            drop(handle);
+
+            wait_for_phase(&mut progress, Phase::Stopped).await;
+            task.await.unwrap();
         })
         .await;
     }
@@ -282,12 +443,9 @@ mod tests {
     async fn starting_while_active_is_rejected() {
         guard(async {
             let state = selected(vec![steady(60)]).await;
-            state
-                .start(200, trainer(), mpsc::channel(1).0)
-                .await
-                .unwrap();
+            state.start(200, trainer()).await.unwrap();
 
-            let result = state.start(200, trainer(), mpsc::channel(1).0).await;
+            let result = state.start(200, trainer()).await;
 
             assert!(matches!(result, Err(WorkoutError::AlreadyRunning)));
         })
@@ -299,7 +457,7 @@ mod tests {
         guard(async {
             let state = selected(vec![steady(60)]).await;
 
-            let result = state.start(200, None, mpsc::channel(1).0).await;
+            let result = state.start(200, None).await;
 
             assert!(matches!(result, Err(WorkoutError::NoTrainer)));
             assert!(state.inner.lock().await.running.is_none());
@@ -312,7 +470,7 @@ mod tests {
         guard(async {
             let state = WorkoutState::default();
 
-            let result = state.start(200, None, mpsc::channel(1).0).await;
+            let result = state.start(200, None).await;
 
             assert!(matches!(result, Err(WorkoutError::NoWorkoutSelected)));
         })
@@ -336,7 +494,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_pause_on_the_trainer_pauses_the_workout() {
         guard(async {
-            let (handle, sink, events, _task) = followed(600);
+            let (handle, sink, events, _task, _publisher) = followed(600);
             sleep(Duration::from_secs(5)).await;
 
             events.send(TrainerEvent::PausedByUser).unwrap();
@@ -351,7 +509,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_resume_on_the_trainer_resumes_the_workout() {
         guard(async {
-            let (handle, sink, events, _task) = followed(600);
+            let (handle, sink, events, _task, _publisher) = followed(600);
             events.send(TrainerEvent::PausedByUser).unwrap();
             sleep(Duration::from_secs(5)).await;
 
@@ -367,7 +525,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_per_workout_task_ends_after_a_stop() {
         guard(async {
-            let (handle, _sink, _events, task) = followed(600);
+            let (handle, _sink, _events, task, _publisher) = followed(600);
 
             handle.stop().await;
 
@@ -383,10 +541,7 @@ mod tests {
     async fn many_presses_never_block() {
         guard(async {
             let state = selected(vec![steady(600)]).await;
-            state
-                .start(200, trainer(), mpsc::channel(1).0)
-                .await
-                .unwrap();
+            state.start(200, trainer()).await.unwrap();
             let status = state.inner.lock().await.running.as_ref().unwrap().status();
 
             timeout(Duration::from_secs(1), async {
@@ -419,7 +574,8 @@ mod tests {
     }
 
     /**
-     * A runner on a recording sink, followed by `follow_workout` with test-controlled events.
+     * A runner on a recording sink, followed by `follow_workout` with test-controlled events,
+     * publishing to the returned publisher.
      */
     fn followed(
         duration_secs: u64,
@@ -428,18 +584,44 @@ mod tests {
         Arc<RecordingSink>,
         broadcast::Sender<TrainerEvent>,
         tokio::task::JoinHandle<()>,
+        ProgressPublisher,
     ) {
         let sink = RecordingSink::new();
         let plan = WorkoutPlan::new(&[steady(duration_secs)], 200);
         let handle = WorkoutHandle::start(plan, sink.clone());
         let (events, events_rx) = broadcast::channel(4);
+        let publisher = WorkoutState::default().progress;
         let task = tokio::spawn(follow_workout(
             handle.status(),
             Some(events_rx),
             handle.commands(),
-            mpsc::channel(1).0,
+            publisher.clone(),
+            publisher.next_workout(),
         ));
-        (handle, sink, events, task)
+        (handle, sink, events, task, publisher)
+    }
+
+    /**
+     * Waits until the published progress is in `phase`, and returns it.
+     */
+    async fn wait_for_phase(
+        progress: &mut watch::Receiver<Option<WorkoutProgress>>,
+        phase: Phase,
+    ) -> WorkoutProgress {
+        let published = progress
+            .wait_for(|progress| progress.as_ref().is_some_and(|p| p.phase == phase))
+            .await
+            .unwrap();
+        published.clone().unwrap()
+    }
+
+    fn progress(phase: Phase) -> WorkoutProgress {
+        WorkoutProgress {
+            phase,
+            elapsed_ms: 0,
+            total_ms: 1_000,
+            target_power: None,
+        }
     }
 
     async fn selected(blocks: Vec<Block>) -> WorkoutState {
