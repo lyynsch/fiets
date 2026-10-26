@@ -1,6 +1,7 @@
 # Plan: a local SQLite database
 
-Status: proposed, not implemented yet (2026-10-26). The requirements come from the "introduce a
+Status: step 1 of the [implementation steps](#implementation-steps-one-pr-each-verify_backendsh-passing)
+(the `velo-store` foundation) is implemented; steps 2–8 are not (2026-10-26). The requirements come from the "introduce a
 local db (sqlite)" section of `backend-todos.md`: store the available workouts, the user data
 (name, weight, FTP) and completed workouts (the workout itself, elapsed and paused time, the
 intensities used, and the heart rate, cadence and power series). Speed, distance and target power
@@ -238,23 +239,26 @@ Workout time is derived from them and the pauses, and only the IPC payloads carr
   `velo-db`. Jobs arrive over a channel and each answer goes back on its own one-shot channel.
   Repositories are the only callers. No code outside `velo-store` ever sees a connection, SQL or
   a DTO.
-- **One call, one transaction.** `run(policy, op)` takes an
-  `op: Fn(&Transaction) -> Result<T, StoreError>`. Writes use `BEGIN IMMEDIATE`. It's `Fn`, so a
-  retry can simply run it again.
+- **One call, one transaction.** `read(policy, op)` and `write(policy, op)` take an
+  `op: Fn(&Transaction) -> Result<T, StoreError>`. Reads use `BEGIN DEFERRED`, writes
+  `BEGIN IMMEDIATE`. It's `Fn`, so a retry can simply run it again.
 - **Panics stay inside the job.** Each job runs in `catch_unwind`. A panic rolls the transaction
   back and returns `StoreError::Panicked`, and the thread keeps going. If the thread dies anyway,
   the next call starts a new one and reopens the file.
 - **Opening never blocks or fails setup.** `Store::open` returns at once; opening and migrating
-  happen on the worker. Until they succeed, calls get `Unavailable` and the next call tries
-  again, the same way `Slot::get_or_try_init` retries today.
+  happen on the worker, on the first call. Until they succeed, calls get `Unavailable` and the
+  next call tries again, the same way `Slot::get_or_try_init` retries today. Setup calls
+  `Store::schema_version` once, so a problem is reported at startup. A damaged file set aside
+  while opening succeeds is reported through an `ErrorSink` (`AppErrorChannel::store_errors`),
+  since no caller sees it.
 - **Retries are defined once, in `retry.rs`, and only `run` uses them:**
   - Retried: busy, locked, I/O error, disk full, can't open, worker gone or panicked.
   - Not retried: constraint violations, encode/decode errors, a corrupt or foreign file, a schema
     from a newer Velo.
   - `Interactive` (commands): 3 attempts, 100 ms then 400 ms, then the command returns
     `AppError::Storage`.
-  - `Background` (recorder): backoff from 1 s up to 30 s; the recorder keeps its data and calls
-    again.
+  - `Background` (recorder): 7 attempts, waiting 1 s, doubling up to 30 s (about a minute in
+    all); then the recorder keeps its data and calls again.
   - Waits use `tokio::time::sleep`, so tests with paused time can drive them.
 - **Every write can be retried safely.** If a commit fails with an I/O error, we can't know
   whether it went through, so repeating it must not duplicate anything:
@@ -420,7 +424,7 @@ New commands:
 
 ## Implementation steps (one PR each, `verify_backend.sh` passing)
 
-1. **`velo-store` foundation:**
+1. **`velo-store` foundation** (done):
    - The worker, connection settings, the v1 schema, migrations, retries, `StoreError`, backups,
      and setting aside corrupt files.
    - `Store::open` in setup and `AppError::Storage`.

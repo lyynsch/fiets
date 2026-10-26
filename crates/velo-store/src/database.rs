@@ -1,0 +1,747 @@
+use std::any::Any;
+use std::fs;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+use tokio::sync::oneshot;
+use tokio::time::sleep;
+
+use crate::error::{ErrorSink, StoreError};
+use crate::migrations::{self, Migration};
+use crate::retry::RetryPolicy;
+
+const LOGGER_TARGET: &str = "Database";
+const THREAD_NAME: &str = "velo-db";
+/** How long SQLite waits for a lock another connection holds before it reports busy */
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/** `synchronous = FULL`: a commit is on disk, also after a power cut */
+const SYNCHRONOUS_FULL: i32 = 2;
+/** How many problems `PRAGMA quick_check` lists at most */
+const QUICK_CHECK_LIMIT: u32 = 5;
+
+/**
+ * The one place that touches the database file. A worker thread (`velo-db`) owns the only
+ * `Connection`, and every read and write is a job sent to it. Each job is one transaction,
+ * repeated on a transient error by its `RetryPolicy`.
+ *
+ * The file is opened by the first job, not by `open`, so opening never blocks the caller.
+ * Opening checks that the file is Velo's and undamaged, applies the connection settings and
+ * migrates it. Until that succeeds, every job fails with `StoreError::Unavailable` and the
+ * next one tries again. A job that panics is rolled back, and the next job reopens the file.
+ * If the thread itself dies, the next job starts a new one.
+ */
+#[derive(Clone)]
+pub(crate) struct Database {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    location: Location,
+    worker: Mutex<Option<mpsc::Sender<Job>>>,
+}
+
+enum Location {
+    File(FileLocation),
+    /** No file to open: every job fails with this reason */
+    Missing(String),
+}
+
+#[derive(Clone)]
+struct FileLocation {
+    path: PathBuf,
+    migrations: &'static [Migration],
+    errors: ErrorSink,
+}
+
+type Job = Box<dyn FnOnce(&mut Worker) + Send>;
+
+/**
+ * Lives on the worker thread and owns the connection.
+ */
+struct Worker {
+    location: FileLocation,
+    connection: Option<Connection>,
+}
+
+impl Database {
+    /**
+     * A database at `path`, opened by the first job. Damaged files that opening sets aside are
+     * reported to `errors`, since no caller hears of them.
+     */
+    pub(crate) fn open(path: PathBuf, errors: ErrorSink) -> Database {
+        Database::open_with(path, migrations::MIGRATIONS, errors)
+    }
+
+    /** A database that can't be opened, because there is no place for it. */
+    pub(crate) fn missing(reason: String) -> Database {
+        Database::new(Location::Missing(reason))
+    }
+
+    pub(crate) fn open_with(
+        path: PathBuf,
+        migrations: &'static [Migration],
+        errors: ErrorSink,
+    ) -> Database {
+        Database::new(Location::File(FileLocation {
+            path,
+            migrations,
+            errors,
+        }))
+    }
+
+    fn new(location: Location) -> Database {
+        Database {
+            shared: Arc::new(Shared {
+                location,
+                worker: Mutex::new(None),
+            }),
+        }
+    }
+
+    /**
+     * Runs `op` in a read transaction (`BEGIN DEFERRED`).
+     */
+    pub(crate) async fn read<T, F>(&self, policy: RetryPolicy, op: F) -> Result<T, StoreError>
+    where
+        T: Send + 'static,
+        F: Fn(&Transaction<'_>) -> Result<T, StoreError> + Send + Sync + 'static,
+    {
+        self.run(policy, TransactionBehavior::Deferred, op).await
+    }
+
+    /**
+     * Runs `op` in a write transaction (`BEGIN IMMEDIATE`, so it holds the write lock from the
+     * start and can't fail half-way for a lock). `op` may run more than once, so repeating it
+     * must not duplicate anything: a commit that failed with an I/O error may have gone
+     * through.
+     */
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the repositories write, from implementation step 2 on"
+        )
+    )]
+    pub(crate) async fn write<T, F>(&self, policy: RetryPolicy, op: F) -> Result<T, StoreError>
+    where
+        T: Send + 'static,
+        F: Fn(&Transaction<'_>) -> Result<T, StoreError> + Send + Sync + 'static,
+    {
+        self.run(policy, TransactionBehavior::Immediate, op).await
+    }
+
+    /**
+     * Sends `op` to the worker until it succeeds, fails with an error that isn't transient, or
+     * the policy gives up. Waits with tokio's clock in between.
+     */
+    async fn run<T, F>(
+        &self,
+        policy: RetryPolicy,
+        behavior: TransactionBehavior,
+        op: F,
+    ) -> Result<T, StoreError>
+    where
+        T: Send + 'static,
+        F: Fn(&Transaction<'_>) -> Result<T, StoreError> + Send + Sync + 'static,
+    {
+        let op = Arc::new(op);
+        let mut attempt = 1;
+        loop {
+            match self.attempt(behavior, &op).await {
+                Err(error) if error.is_transient() => {
+                    let Some(delay) = policy.delay_after(attempt) else {
+                        return Err(error);
+                    };
+                    log::warn!(target: LOGGER_TARGET, "{error} Trying again in {delay:?}.");
+                    sleep(delay).await;
+                    attempt += 1;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    async fn attempt<T, F>(
+        &self,
+        behavior: TransactionBehavior,
+        op: &Arc<F>,
+    ) -> Result<T, StoreError>
+    where
+        T: Send + 'static,
+        F: Fn(&Transaction<'_>) -> Result<T, StoreError> + Send + Sync + 'static,
+    {
+        let (reply, answer) = oneshot::channel();
+        let op = Arc::clone(op);
+        self.send(Box::new(move |worker| {
+            // The caller may have stopped waiting. The transaction is done either way.
+            let _ = reply.send(worker.run(behavior, &*op));
+        }))?;
+        answer.await.map_err(|_| StoreError::WorkerGone)?
+    }
+
+    /**
+     * Hands the job to the worker thread, starting one if there is none or it died.
+     */
+    fn send(&self, job: Job) -> Result<(), StoreError> {
+        let location = match &self.shared.location {
+            Location::File(location) => location,
+            Location::Missing(reason) => {
+                let cause = StoreError::NoLocation(reason.clone());
+                return Err(StoreError::Unavailable(Box::new(cause)));
+            }
+        };
+        let mut worker = self
+            .shared
+            .worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let job = match worker.as_ref() {
+            Some(sender) => match sender.send(job) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::SendError(job)) => {
+                    log::warn!(target: LOGGER_TARGET, "The database worker stopped, starting a new one");
+                    job
+                }
+            },
+            None => job,
+        };
+        let sender = spawn_worker(location.clone())?;
+        sender.send(job).map_err(|_| StoreError::WorkerGone)?;
+        *worker = Some(sender);
+        Ok(())
+    }
+}
+
+fn spawn_worker(location: FileLocation) -> Result<mpsc::Sender<Job>, StoreError> {
+    let (sender, jobs) = mpsc::channel::<Job>();
+    let mut worker = Worker {
+        location,
+        connection: None,
+    };
+    thread::Builder::new()
+        .name(THREAD_NAME.into())
+        .spawn(move || {
+            // Ends when every `Database` clone is gone, which closes the connection.
+            while let Ok(job) = jobs.recv() {
+                job(&mut worker);
+            }
+        })?;
+    Ok(sender)
+}
+
+impl Worker {
+    /**
+     * Runs one job in its own transaction, opening the file first if needed. A panic rolls the
+     * transaction back and drops the connection, so the next job starts from a fresh one.
+     */
+    fn run<T>(
+        &mut self,
+        behavior: TransactionBehavior,
+        op: &dyn Fn(&Transaction<'_>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let transaction = self.connection()?.transaction_with_behavior(behavior)?;
+            let value = op(&transaction)?;
+            transaction.commit()?;
+            Ok(value)
+        }));
+        outcome.unwrap_or_else(|panic| {
+            self.connection = None;
+            let message = panic_message(&*panic);
+            log::error!(target: LOGGER_TARGET, "A database job panicked: {message}");
+            Err(StoreError::Panicked(message))
+        })
+    }
+
+    fn connection(&mut self) -> Result<&mut Connection, StoreError> {
+        let connection = match self.connection.take() {
+            Some(connection) => connection,
+            None => open(&self.location).map_err(|error| {
+                log::warn!(target: LOGGER_TARGET, "Could not open the database: {error}");
+                StoreError::Unavailable(Box::new(error))
+            })?,
+        };
+        Ok(self.connection.insert(connection))
+    }
+}
+
+/**
+ * Opens the database, setting a damaged file aside (renamed, never deleted) for a new one.
+ */
+fn open(location: &FileLocation) -> Result<Connection, StoreError> {
+    let FileLocation {
+        path,
+        migrations,
+        errors,
+    } = location;
+    match open_checked(path, migrations) {
+        Err(error) if error.is_corrupt() => {
+            log::error!(target: LOGGER_TARGET, "{} is damaged: {error}", path.display());
+            let kept = set_aside(path)?;
+            errors(StoreError::SetAside(kept));
+            open_checked(path, migrations)
+        }
+        result => result,
+    }
+}
+
+/**
+ * Opens the file and checks it before changing anything: a foreign file or one from a newer
+ * Velo is left exactly as it is. Then applies the settings and migrates.
+ */
+fn open_checked(path: &Path, migrations: &[Migration]) -> Result<Connection, StoreError> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let mut connection = Connection::open(path)?;
+    connection.busy_timeout(BUSY_TIMEOUT)?;
+    migrations::check_ownership(&connection, path)?;
+    migrations::check_version(&connection, migrations)?;
+    quick_check(&connection)?;
+
+    let journal_mode: String =
+        connection.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+    if !journal_mode.eq_ignore_ascii_case("wal") {
+        log::warn!(target: LOGGER_TARGET, "The database runs in {journal_mode} mode, not WAL");
+    }
+    connection.pragma_update(None, "synchronous", SYNCHRONOUS_FULL)?;
+    connection.pragma_update(None, "foreign_keys", true)?;
+    migrations::migrate(&mut connection, path, migrations)?;
+    log::info!(target: LOGGER_TARGET, "Opened the database at {}", path.display());
+    Ok(connection)
+}
+
+fn quick_check(connection: &Connection) -> Result<(), StoreError> {
+    let mut statement = connection.prepare(&format!("PRAGMA quick_check({QUICK_CHECK_LIMIT})"))?;
+    let problems = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if problems == ["ok"] {
+        return Ok(());
+    }
+    Err(StoreError::Corrupt(problems.join("; ")))
+}
+
+/**
+ * Renames a damaged file to `<file>.corrupt-<unix ms>`, with its `-wal` and `-shm` files, so a
+ * new database can take its place. Those go first: a new database must never pick up the old
+ * one's write-ahead log.
+ */
+fn set_aside(path: &Path) -> Result<PathBuf, StoreError> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    let mut kept = sibling(path, &format!(".corrupt-{stamp}"));
+    let mut copy = 1;
+    while kept.exists() {
+        kept = sibling(path, &format!(".corrupt-{stamp}-{copy}"));
+        copy += 1;
+    }
+    for suffix in ["-wal", "-shm"] {
+        let companion = sibling(path, suffix);
+        if companion.exists() {
+            fs::rename(&companion, sibling(&kept, suffix))?;
+        }
+    }
+    fs::rename(path, &kept)?;
+    log::warn!(target: LOGGER_TARGET, "Kept the damaged database as {}", kept.display());
+    Ok(kept)
+}
+
+/**
+ * `path` with `suffix` appended to its file name: `velo.db` becomes `velo.db<suffix>`.
+ */
+pub(crate) fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+fn panic_message(panic: &(dyn Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|message| (*message).to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use rusqlite::ffi;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    // Real time throughout: the worker is a thread, and paused tokio time would jump ahead
+    // while a test waits for it.
+
+    #[tokio::test]
+    async fn the_first_job_creates_and_migrates_the_database() {
+        let (dir, database, _) = database();
+
+        let version = database
+            .read(RetryPolicy::Interactive, |tx| migrations::user_version(tx))
+            .await
+            .unwrap();
+
+        assert_eq!(version, 1);
+        assert!(dir.path().join("data").join("velo.db").exists());
+    }
+
+    #[tokio::test]
+    async fn applies_the_connection_settings() {
+        let (_dir, database, _) = database();
+
+        let settings = database
+            .read(RetryPolicy::Interactive, |tx| {
+                let number = |name: &str| tx.pragma_query_value(None, name, |row| row.get(0));
+                let journal_mode: String =
+                    tx.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+                let numbers: [i64; 3] = [
+                    number("synchronous")?,
+                    number("foreign_keys")?,
+                    number("busy_timeout")?,
+                ];
+                Ok((journal_mode, numbers))
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(settings, ("wal".to_string(), [2, 1, 5000]));
+    }
+
+    #[tokio::test]
+    async fn a_write_is_committed() {
+        let (_dir, database, _) = database();
+
+        database
+            .write(RetryPolicy::Interactive, insert_profile)
+            .await
+            .unwrap();
+
+        assert_eq!(profile_count(&database).await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_job_is_rolled_back_and_not_retried() {
+        let (_dir, database, _) = database();
+        let attempts = Arc::new(AtomicU32::new(0));
+
+        let error = database
+            .write(RetryPolicy::Interactive, {
+                let attempts = attempts.clone();
+                move |tx| {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    insert_profile(tx)?;
+                    insert_profile(tx) // the same id again: a constraint violation
+                }
+            })
+            .await
+            .unwrap_err();
+
+        assert!(!error.is_transient(), "{error}");
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(profile_count(&database).await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_transient_error_is_retried() {
+        let (_dir, database, _) = database();
+        let attempts = Arc::new(AtomicU32::new(0));
+
+        let result = database
+            .write(RetryPolicy::Interactive, {
+                let attempts = attempts.clone();
+                move |tx| {
+                    insert_profile(tx)?;
+                    match attempts.fetch_add(1, Ordering::SeqCst) {
+                        0 => Err(busy()),
+                        _ => Ok("done"),
+                    }
+                }
+            })
+            .await;
+
+        assert_eq!(result.unwrap(), "done");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            profile_count(&database).await,
+            1,
+            "the failed attempt was rolled back"
+        );
+    }
+
+    #[tokio::test]
+    async fn gives_up_when_the_policy_runs_out() {
+        let (_dir, database, _) = database();
+        let attempts = Arc::new(AtomicU32::new(0));
+
+        let error = database
+            .read(RetryPolicy::Interactive, {
+                let attempts = attempts.clone();
+                move |_| -> Result<(), StoreError> {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    Err(busy())
+                }
+            })
+            .await
+            .unwrap_err();
+
+        assert!(error.is_transient());
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    #[expect(clippy::panic, reason = "the test is about a panic")]
+    async fn a_panicking_job_is_rolled_back_and_the_next_job_runs() {
+        let (_dir, database, _) = database();
+
+        let error = database
+            .write(RetryPolicy::Interactive, |tx| -> Result<(), StoreError> {
+                insert_profile(tx)?;
+                std::panic::panic_any("the job panics")
+            })
+            .await
+            .unwrap_err();
+
+        assert!(matches!(&error, StoreError::Panicked(message) if message == "the job panics"));
+        assert_eq!(profile_count(&database).await, 0);
+        database
+            .write(RetryPolicy::Interactive, insert_profile)
+            .await
+            .unwrap();
+        assert_eq!(profile_count(&database).await, 1);
+    }
+
+    #[tokio::test]
+    #[expect(clippy::panic, reason = "the test is about a panic")]
+    async fn a_new_worker_takes_over_when_the_thread_dies() {
+        let (_dir, database, _) = database();
+        database
+            .write(RetryPolicy::Interactive, insert_profile)
+            .await
+            .unwrap();
+
+        // Outside the job's catch_unwind: the panic ends the thread.
+        database
+            .send(Box::new(|_| {
+                std::panic::panic_any("the worker thread dies")
+            }))
+            .unwrap();
+
+        assert_eq!(profile_count(&database).await, 1);
+    }
+
+    #[tokio::test]
+    async fn stays_unavailable_until_opening_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("data");
+        fs::write(&blocker, b"a file where the folder should be").unwrap();
+        let database = Database::open(blocker.join("velo.db"), ignore_errors());
+
+        let error = profile_count_result(&database).await.unwrap_err();
+        assert!(matches!(error, StoreError::Unavailable(_)), "{error}");
+
+        fs::remove_file(&blocker).unwrap();
+        assert_eq!(profile_count(&database).await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_store_without_a_location_is_unavailable_at_once() {
+        let database = Database::missing("no app data folder".into());
+
+        let error = profile_count_result(&database).await.unwrap_err();
+
+        assert!(!error.is_transient());
+        assert_eq!(
+            error.to_string(),
+            "The database is unavailable. There is no folder to keep it in: no app data folder"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_not_a_database_is_set_aside() {
+        let (dir, database, reported) = database();
+        let path = dir.path().join("data").join("velo.db");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let garbage = vec![0xA5_u8; 8192];
+        fs::write(&path, &garbage).unwrap();
+
+        assert_eq!(profile_count(&database).await, 0);
+
+        let kept = set_aside_files(&dir);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(fs::read(&kept[0]).unwrap(), garbage, "kept as it was");
+        assert!(
+            matches!(reported.lock().unwrap().as_slice(), [StoreError::SetAside(path)] if *path == kept[0])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_damaged_database_is_set_aside() {
+        let (dir, database, reported) = database();
+        let path = dir.path().join("data").join("velo.db");
+        database
+            .write(RetryPolicy::Interactive, insert_profile)
+            .await
+            .unwrap();
+        drop(database);
+        wait_for_a_closed_database(&path);
+        damage_the_table_pages(&path);
+
+        let database = Database::open(path.clone(), sink(&reported));
+        assert_eq!(profile_count(&database).await, 0, "a new database");
+
+        assert_eq!(set_aside_files(&dir).len(), 1);
+        assert_eq!(reported.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_foreign_database_is_left_as_it_is() {
+        let (dir, database, reported) = database();
+        let path = dir.path().join("data").join("velo.db");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        {
+            let other = Connection::open(&path).unwrap();
+            other
+                .execute_batch("PRAGMA application_id = 42; CREATE TABLE notes (text TEXT);")
+                .unwrap();
+        }
+        let before = fs::read(&path).unwrap();
+
+        let error = profile_count_result(&database).await.unwrap_err();
+
+        assert!(!error.is_transient());
+        assert!(
+            matches!(&error, StoreError::Unavailable(cause) if matches!(**cause, StoreError::ForeignFile { application_id: 42, .. })),
+            "{error}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(set_aside_files(&dir).is_empty());
+        assert!(reported.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_database_from_a_newer_velo_is_left_as_it_is() {
+        let (dir, database, _) = database();
+        let path = dir.path().join("data").join("velo.db");
+        database
+            .write(RetryPolicy::Interactive, |tx| {
+                Ok(tx.pragma_update(None, "user_version", 9)?)
+            })
+            .await
+            .unwrap();
+        drop(database);
+        let before = wait_for_a_closed_database(&path);
+
+        let database = Database::open(path.clone(), ignore_errors());
+        let error = profile_count_result(&database).await.unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("written by a newer version of Velo (schema 9"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn sibling_appends_to_the_file_name() {
+        assert_eq!(
+            sibling(Path::new("/data/velo.db"), ".bak-v1"),
+            PathBuf::from("/data/velo.db.bak-v1")
+        );
+    }
+
+    type Reported = Arc<Mutex<Vec<StoreError>>>;
+
+    /// A database at `<temp>/data/velo.db` (the folder doesn't exist yet) and what it reports.
+    fn database() -> (TempDir, Database, Reported) {
+        let dir = tempfile::tempdir().unwrap();
+        let reported = Reported::default();
+        let database = Database::open(dir.path().join("data").join("velo.db"), sink(&reported));
+        (dir, database, reported)
+    }
+
+    fn sink(reported: &Reported) -> ErrorSink {
+        let reported = reported.clone();
+        Arc::new(move |error| reported.lock().unwrap().push(error))
+    }
+
+    fn ignore_errors() -> ErrorSink {
+        Arc::new(|_| {})
+    }
+
+    fn insert_profile(tx: &Transaction<'_>) -> Result<(), StoreError> {
+        tx.execute(
+            "INSERT INTO user_profile (id, name, updated_at) VALUES (1, 'Lyn', 0)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    async fn profile_count(database: &Database) -> i64 {
+        profile_count_result(database).await.unwrap()
+    }
+
+    async fn profile_count_result(database: &Database) -> Result<i64, StoreError> {
+        database
+            .read(RetryPolicy::Interactive, |tx| {
+                Ok(tx.query_row("SELECT count(*) FROM user_profile", [], |row| row.get(0))?)
+            })
+            .await
+    }
+
+    fn busy() -> StoreError {
+        StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+            ffi::Error::new(ffi::SQLITE_BUSY),
+            None,
+        ))
+    }
+
+    fn set_aside_files(dir: &TempDir) -> Vec<PathBuf> {
+        let mut kept: Vec<PathBuf> = fs::read_dir(dir.path().join("data"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.contains(".corrupt-") && !name.ends_with("-wal") && !name.ends_with("-shm")
+            })
+            .collect();
+        kept.sort();
+        kept
+    }
+
+    /// Overwrites every page after the header page, so the tables can't be read.
+    fn damage_the_table_pages(path: &Path) {
+        let mut bytes = fs::read(path).unwrap();
+        let page_size = usize::from(u16::from_be_bytes([bytes[16], bytes[17]]));
+        assert!(
+            bytes.len() > page_size,
+            "the database has more than one page"
+        );
+        bytes[page_size..].fill(0xA5);
+        fs::write(path, bytes).unwrap();
+    }
+
+    /// The file's bytes once the last connection closed, which checkpoints and removes the
+    /// write-ahead log. Dropping a `Database` ends its worker thread soon after, not at once.
+    fn wait_for_a_closed_database(path: &Path) -> Vec<u8> {
+        let wal = sibling(path, "-wal");
+        for _ in 0..200 {
+            if !wal.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!wal.exists(), "the old worker never closed the database");
+        fs::read(path).unwrap()
+    }
+}

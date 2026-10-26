@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tauri::{App, Manager};
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::sync::watch;
+use velo_store::error::ErrorSink as StoreErrorSink;
 
 use crate::{
     bluetooth::{discovery::DiscoveredDevice, dto::BluetoothStatus},
@@ -65,6 +66,18 @@ impl AppErrorChannel {
         Arc::new(move |e| {
             if let Err(e) = sender.try_send(AppError::from(e)) {
                 log::warn!("Could not report a trainer error: {e}");
+            }
+        })
+    }
+
+    /**
+     * Reports what the database tells no caller (a damaged file it set aside) as APP_ERROR.
+     */
+    pub fn store_errors(&self) -> StoreErrorSink {
+        let sender = self.sender.clone();
+        Arc::new(move |e| {
+            if let Err(e) = sender.try_send(AppError::from(e)) {
+                log::warn!("Could not report a database error: {e}");
             }
         })
     }

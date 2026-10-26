@@ -6,18 +6,20 @@ trainer via the **Fitness Machine Service (FMS)** and, beside it, to a heart rat
 UI, and runs structured workouts (Zwift `.zwo`-style XML, see `assets/workouts/sample.xml`) by
 setting target power block by block.
 
-- Backend: Rust in `src-tauri/` (the Tauri app) and two Tauri-free crates in `crates/`:
-  `velo-ftms` (FTMS and Heart Rate Service over `btleplug`) and `velo-workout` (`roxmltree` parser, plan,
-  runner). `tokio` async throughout.
+- Backend: Rust in `src-tauri/` (the Tauri app) and three Tauri-free crates in `crates/`:
+  `velo-ftms` (FTMS and Heart Rate Service over `btleplug`), `velo-workout` (`roxmltree` parser, plan,
+  runner) and `velo-store` (the local SQLite database over `rusqlite`, see
+  `docs/DATABASE_PLAN.md`). `tokio` async throughout.
 - Frontend: React 18 + TypeScript + Vite in `src/`, Chakra UI v3, TanStack Query, React Router 6
 - Mobile is planned (`#[cfg_attr(mobile, tauri::mobile_entry_point)]` is already in `lib.rs`)
 
 ## Commands
 
 Run everything from the repo root. The root `Cargo.toml` is a workspace (`src-tauri`,
-`crates/velo-ftms`, `crates/velo-workout`) that also holds the shared clippy lints, so
-`target/` and `clippy.toml` live at the root. `cargo test -p velo-ftms` or `-p velo-workout`
-builds and tests that crate without Tauri.
+`crates/velo-ftms`, `crates/velo-store`, `crates/velo-workout`) that also holds the shared clippy
+lints and the profiles (keep `panic = "unwind"`), so `target/` and `clippy.toml` live at the root.
+`cargo test -p velo-ftms`, `-p velo-store` or `-p velo-workout` builds and tests that crate
+without Tauri.
 
 | Task | Command |
 |---|---|
@@ -36,8 +38,8 @@ manual flow is in `how-to-connect.md`.
 
 ```
 src-tauri/src/
-  lib.rs           composition root: plugins, manage(), spawn_emitters, generate_handler! list,
-                   exit hook (RunEvent::Exit -> session::shutdown, 3 s limit)
+  lib.rs           composition root: plugins, manage(), spawn_emitters, opens the Store
+                   (app data folder, velo-dev.db in debug builds), generate_handler! list, exit hook (RunEvent::Exit -> session::shutdown, 3 s limit)
   app/             the app layer, with commands/ the only code that uses Tauri:
                    channels.rs (mpsc channel structs managed as state), emitters.rs (tasks that
                    emit channel messages as events), session.rs (get_or_create_context/
@@ -88,6 +90,15 @@ crates/
                    runner.rs (WorkoutHandle: runner task that sets each segment's Target,
                    adjusted by the Intensity, on a TargetSink, the trainer's TargetWriter
                    in the app); testing.rs RecordingSink (feature `testing`)
+  velo-store/      the only code that knows SQL: Store (open: returns at once, the file is
+                   opened on first use; unavailable: no folder for it), database.rs (Database:
+                   the `velo-db` worker thread owning the one Connection; read/write run a job
+                   as one transaction under a RetryPolicy, catch its panics; opening checks the
+                   application id and quick_check, sets a damaged file aside, applies WAL/
+                   synchronous=FULL/foreign keys, migrates), migrations.rs (schema v1, one
+                   transaction per migration, user_version, `.bak-v<N>` copy before migrating),
+                   retry.rs (RetryPolicy: Interactive, Background), error.rs (StoreError,
+                   is_transient; ErrorSink for files set aside)
 src/
   routing.tsx      routes: /device, /workout (children of App.tsx layout)
   device/          scan + connect UI (trainers and heart rate monitors)
@@ -104,13 +115,15 @@ and leaves orchestration across services (connecting, setting up or replacing th
 `DeviceContext` and `DeviceDiscovery` (created on first use, retried if Bluetooth is unavailable),
 `Trainer` (set by `connect_to_device`, the only record of the connected trainer) and
 `HeartRateMonitor` (set by `connect_to_heart_rate_monitor`, the same for the monitor).
+The `Store` needs no slot: it is always managed, and while the database can't be opened its
+calls fail with `StoreError::Unavailable` (`AppError::Storage`, kind `storage`) and try again.
 Streaming data goes through tokio `mpsc` channels (the Bluetooth status through a `watch`,
 which `get_bluetooth_status` also reads) to an
 emitter task (`app/emitters.rs`), which calls `handle.emit(EVENT, payload)`. The frontend
 `listen`s. Only `lib.rs`, `app/` and `commands/` may use Tauri or `AppError`;
 `devtools/verify_backend.sh` checks that `bluetooth/` and `ride/` don't. The crates in
 `crates/` can't see the app crate at all, and the same script checks they don't depend on
-Tauri.
+Tauri, that only `velo-store` uses `rusqlite`, and that `velo-store` doesn't use `velo-ftms`.
 
 ## Current state / gotchas
 
@@ -142,6 +155,8 @@ Tauri.
   The app crate's tests reach the fakes through the `testing` feature (dev-dependencies).
   `proptest` property tests (in the modules' own test modules) cover the FTMS and heart rate
   byte parsers (no panics on arbitrary bytes, length rules) and `WorkoutPlan` invariants.
+  `velo-store` is tested against real SQLite files in a temp dir, in real time: the worker is a
+  thread, and paused tokio time would jump ahead while a test waits for it.
 - **Known bugs and spec deviations are tracked in `KNOWN_ISSUES.md`.** Read the relevant section
   before changing an area. Remove an
   entry in the same commit that fixes it, and add new ones you find but don't fix.

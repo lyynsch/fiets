@@ -5,6 +5,7 @@ use velo_ftms::{
     control_point::ControlPointError,
     gatt::ServiceKind,
 };
+use velo_store::error::StoreError;
 use velo_workout::workout_parser::WorkoutParserError;
 
 use crate::{
@@ -45,6 +46,9 @@ pub enum AppError {
     WorkoutParser(#[from] WorkoutParserError),
     #[error(transparent)]
     Workout(WorkoutError),
+    /** The database failed: unavailable, or a read or write that didn't go through */
+    #[error(transparent)]
+    Storage(#[from] StoreError),
 }
 
 impl AppError {
@@ -65,6 +69,7 @@ impl AppError {
             AppError::RideController(_) => "rideController",
             AppError::WorkoutParser(_) => "workoutParser",
             AppError::Workout(_) => "workout",
+            AppError::Storage(_) => "storage",
         }
     }
 }
@@ -157,7 +162,8 @@ mod tests {
             | AppError::ControlPoint(_)
             | AppError::RideController(_)
             | AppError::WorkoutParser(_)
-            | AppError::Workout(_) => (),
+            | AppError::Workout(_)
+            | AppError::Storage(_) => (),
         };
         vec![
             AppError::BluetoothUnavailable(BluetoothError::NoAdapter),
@@ -172,6 +178,7 @@ mod tests {
             AppError::RideController(RideControllerError::Timeout),
             AppError::WorkoutParser(WorkoutParserError::MissingWorkoutRoot),
             AppError::Workout(WorkoutError::NotRunning),
+            AppError::Storage(StoreError::WorkerGone),
         ]
     }
 

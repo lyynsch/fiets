@@ -9,8 +9,9 @@ mod ride;
 use std::time::Duration;
 
 use log::LevelFilter;
-use tauri::{AppHandle, Manager, RunEvent};
+use tauri::{App, AppHandle, Manager, RunEvent};
 use tauri_plugin_log::{self, Target, TargetKind};
+use velo_store::Store;
 
 use app::{
     channels::{manage_channels, AppErrorChannel, BluetoothStatusChannel},
@@ -38,6 +39,16 @@ use ride::{heart_rate_monitor::HeartRateMonitor, trainer::Trainer, workout::Work
  * and the heart rate monitor.
  */
 const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/**
+ * The database file in the app data folder. Debug builds use their own, so `tauri dev` never
+ * migrates the real one.
+ */
+const DATABASE_FILE: &str = if cfg!(debug_assertions) {
+    "velo-dev.db"
+} else {
+    "velo.db"
+};
 
 /**
  * Panics in spawned tasks don't exit the app, they end the task. Log them through the log
@@ -83,6 +94,23 @@ pub fn run() {
             app.manage(Slot::<HeartRateMonitor>::default());
 
             spawn_emitters(app.handle(), receivers);
+
+            // Opening the database happens on its worker thread and never fails setup. Ask for
+            // its schema version once, so a problem with it is reported right away.
+            let store = open_store(app);
+            app.manage(store.clone());
+            let store_errors = app.state::<AppErrorChannel>().sender.clone();
+            tauri::async_runtime::spawn(async move {
+                match store.schema_version().await {
+                    Ok(version) => log::info!("Opened the database, schema version {version}"),
+                    Err(e) => {
+                        log::error!("{e}");
+                        if store_errors.send(e.into()).await.is_err() {
+                            log::warn!("Could not report the error, error channel closed");
+                        }
+                    }
+                }
+            });
 
             // Set up Bluetooth eagerly, which also starts following its status. If it fails
             // the app keeps running and the next Bluetooth command tries again.
@@ -136,6 +164,23 @@ pub fn run() {
             on_exit(handle);
         }
     });
+}
+
+/**
+ * The store at `DATABASE_FILE` in the app data folder. Without that folder it is unavailable:
+ * every call fails, saying why, and the rest of the app works as before.
+ */
+fn open_store(app: &App) -> Store {
+    match app.path().app_data_dir() {
+        Ok(folder) => Store::open(
+            folder.join(DATABASE_FILE),
+            app.state::<AppErrorChannel>().store_errors(),
+        ),
+        Err(e) => {
+            log::error!("No app data folder for the database: {e}");
+            Store::unavailable(e.to_string())
+        }
+    }
 }
 
 /**

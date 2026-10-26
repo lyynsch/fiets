@@ -1,0 +1,81 @@
+//! The local SQLite database: the only code that knows SQL or the stored formats. Plan and
+//! decisions: `docs/DATABASE_PLAN.md`.
+
+mod database;
+pub mod error;
+mod migrations;
+pub mod retry;
+
+use std::path::PathBuf;
+
+use database::Database;
+use error::{ErrorSink, StoreError};
+use retry::RetryPolicy;
+
+/**
+ * The app's database. Cheap to clone: every clone talks to the same worker thread, which owns
+ * the only connection.
+ */
+#[derive(Clone)]
+pub struct Store {
+    database: Database,
+}
+
+impl Store {
+    /**
+     * Returns at once. The worker thread opens (and if needed creates and migrates) the file on
+     * the first call, so a database problem never holds up or fails the app's setup. Calls
+     * fail with `StoreError::Unavailable` until opening succeeds, and each one tries again. A
+     * damaged file is renamed (never deleted), a new database takes its place, and `errors`
+     * hears about it.
+     */
+    pub fn open(path: PathBuf, errors: ErrorSink) -> Store {
+        Store {
+            database: Database::open(path, errors),
+        }
+    }
+
+    /**
+     * A store with no file, for when the app has no folder to keep it in. Every call fails
+     * with `StoreError::Unavailable`, giving `reason`.
+     */
+    pub fn unavailable(reason: impl Into<String>) -> Store {
+        Store {
+            database: Database::missing(reason.into()),
+        }
+    }
+
+    /**
+     * The schema version of the open database, opening it if it isn't yet. The app calls it
+     * once at startup, so a database problem shows up right away.
+     */
+    pub async fn schema_version(&self) -> Result<u32, StoreError> {
+        self.database
+            .read(RetryPolicy::Interactive, |tx| migrations::user_version(tx))
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn opens_a_new_database_at_the_latest_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
+
+        assert_eq!(store.schema_version().await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_store_says_why() {
+        let store = Store::unavailable("no app data folder");
+
+        let error = store.schema_version().await.unwrap_err();
+
+        assert!(error.to_string().contains("no app data folder"), "{error}");
+    }
+}

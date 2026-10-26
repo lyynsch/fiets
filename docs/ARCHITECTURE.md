@@ -48,11 +48,12 @@ Known bugs are tracked in [`../KNOWN_ISSUES.md`](../KNOWN_ISSUES.md). BLE protoc
 src-tauri/src/
   main.rs                 binary entry, calls app_lib::run()
   lib.rs                  run(): plugins, manage(), spawn_emitters, Bluetooth init task,
-                          handler list, exit hook (on_exit)
+                          open_store + database check task, handler list, exit hook (on_exit)
   app/                    the app layer: the only code besides commands/ that uses Tauri
     channels.rs           RideDataChannel, HeartRateChannel, DiscoveredDeviceChannel,
-                          AppErrorChannel, BluetoothStatusChannel (a watch); manage_channels
-                          (creates and manages them)
+                          AppErrorChannel (with the trainer's and the store's error sinks),
+                          BluetoothStatusChannel (a watch); manage_channels (creates and
+                          manages them)
     emitters.rs           spawn_emitters: one task per channel that emits to the frontend
     session.rs            get_or_create_context (also starts following the adapter's state),
                           get_usable_context/get_or_create_discovery (fail fast while
@@ -161,6 +162,23 @@ crates/velo-workout/src/  workouts, Tauri-free and BLE-free
                           segment's Target, adjusted by the Intensity, on a TargetSink
                           (the trainer's TargetWriter)
   testing.rs              (tests and feature `testing`) RecordingSink
+
+crates/velo-store/src/    the local SQLite database, Tauri-free and BLE-free; the only code that
+                          knows SQL (plan: docs/DATABASE_PLAN.md)
+  lib.rs                  Store: open (returns at once), unavailable (no folder for the file),
+                          schema_version
+  database.rs             Database (private): the `velo-db` worker thread owns the only
+                          Connection; read/write send a job (one transaction, DEFERRED or
+                          IMMEDIATE) and retry it by its RetryPolicy; catch_unwind per job;
+                          opening (first job): application id, newer schema, quick_check, WAL,
+                          synchronous=FULL, foreign_keys, busy_timeout 5 s, migrate; a damaged
+                          file is renamed to `<file>.corrupt-<unix ms>` (with -wal/-shm)
+  migrations.rs           MIGRATIONS (schema v1), check_ownership, check_version, migrate (each
+                          migration in its own transaction with user_version; VACUUM INTO
+                          `<file>.bak-v<N>` before migrating an existing database)
+  retry.rs                RetryPolicy: Interactive (3 attempts, 100/400 ms), Background (7
+                          attempts, 1 s doubling to 30 s)
+  error.rs                StoreError (is_transient), ErrorSink
 ```
 
 ### Dependencies between modules
@@ -174,9 +192,12 @@ graph TD
     ride[ride]
     fms[[velo-ftms crate]]
     wo[[velo-workout crate<br/>target, parser, plan, runner]]
+    store[[velo-store crate<br/>SQLite]]
 
     lib --> app
     lib --> cmd
+    lib --> store
+    app --> store
     cmd --> app
     cmd --> wo
     cmd --> ride
@@ -191,9 +212,10 @@ graph TD
 ```
 
 Imports point down. Nothing below the app layer uses Tauri or imports from `app` or `commands`. For `bluetooth/` and `ride/`,
-`devtools/verify_backend.sh` checks that with a grep (its "layering" step). The two crates
-can't import the app crate or each other (the compiler enforces it), and the same script checks
-they don't depend on Tauri. Their test doubles (`testing.rs`) are behind a `testing` feature,
+`devtools/verify_backend.sh` checks that with a grep (its "layering" step). The crates
+can't import the app crate (the compiler enforces it), `velo-ftms` and `velo-workout` can't import
+each other, and the same script checks they don't depend on Tauri, that only `velo-store` uses
+`rusqlite`, and that `velo-store` doesn't use `velo-ftms`. Their test doubles (`testing.rs`) are behind a `testing` feature,
 which the app crate turns on in its dev-dependencies.
 
 ### Layers
@@ -204,6 +226,7 @@ which the app crate turns on in its dev-dependencies.
 | Domain | `ride`; `velo-workout` (knows only `Target`/`TargetSink`) | the layers below |
 | Platform | `bluetooth::device_context`, `bluetooth::discovery` | btleplug, `velo-ftms` |
 | Protocol | `velo-ftms` (control point, Indoor Bike Data, UUIDs, link) | btleplug |
+| Storage | `velo-store` (`Store`, the worker, migrations) | rusqlite (SQLite compiled in) |
 
 ## App setup
 
@@ -222,6 +245,12 @@ which the app crate turns on in its dev-dependencies.
    - `spawn_emitters` (`app/emitters.rs`) spawns the six emitter tasks (app error, workout
      status, ride data, heart rate, device info, Bluetooth status) on the receivers, and on
      `WorkoutState::progress_changes` for the workout status.
+   - `open_store` (`lib.rs`) creates the `Store` for `velo.db` (`velo-dev.db` in debug builds)
+     in the app data folder (`~/.local/share/dev.ligr/` on Linux), and `manage`s it. It
+     returns at once; the `velo-db` worker opens the file on the first call. Without an app
+     data folder the store is unavailable. A one-shot task calls `schema_version`, which opens
+     and migrates the file, and sends a failure to the error channel. A damaged file set
+     aside while opening is reported through `AppErrorChannel::store_errors`.
    - Spawns a one-shot task that creates the `DeviceContext`, which starts following the
      adapter's state (task 5b). On failure it sets the Bluetooth status to `unavailable` or
      `unauthorized`, sends an `AppError` to the error channel, and the next Bluetooth command
@@ -254,6 +283,7 @@ of the same type).
 | `HeartRateChannel` | fixed | setup | `connect_to_heart_rate_monitor` |
 | `DiscoveredDeviceChannel` | fixed | setup | `start_device_discovery` |
 | `AppErrorChannel` | fixed | setup | `connect_to_device` (the trainer's `ErrorSink`) |
+| `Store` (`velo-store`) | fixed (unavailable instead of missing) | setup (`open_store`) | the database check task (1b); the repositories, from step 2 of `docs/DATABASE_PLAN.md` |
 | `BluetoothStatusChannel` (a `watch`) | fixed | setup; written by `get_or_create_context` and task 5b | `get_bluetooth_status`, `get_usable_context`, `get_or_create_discovery`, task 4b |
 
 ### `Slot<T>` (`app/state.rs`)
@@ -337,6 +367,7 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | # | Task | Spawned in | Spawn API | Lives until | Stopped by |
 |---|---|---|---|---|---|
 | 1 | Bluetooth init | `setup` (`lib.rs:92`) | `tauri::async_runtime` | `DeviceContext` created or failed | finishes |
+| 1b | Database check | `setup` (`lib.rs`) | `tauri::async_runtime` | the database opened or failed | finishes |
 | 2 | APP_ERROR emitter | `setup` → `spawn_emitters` (`app/emitters.rs`) | `tauri::async_runtime` | app exit | channel never closes |
 | 2b | WORKOUT_STATUS emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | the `watch` sender is never dropped |
 | 3 | RIDE_DATA emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
@@ -356,6 +387,10 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 13 | Heart rate session (one per link) | `GattLink::adopt_link` (the HRS's; on connect, or when the supervisor finds a link without a session) | `tokio::spawn` | reset (connect, disconnect, link down, close), or stream end | `CancellationToken` in its `LinkState` (`select!`) |
 | 14 | Heart rate link supervisor | `HeartRateMonitor::setup` → `link_supervisor::supervise_link` | `tokio::spawn` | `HeartRateMonitor::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
 | 15 | Heart rate forwarder | `HeartRateMonitor::setup` → `forward_measurements` (`ride/heart_rate_monitor.rs`) | `tokio::spawn` | `HeartRateMonitor::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
+
+Besides the tasks, `velo-store` runs one OS thread, `velo-db`, that owns the database
+connection and runs one job at a time. It starts on the first call and ends when the last
+`Store` clone is dropped. A thread that died is replaced on the next call.
 
 Tasks 7, 8, 10–12, 14 and 15 keep their `JoinHandle`s: `HeartRateMonitor::shutdown` awaits 14
 and 15, `Trainer::shutdown` awaits 7 and 10–12, and
@@ -652,8 +687,8 @@ recording sink under paused tokio time.
 ## Error handling
 
 - Module errors are `thiserror` enums (`BluetoothError`, `ConnectionError`, `SubscriptionError`,
-  `ControlPointError`, `RideControllerError`, `WorkoutParserError`, `WorkoutError`) and
-  convert into `AppError` with `?`. `Trainer::setup` only logs a `RideDataProviderError`.
+  `ControlPointError`, `RideControllerError`, `WorkoutParserError`, `WorkoutError`,
+  `StoreError`) and convert into `AppError` with `?`. `Trainer::setup` only logs a `RideDataProviderError`.
 - `AppError` serializes as `{ kind, message }`. `kind` is a stable string the frontend matches on
   (`src/errors.ts`), `message` is the `Display` text including the cause.
 - Commands that use Bluetooth (`get_devices`, `start_device_discovery`,
@@ -664,6 +699,10 @@ recording sink under paused tokio time.
   failures on the trainer's link `connection`.
 - Commands return errors. Spawned tasks have no caller, so they log and, when the user should
   know, send an `AppError` to `AppErrorChannel` (→ `app_error` event).
+- Database calls retry transient errors (busy, locked, I/O, disk full, can't open, a panicked
+  job or a dead worker) by their `RetryPolicy` and then return `StoreError`, which reaches the
+  frontend as `storage`. A panic in a database job is caught and rolled back, so it never ends
+  the worker thread (this needs `panic = "unwind"`, pinned in the root `Cargo.toml`).
 - `unwrap`/`expect`/`panic!`/`todo!` are denied by clippy outside tests (root `Cargo.toml`,
   `[workspace.lints.clippy]`, for every crate).
   The panic hook is a last resort that logs.

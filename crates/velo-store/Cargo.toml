@@ -1,0 +1,21 @@
+[package]
+name = "velo-store"
+version = "0.0.0"
+description = "The local SQLite database: workouts, the user profile and completed workouts"
+edition = "2021"
+# rusqlite 0.41
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+log = "0.4.20"
+# SQLite is compiled in, so every platform runs the same version without a system library.
+rusqlite = { version = "0.41", features = ["bundled"] }
+thiserror = "2.0.12"
+tokio = { version = "1.35.0", features = ["full"] }
+
+[dev-dependencies]
+tempfile = "3.19.1"
+
+[lints]
+workspace = true

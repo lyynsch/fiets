@@ -96,6 +96,22 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   button isn't needed and shows a "Failed to set up the trainer" toast. Delete it and `initFms`
   in `DevicePage.tsx` when the frontend is reworked.
 
+## Database
+
+Plan and the steps still to come: `docs/DATABASE_PLAN.md`.
+
+- **An error reported during setup can be lost.** The database check task (`lib.rs`) usually
+  finishes within milliseconds of setup, which is likely before the webview has registered its
+  `app_error` listener (`App.tsx`), and Tauri drops events nobody listens to yet. So a damaged
+  file that was set aside, a foreign file or a database from a newer Velo may only show up in
+  the log. The Bluetooth init task has the same problem. Found by reading the code, not
+  verified. A fix: keep the errors from before the first listener and replay them, or have the
+  frontend ask for them once it has mounted.
+- **Damage found while the app runs isn't handled until the next start.** Opening runs
+  `PRAGMA quick_check` and sets a damaged file aside. A job that hits `SQLITE_CORRUPT` later
+  only fails (not retried), and every later call fails the same way until the app restarts and
+  opening sets the file aside.
+
 ## Async / lifecycle
 
 

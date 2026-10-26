@@ -13,7 +13,8 @@ export type AppErrorKind =
   | 'controlPoint'
   | 'rideController'
   | 'workoutParser'
-  | 'workout';
+  | 'workout'
+  | 'storage';
 
 /** What every backend command rejects with. */
 export interface AppError {
