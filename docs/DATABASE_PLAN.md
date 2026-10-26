@@ -4,7 +4,8 @@ Status: proposed, not implemented yet (2026-10-26). The requirements come from t
 local db (sqlite)" section of `backend-todos.md`: store the available workouts, the user data
 (name, weight, FTP) and completed workouts (the workout itself, elapsed and paused time, the
 intensities used, and the heart rate, cadence and power series). Speed, distance and target power
-are recorded as well.
+are recorded as well. The plan also covers streaming the recording to the frontend while it grows,
+because the live charts share the recording's types.
 
 ## Requirements as understood
 
@@ -35,6 +36,8 @@ second, so that is about 1 s.
 | Opening a workout file | `import_workout` replaces `parse_workout` | Every opened file lands in the library. |
 | Short recordings | Kept, however short | The rider deletes them from the history. |
 | Riders | One | `user_profile` has one row (`CHECK (id = 1)`). Several riders later would be a migration: a `riders` table and a `rider_id` on `completed_workouts`. |
+| Live charts | The recording itself is streamed while it grows (`get_live_recording` + `recording_update`) | Charts built from `indoor_bike_data`/`heart_rate` would lose their history when the page mounts again, and run on the wall clock without pauses or workout time. Those events stay for the current values. |
+| Chart time axis | Workout time (`workoutMs`, stops while paused), computed in Rust | Live power can be drawn over the planned blocks, whose offsets are workout time. Storage keeps `t_ms` and the pauses, so nothing is stored twice. |
 | Where the code lives | New crate `crates/velo-store` | Same pattern as `velo-ftms` and `velo-workout`: the compiler enforces the boundary, and `cargo test -p velo-store` runs without Tauri. |
 
 ## Architecture
@@ -44,9 +47,14 @@ crates/velo-workout/src/        domain; gains the recording (no I/O, no SQL)
   runner.rs          + WorkoutEvent broadcast: Paused, Resumed, IntensityChanged, TargetChanged,
                        Ended(Phase)
   workout_parser.rs  + Workout { name, blocks } (<name>, else the file stem; sample.xml has <name/>)
-  record.rs          WorkoutRecord (a completed workout), Measurement, RecordingEvent,
-                     RecordBuilder: turns the events into a WorkoutRecord (during the ride and on recovery)
-  recorder.rs        RecordingJournal (interface: begin/append/finish), WorkoutRecorder task
+  record.rs          Recording (the recording so far: workout, FTP, start, pauses with the last one
+                     possibly open, intensities, series; workout_ms(t_ms)),
+                     WorkoutRecord (a Recording plus how and when it ended),
+                     Measurement, RecordingEvent,
+                     RecordBuilder: applies events to a Recording, finish() -> WorkoutRecord
+                     (during the ride and on recovery)
+  recorder.rs        RecordingJournal (interface: begin/append/finish), WorkoutRecorder task:
+                     sends each stamped event as a live update, snapshot() of the Recording so far
   testing.rs         + MemoryJournal (can be told to fail)
 
 crates/velo-store/src/          NEW: the only code that knows SQL or the stored formats
@@ -63,9 +71,11 @@ crates/velo-store/src/          NEW: the only code that knows SQL or the stored 
 
 src-tauri/src/
   lib.rs             setup: Store::open(app_data_dir/velo.db), manage the 3 repositories
-  app/channels.rs    ride data and heart rate also go to the recorder, through a broadcast
+  app/channels.rs    ride data and heart rate also go to the recorder, through a broadcast;
+                     RecordingChannel for the live updates
+  app/emitters.rs    + emits the live updates as recording_update
   app/session.rs     start_workout also starts the recorder; shutdown finishes the recording
-  commands/{library,profile,history}.rs
+  commands/{library,profile,history}.rs, + get_live_recording in commands/workout.rs
 ```
 
 **Dependency direction:** `velo-store` depends on `velo-workout`, the only new dependency between
@@ -79,13 +89,15 @@ itself, the same way it defines `TargetSink` today.
 - The IPC DTO (what the frontend receives, in camelCase).
 
 The frontend never gets a storage DTO, and domain types never get storage serde attributes. For
-example, `Block` derives `Serialize` for IPC today, so storage gets its own `v1::Block`.
+example, `Block` derives `Serialize` for IPC today, so storage gets its own `v1::Block`. The live
+stream's payloads are IPC DTOs too. They need no format versions, because the frontend and the
+backend ship together.
 
 **SOLID, mapped to this design:**
 
 | | |
 |---|---|
-| **S** (one responsibility each) | `Database`: the connection, transactions and retries. Migrations: the schema. Codecs: the stored formats. Repositories: the queries. `RecordBuilder`: building the record. `WorkoutRecorder`: collecting and flushing. Commands: IPC. `session`: coordinating services. |
+| **S** (one responsibility each) | `Database`: the connection, transactions and retries. Migrations: the schema. Codecs: the stored formats. Repositories: the queries. `RecordBuilder`: building the record. `WorkoutRecorder`: collecting, sending live updates and flushing. Commands: IPC. `session`: coordinating services. |
 | **O** (extend without editing) | A new format is a new `vN` module plus a conversion from the previous one; old code stays as it is. A schema change appends a migration. |
 | **L** (fakes are substitutable) | `MemoryJournal` and `WorkoutHistory` pass the same `RecordingJournal` test suite. |
 | **I** (small interfaces) | The recorder only sees `RecordingJournal`, with 3 methods. Each command takes only the repository it needs, not the whole `Store`. |
@@ -192,8 +204,11 @@ pub(crate) trait Codec {
   but never read back. Fix: reject non-finite values in the parser and in `encode`, plus a
   property test that every block the parser produces survives encode then decode unchanged.
 
-The completed workout's time series are stored as one array of times and one of values per
-series. All times are ms since the start, on one monotonic clock, pauses included:
+Only finished workouts (`WorkoutRecord`) are stored in this format; during the ride the journal
+holds the events. The completed workout's time series are stored as one array of times and one
+of values per series. All times are ms since the start, on one monotonic clock, pauses included.
+Workout time is derived from them and the pauses, and only the IPC payloads carry it (see
+[Live recording stream](#live-recording-stream)):
 
 ```json
 { "workout": { "name": "…", "blocks": [ { "type": "steady_state", "duration_ms": 300000, "power": 0.605 } ] },
@@ -260,7 +275,8 @@ series. All times are ms since the start, on one monotonic clock, pauses include
    fails because of it.**
 3. **Collect.** Each measurement and each runner event gets a time (ms since the start, from a
    tokio `Instant`) and the next sequence number. It goes into the `RecordBuilder`, which holds
-   the full record in memory, and into a `pending` list.
+   the `Recording` so far in memory, into a `pending` list, and out to the frontend as a live
+   update, whether or not the database is up.
 4. **Flush.** Every second, and right after a pause, resume, intensity change or the end,
    `pending` is passed to `journal.append`:
    - On success the events are removed from `pending`.
@@ -290,7 +306,7 @@ What survives each kind of failure:
 | Corrupt file | Renamed to `velo.db.corrupt-<ts>`; a new database is created and the error reported. Never deleted. |
 | Database from a newer Velo | Left untouched; the store reports itself unavailable |
 | A migration fails | A copy taken just before, `velo.db.bak-v<N>` (`VACUUM INTO`); each migration runs in its own transaction |
-| Database still down at exit | The journal up to the last successful flush (step 7 of the implementation steps adds a fallback file) |
+| Database still down at exit | The journal up to the last successful flush (step 8 of the implementation steps adds a fallback file) |
 
 Two more things to watch:
 
@@ -300,6 +316,43 @@ Two more things to watch:
 - **Keep `panic = "unwind"`** (the default). Both `catch_unwind` and tasks surviving a panic
   depend on it. Add a comment in `Cargo.toml`.
 
+## Live recording stream
+
+The Workout page draws the recording while it grows: power, cadence, speed, heart rate and target
+power over workout time, on top of the planned blocks. `indoor_bike_data` and `heart_rate` stay
+as they are, for the current values, also outside a workout.
+
+- **A recording so far and a finished one are two types.** `Recording` is what the
+  `RecordBuilder` holds and what the live snapshot sends: workout, FTP, start, intensities,
+  series, and pauses where the last one may still be open. `WorkoutRecord` is a `Recording` plus
+  how and when it ended (`end`, `ended_at`, `elapsed_ms`, `paused_ms`), made by
+  `RecordBuilder::finish`. The stored v1 format holds only `WorkoutRecord`s.
+- **Independent of the database.** The recorder sends each event as a live update when it
+  collects it, before and regardless of any flush. A database that is down never freezes the
+  chart.
+- **Never waits for the UI.** The app hands each recorder the sender of a `RecordingChannel`
+  (managed in setup like the other channels). The recorder sends without waiting, so a full
+  channel drops the update. The frontend notices the gap in `seq` and fetches the snapshot again.
+- **Snapshot plus updates.**
+  - `get_live_recording` returns `LiveRecording { recordingId, lastSeq, workoutName, startedAt,
+    ftp, pauses, intensities, series }`, or `null` when no workout is recording. The recorder
+    task answers it (a command with a one-shot reply, like the runner's commands), so the
+    snapshot and `lastSeq` always match.
+  - The `recording_update` event (`RECORDING_UPDATE` in `app/events.rs`) carries
+    `RecordingUpdate { recordingId, seq, tMs, workoutMs, event }`. The event is a trainer
+    measurement (power, cadence, speed and distance, each of them optional), a heart rate, or a
+    runner event (paused, resumed, intensity changed, target changed, ended).
+  - The frontend reads both through one hook, like `useWorkoutProgress`. It listens first, then
+    fetches the snapshot, skips updates with `seq ≤ lastSeq` and appends the rest with
+    `setQueryData`. It fetches the snapshot again on a gap in `seq` or a new `recordingId`.
+- **Workout time on every point.** `t_ms` counts pauses, but the block offsets and `elapsedMs`
+  are workout time. `Recording::workout_ms(t_ms)` in `velo-workout` is the one place that
+  subtracts the pauses; a point during a pause gets the time the pause started. The IPC payloads
+  of both the live recording and `get_completed_workout` carry `workoutMs` next to `tMs`. Live
+  and history charts can then share one component, and the frontend never does pause maths.
+- **Size.** A snapshot of a one-hour ride is a few hundred KB, fetched once when the page mounts.
+  Updates are a few hundred bytes a second.
+
 ## Changes in the app crate
 
 - **Setup.** Resolve `app_data_dir`. If even that fails, the store runs in unavailable mode and
@@ -308,6 +361,8 @@ Two more things to watch:
 - **Fan-out.** The producers keep their `mpsc` channels. A small task republishes each message on
   a `broadcast`, which both the emitter and the recorder subscribe to. `velo-ftms` doesn't
   change.
+- **Live updates.** A `RecordingChannel` whose sender every recorder gets, and an emitter task that
+  emits its messages as `recording_update`.
 - **Missing values must not become 0.** `RideData::from_bike_data` fills missing fields with 0
   (`unwrap_or_default`). Recording 0 W when the trainer didn't send power is wrong data, so those
   fields become `Option`. `src/ride/rideData.models.ts` gets `number | null`, and the UI shows
@@ -328,7 +383,8 @@ New commands:
 | `rename_workout` | `id`, `name` | `WorkoutSummary` |
 | `select_workout`, `delete_workout` | `id` | – |
 | `get_user_profile`, `save_user_profile` | –, `profile` | `UserProfile` |
-| `list_completed_workouts`, `get_completed_workout`, `delete_completed_workout` | –, `id`, `id` | summaries (from the columns only), full record (IPC DTO) |
+| `list_completed_workouts`, `get_completed_workout`, `delete_completed_workout` | –, `id`, `id` | summaries (from the columns only), full record (IPC DTO, with `workoutMs` on every point) |
+| `get_live_recording` | – | `LiveRecording`, or `null` when no workout is recording |
 
 ## Tests
 
@@ -340,6 +396,11 @@ New commands:
     when the runner is gone. A missing value adds no point. A workout stopped right away, with
     no measurements, is still finished and kept.
   - The runner sends each pause, resume, intensity change, target change and end exactly once.
+  - `Recording::workout_ms`: points before, during and after pauses, and during a pause that is
+    still open.
+  - Live updates: each event is sent before the flush, also while the journal fails; a full
+    channel drops updates without blocking the recorder; the snapshot's `lastSeq` and the
+    updates that follow it leave no event missing or doubled.
 - **`velo-store`** (real SQLite in a temp dir, real time):
   - Migrations from an empty database and from fixture databases of each older version.
   - A newer `user_version` and a foreign `application_id` are refused.
@@ -375,14 +436,19 @@ New commands:
      `parse_workout` is removed; `WorkoutSelection.tsx` calls `import_workout`.
 3. **User profile:** repository, commands, a form, and the FTP pre-filled from the profile.
 4. **Recording domain, in `velo-workout` only:** `WorkoutEvent` (including `TargetChanged`),
-   `record.rs`, `recorder.rs`, `MemoryJournal`.
+   `record.rs` (`Recording`, `WorkoutRecord`, `workout_ms`), `recorder.rs`, `MemoryJournal`.
 5. **Recording storage and wiring:**
    - `WorkoutHistory` with codecs v1.
    - The broadcast fan-out, and `Option` fields in `RideData` (backend and frontend).
    - Session and exit-hook wiring, startup recovery, and the kill test.
    - Remove "The heart rate is only shown, not recorded" from `KNOWN_ISSUES.md`.
-6. **History:** commands, plus a list and a detail chart in the frontend.
-7. **Optional hardening:**
+6. **Live recording stream:**
+   - Live updates and `snapshot()` in the recorder, `RecordingChannel`, the `recording_update`
+     emitter, and `get_live_recording`.
+   - The hook and a live chart over the planned blocks on the Workout page.
+7. **History:** commands, plus a list and a detail chart in the frontend that reuses the live
+   chart.
+8. **Optional hardening:**
    - A fallback JSON file, written with the same codec, when the database is still unavailable
      at exit.
    - `tauri-plugin-single-instance`, so two app instances can't record at once.
