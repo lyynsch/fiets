@@ -1,3 +1,4 @@
+pub mod intensity;
 pub mod plan;
 pub mod runner;
 pub mod target;

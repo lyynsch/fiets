@@ -67,7 +67,8 @@ src-tauri/src/
                           disconnect_from_device,
                           get_connected_fms_device
     trainer.rs            set_target_power (POC)
-    workout.rs            parse/start/stop/pause/resume_workout, get_workout_status
+    workout.rs            parse/start/stop/pause/resume_workout, set_workout_intensity,
+                          get_workout_status
   bluetooth/
     adapter_state.rs      BluetoothStatus for an adapter state or a failed setup (asks
                           CoreBluetooth about permission on Apple platforms);
@@ -124,9 +125,11 @@ crates/velo-workout/src/  workouts, Tauri-free and BLE-free
   target.rs               Target: Power(W) or Free; TargetSink: where a workout puts it
   workout_parser.rs       .zwo-style XML -> Vec<Block>; an element it can't read fails the
                           file with its line (skipping it would move the later blocks)
+  intensity.rs            Intensity: W added to each power target, or a % of it
   plan.rs                 WorkoutPlan: blocks -> segments at absolute offsets
   runner.rs               WorkoutHandle + runner task: state machine on one clock, sets each
-                          segment's Target on a TargetSink (the trainer's TargetWriter)
+                          segment's Target, adjusted by the Intensity, on a TargetSink
+                          (the trainer's TargetWriter)
   testing.rs              (tests and feature `testing`) RecordingSink
 ```
 
@@ -395,7 +398,7 @@ flowchart LR
     BI -- AppError --> E2
     BI -- "BluetoothStatus (watch),<br/>setup failed" --> E4b[BLUETOOTH_STATUS emitter<br/>task 4b]
     AS -- "BluetoothStatus (watch)" --> E4b
-    CMD[pause/resume/stop_workout] -- "Command (mpsc 8, try_send)" --> WT
+    CMD[pause/resume/stop_workout,<br/>set_workout_intensity] -- "Command (mpsc 8, try_send)" --> WT
 
     E4 -- "fms_devices_updated<br/>BluetoothDevice[]" --> UI((frontend))
     E3 -- "indoor_bike_data<br/>RideData" --> UI
@@ -409,7 +412,7 @@ flowchart LR
 | `DEVICE_INFO` | `fms_devices_updated` | `Vec<BluetoothDevice>` | task 4: keeps a `DeviceList` and emits it when a `DeviceInfo` changes it, or the trainer's device connects or disconnects |
 | `RIDE_DATA` | `indoor_bike_data` | `RideData` | task 3 |
 | `APP_ERROR` | `app_error` | `AppError` (`{ kind, message }`) | task 2 |
-| `WORKOUT_STATUS` | `workout_status` | `WorkoutProgress` (`{ phase, elapsedMs, totalMs, targetPower }`) | task 2b, on each change of the latest workout's progress: about once a second while it runs, and when it pauses, resumes, finishes or is stopped (also by `replace_trainer`). A `watch` keeps the latest. |
+| `WORKOUT_STATUS` | `workout_status` | `WorkoutProgress` (`{ phase, elapsedMs, totalMs, targetPower, ftp, intensity }`) | task 2b, on each change of the latest workout's progress: about once a second while it runs, and when it pauses, resumes, finishes or is stopped (also by `replace_trainer`). A `watch` keeps the latest. |
 | `BLUETOOTH_STATUS` | `bluetooth_status` | `BluetoothStatus` (`"on" \| "off" \| "unknown" \| "unavailable" \| "unauthorized"`) | task 4b, on each change. A `watch` keeps only the latest value, so a quick off and on can arrive as just `on`. |
 
 ## Data flows
@@ -515,12 +518,16 @@ start_workout(ftp)    session::start_workout, holding the trainer slot (see Trai
                       rejects ftp 0, no selected workout, then no trainer, then
                       WorkoutHandle::start(WorkoutPlan::new(blocks, ftp), the trainer's
                       TargetWriter), through WorkoutTrainer::from(&trainer)
-                        └ task 8: segment_at(clock.elapsed()) -> set the segment's Target
-                          (PAUSE_TARGET = Free while paused), sleep until the segment ends
-                          (or 1 s for progress), handle Pause/Resume/Stop in between
+                        └ task 8: segment_at(clock.elapsed()) -> set the segment's Target,
+                          adjusted by the intensity (PAUSE_TARGET = Free while paused),
+                          sleep until the segment ends (or 1 s for progress), handle
+                          Pause/Resume/Stop/SetIntensity in between
                       spawns task 8b, which watches the WorkoutStatus and the
                       trainer's events
 pause/resume_workout  clone the command sender under the lock, try_send after releasing it
+set_workout_intensity like pause/resume, after rejecting an intensity that would give a
+                      target at FTP 0 W (InvalidIntensity). Command::SetIntensity: task 8
+                      sets the current segment's adjusted target right away
 stop_workout          take the handle out under the lock, then WorkoutHandle::stop: Stop,
                       wait up to 1 s, abort, and set Free either way
 ```
@@ -529,6 +536,15 @@ The runner has one clock (`Clock`: time banked before the last pause plus time s
 resume, on tokio's `Instant`). Targets change exactly at segment boundaries, which are
 absolute offsets from `WorkoutPlan`. When the workout ends, task 8 sets `Target::Free` (a flat
 road, see [Control point](#control-point)) and publishes the terminal phase.
+
+The intensity (`Intensity`, `velo-workout/src/intensity.rs`) adjusts each power target as
+task 8 sets it: `Offset(w)` adds `w` W, `Percent(p)` takes `p` % (to the nearest watt). The
+plan stays as it was built at the FTP, so segment boundaries don't move: a ramp keeps its
+steps, shifted by an offset or scaled by a percentage. Every workout starts at
+`Percent(100)`. Free rides and the pause target are unaffected, and a change while paused
+applies on resume. Low targets can reach 0 W, which `RideController` clamps to the Supported
+Power Range if the trainer has one. Only an intensity that leaves a target at FTP at 0 W is
+rejected.
 
 Pausing on the trainer pauses the workout. Task 9 passes every Fitness Machine Status to
 `ControlPointClient::on_status`, which publishes it on a `broadcast` (`statuses()`, capacity
@@ -549,8 +565,8 @@ and the next `parse_workout` / `start_workout` works without `stop_workout`.
 
 The runner only calls `TargetSink::set`, which never blocks. Retries and errors are task 11's
 job. The command logic lives in `WorkoutState` (`ride/workout.rs`: `select`, `start`,
-`send_command`, `stop`), so tests drive it without Tauri. Its errors are `WorkoutError`,
-including its own `NoTrainer`, since `ride/` can't use `AppError`. `From<WorkoutError>`
+`send_command`, `set_intensity`, `stop`), so tests drive it without Tauri. Its errors are
+`WorkoutError`, including its own `NoTrainer`, since `ride/` can't use `AppError`. `From<WorkoutError>`
 (`app/error.rs`) maps that one to `AppError::NoTrainer`, so the frontend gets `noTrainer`. Runner tests use a
 recording sink under paused tokio time.
 
@@ -588,6 +604,7 @@ recording sink under paused tokio time.
 | `parse_workout` | workout | `file` | `Block[]` | yes |
 | `start_workout` | workout | `baseFtp` | – | yes |
 | `stop_workout` / `pause_workout` / `resume_workout` | workout | – | – | yes |
+| `set_workout_intensity` | workout | `intensity` (`{ kind: 'offset' \| 'percent', value }`, applied to each power target) | – | yes |
 | `get_workout_status` | workout | – | `WorkoutProgress \| null` (latest; changes come as `workout_status`) | yes |
 
 Capabilities: `src-tauri/capabilities/migrated.json` (core, fs read, dialog, shell open, log).

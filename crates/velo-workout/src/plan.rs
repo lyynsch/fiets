@@ -25,6 +25,7 @@ pub struct Segment {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WorkoutPlan {
     segments: Vec<Segment>,
+    ftp: u16,
 }
 
 impl WorkoutPlan {
@@ -33,7 +34,10 @@ impl WorkoutPlan {
      * zero-length segments are skipped.
      */
     pub fn new(blocks: &[Block], ftp: u16) -> WorkoutPlan {
-        let mut plan = WorkoutPlan::default();
+        let mut plan = WorkoutPlan {
+            segments: vec![],
+            ftp,
+        };
         for block in blocks {
             match block {
                 Block::SteadyState { duration_ms, power } => {
@@ -73,6 +77,11 @@ impl WorkoutPlan {
     #[cfg(test)]
     pub fn segments(&self) -> &[Segment] {
         &self.segments
+    }
+
+    /** W, the FTP the powers come from. */
+    pub fn ftp(&self) -> u16 {
+        self.ftp
     }
 
     /** End of the last segment, zero for an empty plan. */
