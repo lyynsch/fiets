@@ -56,11 +56,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## Discovery and connecting
 
-- **`connect_to_device` connects by name.** `try_connect_to_device_by_name` takes the first
-  peripheral in `central.peripherals()` whose local name matches, ignoring case. Two trainers
-  with the same name can't be told apart, BlueZ's list includes cached devices that are out of
-  range, and a device listed without a name ("unknown device") can't be connected. The device
-  list is already keyed by `PeripheralId` (`DeviceList`), but `BluetoothDevice` doesn't carry it.
 - **Discovered devices are never removed from the list.** The DEVICE_INFO emitter's
   `DeviceList` (`follow_devices`, `app/emitters.rs`) only adds and updates devices, also across
   a stop and restart of discovery. A trainer that was switched off stays listed, and connecting

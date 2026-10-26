@@ -3,13 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, Event } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { showError } from '@/errors';
-
-/** `BluetoothDevice` in src-tauri/src/bluetooth/dto.rs */
-interface BluetoothDevice {
-  name: string;
-  isConnected: boolean;
-  address: string;
-}
+import { BluetoothDevice } from './device.models';
 
 export const DevicePage = () => {
   const [devices, setDevices] = useState<BluetoothDevice[]>([]);
@@ -55,14 +49,14 @@ export const DevicePage = () => {
       });
   }, []);
 
-  const connectToDevice = useCallback((name: string) => {
+  const connectToDevice = useCallback((deviceId: string) => {
     if (isConnecting.current) {
       return;
     }
 
     isConnecting.current = true;
-    invoke('connect_to_device', { name })
-      .then(() => setConnectedDevice(name))
+    invoke('connect_to_device', { deviceId })
+      .then(() => setConnectedDevice(deviceId))
       .catch((e) => showError('Failed to connect', e))
       .finally(() => (isConnecting.current = false));
   }, []);
@@ -78,10 +72,10 @@ export const DevicePage = () => {
     };
   }, []);
 
-  // Not the address alone: some platforms (macOS) report the same placeholder for every device.
+  // The id, not the address: some platforms (macOS) report the same placeholder for every device.
   const deviceList = devices?.map((d) => (
-    <Flex key={`${d.address}-${d.name}`}>
-      <Text cursor={'pointer'} onClick={() => connectToDevice(d.name)}>
+    <Flex key={d.id}>
+      <Text cursor={'pointer'} onClick={() => connectToDevice(d.id)}>
         {d.name}
       </Text>
     </Flex>
