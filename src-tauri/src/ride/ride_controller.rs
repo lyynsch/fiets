@@ -58,6 +58,24 @@ struct PowerLimits {
     range: Option<SupportedPowerRange>,
 }
 
+impl RideControllerError {
+    /**
+     * Whether the trainer can't take the target at all, so retrying it can't help: it doesn't
+     * support the op code or target, or rejected the value.
+     */
+    pub fn is_rejection(&self) -> bool {
+        matches!(
+            self,
+            RideControllerError::PowerOutOfRange(_)
+                | RideControllerError::PowerTargetUnsupported
+                | RideControllerError::ControlPoint(
+                    ControlPointError::OpCodeNotSupported(_)
+                        | ControlPointError::InvalidParameter(_)
+                )
+        )
+    }
+}
+
 impl<P: GattPeripheral> RideController<P> {
     pub fn new(fms: FitnessMachineService<P>) -> RideController<P> {
         RideController {
@@ -329,6 +347,28 @@ mod tests {
                     assert_ne!(command, ControlPointCommand::RequestControl);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn unsupported_and_invalid_targets_are_rejections() {
+        use velo_ftms::control_point::FMControlPointOpCode::TargetPower;
+
+        for error in [
+            RideControllerError::PowerOutOfRange(40_000),
+            RideControllerError::PowerTargetUnsupported,
+            RideControllerError::ControlPoint(ControlPointError::OpCodeNotSupported(TargetPower)),
+            RideControllerError::ControlPoint(ControlPointError::InvalidParameter(TargetPower)),
+        ] {
+            assert!(error.is_rejection(), "{error:?}");
+        }
+        for error in [
+            RideControllerError::Timeout,
+            RideControllerError::ControlPoint(ControlPointError::ControlNotPermitted(TargetPower)),
+            RideControllerError::ControlPoint(ControlPointError::OperationFailed(TargetPower)),
+            RideControllerError::Connection(ConnectionError::Timeout),
+        ] {
+            assert!(!error.is_rejection(), "{error:?}");
         }
     }
 
