@@ -40,7 +40,7 @@ export const WorkoutSelection = ({ onIsValidChanged }: WorkoutSelectionProps) =>
       .catch((e) => showError('Failed to parse the workout', e));
   }, [setBlocks]);
 
-  let mappedBlocks = useMemo(() => blocks?.map((b, i) => <Block key={i} block={b} />), [blocks]);
+  const mappedBlocks = useMemo(() => blocks?.map((b, i) => <Block key={i} block={b} />), [blocks]);
 
   return (
     <Flex direction="column" rowGap={16}>
