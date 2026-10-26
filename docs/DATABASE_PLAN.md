@@ -1,9 +1,9 @@
 # Plan: a local SQLite database
 
-Status: steps 1–3 of the
+Status: steps 1–4 of the
 [implementation steps](#implementation-steps-one-pr-each-verify_backendsh-passing) (the
-`velo-store` foundation, the codec and the workout library, the user profile) are implemented;
-steps 4–8 are not (2026-10-26). The requirements come from the "introduce a
+`velo-store` foundation, the codec and the workout library, the user profile, the recording
+domain) are implemented; steps 5–8 are not (2026-10-26). The requirements come from the "introduce a
 local db (sqlite)" section of `backend-todos.md`: store the available workouts, the user data
 (name, weight, FTP) and completed workouts (the workout itself, elapsed and paused time, the
 intensities used, and the heart rate, cadence and power series). Speed, distance and target power
@@ -47,8 +47,8 @@ second, so that is about 1 s.
 
 ```
 crates/velo-workout/src/        domain; gains the recording (no I/O, no SQL)
-  runner.rs          + WorkoutEvent broadcast: Paused, Resumed, IntensityChanged, TargetChanged,
-                       Ended(Phase)
+  runner.rs          + WorkoutEvent (unbounded mpsc, start_observed): Paused, Resumed,
+                       IntensityChanged, TargetChanged, Ended(Phase)
   workout_parser.rs  + Workout { name, blocks } (<name>, else the file stem; sample.xml has <name/>)
   record.rs          Recording (the recording so far: workout, FTP, start, pauses with the last one
                      possibly open, intensities, series; workout_ms(t_ms)),
@@ -448,8 +448,19 @@ New commands:
      which is the first to need the id and name.
 3. **User profile** (done): repository, commands, a form, and the FTP pre-filled from the
    profile. The IPC type carries the weight in kg; the store keeps grams.
-4. **Recording domain, in `velo-workout` only:** `WorkoutEvent` (including `TargetChanged`),
-   `record.rs` (`Recording`, `WorkoutRecord`, `workout_ms`), `recorder.rs`, `MemoryJournal`.
+4. **Recording domain, in `velo-workout` only** (done): `WorkoutEvent` (including
+   `TargetChanged`), `record.rs` (`Recording`, `WorkoutRecord`, `workout_ms`), `recorder.rs`,
+   `MemoryJournal`. As built:
+   - The runner sends its events on an unbounded `mpsc` the caller creates before the runner
+     starts (`WorkoutHandle::start_observed`), not a broadcast: the recorder is the only
+     listener, a broadcast drops events for a receiver that lags, and the channel must exist
+     before the first target.
+   - The first journal event is `RecordingEvent::Started` (workout, FTP, start time), so
+     recovery rebuilds a recording from the journal alone; `begin` files only the columns
+     (`JournalHeader`: recording id, library id, name, start time). `run_id` is the store's.
+   - After the end, a failed `begin` or `finish` is tried again every 5 s
+     (`recorder::RETRY_DELAY`) for as long as the app runs; the record is only in memory until
+     then. Live updates and `snapshot()` come with step 6.
 5. **Recording storage and wiring:**
    - `WorkoutHistory` with codecs v1.
    - The broadcast fan-out, and `Option` fields in `RideData` (backend and frontend).

@@ -1,0 +1,785 @@
+//! Records a workout while it runs: collects the trainer's and the heart rate monitor's
+//! measurements and the runner's events, and hands them to a `RecordingJournal` (the database
+//! in the app) about once a second. A workout never waits for the journal: while it fails,
+//! the recorder keeps everything in memory and tries again.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::{broadcast, mpsc};
+use tokio::task::JoinHandle;
+use tokio::time::{interval, sleep, Instant, MissedTickBehavior};
+use uuid::Uuid;
+
+use crate::record::{
+    Measurement, RecordBuilder, RecordEnd, RecordingEvent, RecordingStart, StampedEvent,
+    WorkoutRecord,
+};
+use crate::runner::WorkoutEvent;
+
+const LOGGER_TARGET: &str = "Recorder";
+
+/** How often the recorder hands what it collected to the journal */
+pub const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+/** How long the recorder waits after a failed `begin` or `finish` once the workout has ended */
+pub const RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/**
+ * Where a recording is kept while it grows, and its record once it is finished. Every call may
+ * be repeated with the same arguments (the recorder does when one fails) without duplicating
+ * anything: a call that failed may still have gone through.
+ */
+pub trait RecordingJournal: Send + Sync + 'static {
+    type Error: std::error::Error + Send + 'static;
+
+    /** Files a new recording, before its first events. */
+    fn begin(&self, header: &JournalHeader)
+        -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /** Adds events, in `seq` order. An event with a `seq` the journal has is skipped. */
+    fn append(
+        &self,
+        recording_id: &RecordingId,
+        events: &[StampedEvent],
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /** Keeps the finished record in place of the recording's events. */
+    fn finish(
+        &self,
+        recording_id: &RecordingId,
+        record: &WorkoutRecord,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+}
+
+/** Where the recorder reports a journal that fails, the first time of each streak */
+pub type JournalErrors<E> = Arc<dyn Fn(E) + Send + Sync>;
+
+/**
+ * Identifies a recording across retries and app runs: a random UUID.
+ */
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RecordingId(String);
+
+/**
+ * What the journal files a recording under, before any of its events.
+ */
+#[derive(Debug, Clone, PartialEq)]
+pub struct JournalHeader {
+    pub recording_id: RecordingId,
+    /** The library workout it was started from, if any, as the app identifies it */
+    pub library_id: Option<i64>,
+    /** The name as ridden */
+    pub workout_name: String,
+    /** Unix ms */
+    pub started_at: i64,
+}
+
+/**
+ * What the recorder listens to. It subscribes before the runner starts, so it misses nothing.
+ */
+pub struct RecorderInputs {
+    /** The runner's (`WorkoutHandle::start_observed`). Its end, or its closing, ends the recording. */
+    pub workout_events: mpsc::UnboundedReceiver<WorkoutEvent>,
+    pub measurements: broadcast::Receiver<Measurement>,
+}
+
+/**
+ * A running recorder. Dropping it doesn't stop it: the recording ends with the workout, and
+ * `finished` waits for that.
+ */
+#[derive(Debug)]
+pub struct WorkoutRecorder {
+    recording_id: RecordingId,
+    task: JoinHandle<()>,
+}
+
+impl RecordingId {
+    pub fn random() -> RecordingId {
+        RecordingId(Uuid::new_v4().to_string())
+    }
+
+    /** A recording id as the journal stored it. */
+    pub fn from_stored(id: String) -> RecordingId {
+        RecordingId(id)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl WorkoutRecorder {
+    /**
+     * Starts recording `start` under a new id, from now on.
+     */
+    pub fn start<J: RecordingJournal>(
+        journal: Arc<J>,
+        start: RecordingStart,
+        library_id: Option<i64>,
+        inputs: RecorderInputs,
+        errors: JournalErrors<J::Error>,
+    ) -> WorkoutRecorder {
+        let header = JournalHeader {
+            recording_id: RecordingId::random(),
+            library_id,
+            workout_name: start.workout.name.clone(),
+            started_at: start.started_at,
+        };
+        let recording_id = header.recording_id.clone();
+        let recorder = Recorder {
+            journal,
+            header,
+            errors,
+            clock: Instant::now(),
+            builder: RecordBuilder::new(start.clone()),
+            pending: vec![],
+            next_seq: 0,
+            begun: false,
+            failing: false,
+        };
+        let task = tokio::spawn(recorder.run(start, inputs));
+        WorkoutRecorder { recording_id, task }
+    }
+
+    pub fn recording_id(&self) -> &RecordingId {
+        &self.recording_id
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.task.is_finished()
+    }
+
+    /**
+     * Waits until the record is in the journal, which takes as long as the journal fails.
+     */
+    pub async fn finished(self) {
+        if let Err(e) = self.task.await {
+            log::error!(target: LOGGER_TARGET, "The recorder ended unexpectedly: {e}");
+        }
+    }
+}
+
+type InFlight<E> = Pin<Box<dyn Future<Output = Synced<E>> + Send>>;
+
+/** What a journal call that ran in the background did */
+enum Synced<E> {
+    Begun(Result<(), E>),
+    /** How many of the pending events were sent */
+    Appended(usize, Result<(), E>),
+}
+
+struct Recorder<J: RecordingJournal> {
+    journal: Arc<J>,
+    header: JournalHeader,
+    errors: JournalErrors<J::Error>,
+    clock: Instant,
+    builder: RecordBuilder,
+    /** Collected, not in the journal yet, in `seq` order */
+    pending: Vec<StampedEvent>,
+    next_seq: u64,
+    begun: bool,
+    /** The last journal call failed; the next failure isn't reported again */
+    failing: bool,
+}
+
+impl<J: RecordingJournal> Recorder<J> {
+    /**
+     * Collects until the workout ends. Meanwhile a single journal call runs beside the
+     * collecting, so a slow journal never holds the measurements up. Then finishes the record.
+     */
+    async fn run(mut self, start: RecordingStart, inputs: RecorderInputs) {
+        let RecorderInputs {
+            mut workout_events,
+            mut measurements,
+        } = inputs;
+        self.collect(0, RecordingEvent::Started(start));
+        let mut ticks = interval(FLUSH_INTERVAL);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut in_flight: Option<InFlight<J::Error>> = None;
+        let mut flush_now = true;
+        let mut measurements_open = true;
+
+        let (end, elapsed_ms) = loop {
+            if in_flight.is_none() && flush_now {
+                in_flight = self.next_sync();
+                flush_now = false;
+            }
+            tokio::select! {
+                event = workout_events.recv() => {
+                    let t_ms = self.now_ms();
+                    let Some(event) = event else {
+                        log::warn!(target: LOGGER_TARGET, "The runner went away without an end");
+                        break (RecordEnd::Stopped, t_ms);
+                    };
+                    self.collect(t_ms, RecordingEvent::Workout(event));
+                    match event {
+                        WorkoutEvent::Ended(phase) => break (RecordEnd::from(phase), t_ms),
+                        WorkoutEvent::Paused
+                        | WorkoutEvent::Resumed
+                        | WorkoutEvent::IntensityChanged(_) => flush_now = true,
+                        WorkoutEvent::TargetChanged(_) => {}
+                    }
+                }
+                measurement = measurements.recv(), if measurements_open => match measurement {
+                    Ok(measurement) => {
+                        let t_ms = self.now_ms();
+                        self.collect(t_ms, RecordingEvent::Measurement(measurement));
+                    }
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        log::warn!(target: LOGGER_TARGET, "Missed {missed} measurements");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => measurements_open = false,
+                },
+                _ = ticks.tick() => flush_now = true,
+                synced = poll(&mut in_flight) => {
+                    in_flight = None;
+                    flush_now |= self.synced(synced);
+                }
+            }
+        };
+
+        if let Some(sync) = in_flight {
+            self.synced(sync.await);
+        }
+        let record = self.builder.clone().finish(end, elapsed_ms);
+        self.finish(&record).await;
+    }
+
+    /**
+     * Stamps the event with the next `seq` and keeps it for the journal and in the recording.
+     */
+    fn collect(&mut self, t_ms: u64, event: RecordingEvent) {
+        self.builder.apply(t_ms, &event);
+        self.pending.push(StampedEvent {
+            seq: self.next_seq,
+            t_ms,
+            event,
+        });
+        self.next_seq += 1;
+    }
+
+    /**
+     * The journal call to run next: `begin` until it succeeded, then `append` of everything
+     * pending. None when there is nothing to send.
+     */
+    fn next_sync(&self) -> Option<InFlight<J::Error>> {
+        let journal = Arc::clone(&self.journal);
+        if !self.begun {
+            let header = self.header.clone();
+            return Some(Box::pin(async move {
+                Synced::Begun(journal.begin(&header).await)
+            }));
+        }
+        if self.pending.is_empty() {
+            return None;
+        }
+        let recording_id = self.header.recording_id.clone();
+        let events = self.pending.clone();
+        Some(Box::pin(async move {
+            let result = journal.append(&recording_id, &events).await;
+            Synced::Appended(events.len(), result)
+        }))
+    }
+
+    /**
+     * Takes a journal call's result in. Returns whether to send more right away: after a
+     * `begin`, the events collected meanwhile.
+     */
+    fn synced(&mut self, synced: Synced<J::Error>) -> bool {
+        match synced {
+            Synced::Begun(result) => {
+                let begun = self.succeeded(result);
+                self.begun |= begun;
+                begun
+            }
+            Synced::Appended(sent, result) => {
+                if self.succeeded(result) {
+                    self.pending.drain(..sent.min(self.pending.len()));
+                }
+                false
+            }
+        }
+    }
+
+    /**
+     * Hands the record to the journal, filing the recording first if `begin` never got
+     * through. Tries until it succeeds: the record exists only here until then.
+     */
+    async fn finish(&mut self, record: &WorkoutRecord) {
+        loop {
+            if !self.begun {
+                let result = self.journal.begin(&self.header).await;
+                self.begun = self.succeeded(result);
+            }
+            if self.begun {
+                let result = self.journal.finish(&self.header.recording_id, record).await;
+                if self.succeeded(result) {
+                    log::info!(target: LOGGER_TARGET, "Recorded {:?}", self.header.workout_name);
+                    return;
+                }
+            }
+            sleep(RETRY_DELAY).await;
+        }
+    }
+
+    /**
+     * Whether the journal call succeeded. Reports the first failure of a streak; the data
+     * stays here and the next call tries again.
+     */
+    fn succeeded(&mut self, result: Result<(), J::Error>) -> bool {
+        match result {
+            Ok(()) => {
+                if self.failing {
+                    log::info!(target: LOGGER_TARGET, "The journal works again");
+                }
+                self.failing = false;
+                true
+            }
+            Err(e) => {
+                log::warn!(target: LOGGER_TARGET, "The journal failed, trying again: {e}");
+                if !self.failing {
+                    (self.errors)(e);
+                }
+                self.failing = true;
+                false
+            }
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
+/** The running journal call's result, never while none runs. */
+async fn poll<E>(in_flight: &mut Option<InFlight<E>>) -> Synced<E> {
+    match in_flight {
+        Some(sync) => sync.await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use tokio::time::timeout;
+
+    use super::*;
+    use crate::intensity::Intensity;
+    use crate::plan::WorkoutPlan;
+    use crate::record::{Pause, TrainerMeasurement};
+    use crate::runner::{Phase, WorkoutHandle};
+    use crate::target::Target;
+    use crate::testing::{JournalCall, JournalFailure, MemoryJournal, RecordingSink};
+    use crate::workout_parser::{Block, Workout};
+
+    #[tokio::test(start_paused = true)]
+    async fn records_the_measurements_and_the_workout_events() {
+        guard(async {
+            let mut test = TestRecorder::start(MemoryJournal::new());
+
+            test.measure(power(200)).await;
+            test.event(WorkoutEvent::TargetChanged(Target::Power(200)))
+                .await;
+            test.wait(500).await;
+            test.measure(Measurement::HeartRate(Some(140))).await;
+            test.wait(500).await;
+            test.event(WorkoutEvent::Paused).await;
+            test.wait(2_000).await;
+            test.event(WorkoutEvent::Resumed).await;
+            test.event(WorkoutEvent::IntensityChanged(Intensity::Offset(10)))
+                .await;
+            test.wait(1_000).await;
+            test.event(WorkoutEvent::Ended(Phase::Finished)).await;
+            let (journal, id) = test.finished().await;
+
+            let record = journal.record(&id).unwrap();
+            let recording = &record.recording;
+            assert_eq!(record.end, RecordEnd::Finished);
+            assert_eq!(record.elapsed_ms, 4_000);
+            assert_eq!(record.paused_ms, 2_000);
+            assert_eq!(recording.workout.name, "Short");
+            assert_eq!(recording.ftp_w, 200);
+            assert_eq!(recording.started_at, STARTED_AT);
+            assert_eq!(recording.series.power_w.t_ms(), [0]);
+            assert_eq!(recording.series.heart_rate_bpm.values(), [Some(140)]);
+            assert_eq!(recording.series.heart_rate_bpm.t_ms(), [500]);
+            assert_eq!(recording.series.target_power_w.values(), [Some(200)]);
+            assert_eq!(
+                recording.pauses,
+                [Pause {
+                    start_ms: 1_000,
+                    end_ms: Some(3_000)
+                }]
+            );
+            assert_eq!(recording.intensities[1].at_ms, 3_000);
+            assert!(journal.events(&id).is_empty(), "replaced by the record");
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn files_the_recording_and_flushes_about_every_second() {
+        guard(async {
+            let mut test = TestRecorder::start(MemoryJournal::new());
+            settle().await;
+            assert_eq!(test.journal.calls().first(), Some(&JournalCall::Begin));
+
+            // Between the flushes, so none is at the same instant as a flush.
+            test.wait(250).await;
+            for _ in 0..5 {
+                test.measure(power(200)).await;
+                test.wait(500).await;
+            }
+
+            // The start right after `begin`, then each second what came in since: at 250 and
+            // 750 ms, at 1250 and 1750 ms. The one at 2250 ms waits for the flush at 3 s.
+            assert_eq!(
+                test.journal.appends(),
+                vec![vec![0], vec![1, 2], vec![3, 4]]
+            );
+            assert_eq!(test.journal.events(&test.id).len(), 5);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_is_flushed_right_away() {
+        guard(async {
+            let mut test = TestRecorder::start(MemoryJournal::new());
+            test.wait(1_200).await;
+            let before = test.journal.appends().len();
+
+            test.event(WorkoutEvent::Paused).await;
+
+            let appends = test.journal.appends();
+            assert_eq!(appends.len(), before + 1);
+            assert_eq!(appends.last(), Some(&vec![1]));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failing_journal_gets_the_same_events_again_and_is_reported_once() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            journal.fail(true);
+            let reported = Arc::new(Mutex::new(0));
+            let mut test = TestRecorder::start_reporting(journal.clone(), reported.clone());
+
+            test.measure(power(100)).await;
+            test.wait(2_500).await;
+            journal.fail(false);
+            test.wait(1_000).await;
+            test.measure(power(110)).await;
+            test.event(WorkoutEvent::Ended(Phase::Stopped)).await;
+            let (journal, id) = test.finished().await;
+
+            assert_eq!(*reported.lock().unwrap(), 1, "one failure streak");
+            let begins = journal
+                .calls()
+                .iter()
+                .filter(|call| **call == JournalCall::Begin)
+                .count();
+            assert!(begins >= 3, "begin was tried again: {:?}", journal.calls());
+            assert_eq!(journal.appends().first(), Some(&vec![0, 1]), "nothing lost");
+            let record = journal.record(&id).unwrap();
+            assert_eq!(record.recording.series.power_w.values(), [100, 110]);
+            assert_eq!(record.end, RecordEnd::Stopped);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_append_is_sent_again_with_the_same_sequence_numbers() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            let mut test = TestRecorder::start(journal.clone());
+            test.wait(100).await;
+            journal.fail(true);
+
+            test.measure(power(100)).await;
+            test.wait(1_000).await;
+            test.measure(power(110)).await;
+            test.wait(1_000).await;
+            journal.fail(false);
+            test.wait(1_000).await;
+
+            let appends = journal.appends();
+            assert_eq!(
+                appends[1..],
+                [vec![1], vec![1, 2], vec![1, 2]],
+                "{appends:?}"
+            );
+            assert_eq!(seqs(&journal.events(&test.id)), [0, 1, 2]);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_journal_doesnt_hold_the_measurements_up() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            journal.stall(true);
+            // Smaller than the measurements sent while the journal stalls.
+            let mut test = TestRecorder::start_with_capacity(journal.clone(), 4);
+
+            for watts in 0..50 {
+                test.measure(power(watts)).await;
+                test.wait(100).await;
+            }
+            journal.stall(false);
+            test.event(WorkoutEvent::Ended(Phase::Finished)).await;
+            let (journal, id) = test.finished().await;
+
+            let record = journal.record(&id).unwrap();
+            let expected: Vec<i16> = (0..50).collect();
+            assert_eq!(record.recording.series.power_w.values(), expected);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_recording_ends_as_stopped_when_the_runner_goes_away() {
+        guard(async {
+            let mut test = TestRecorder::start(MemoryJournal::new());
+            test.measure(power(150)).await;
+            test.wait(2_000).await;
+
+            test.workout_events.take();
+            let (journal, id) = test.finished().await;
+
+            let record = journal.record(&id).unwrap();
+            assert_eq!(record.end, RecordEnd::Stopped);
+            assert_eq!(record.elapsed_ms, 2_000);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_workout_stopped_right_away_is_kept_without_measurements() {
+        guard(async {
+            let mut test = TestRecorder::start(MemoryJournal::new());
+
+            test.event(WorkoutEvent::Ended(Phase::Stopped)).await;
+            let (journal, id) = test.finished().await;
+
+            let record = journal.record(&id).unwrap();
+            assert_eq!(record.end, RecordEnd::Stopped);
+            assert_eq!(record.elapsed_ms, 0);
+            assert!(record.recording.series.power_w.is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_missing_value_adds_no_point() {
+        guard(async {
+            let mut test = TestRecorder::start(MemoryJournal::new());
+
+            test.measure(Measurement::Trainer(TrainerMeasurement {
+                power_w: None,
+                cadence_rpm: Some(85.5),
+                speed_kmh: None,
+                distance_m: None,
+            }))
+            .await;
+            test.event(WorkoutEvent::Ended(Phase::Stopped)).await;
+            let (journal, id) = test.finished().await;
+
+            let series = journal.record(&id).unwrap().recording.series;
+            assert!(series.power_w.is_empty());
+            assert!(series.speed_kmh.is_empty());
+            assert!(series.distance_m.is_empty());
+            assert_eq!(series.cadence_rpm.values(), [85.5]);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_record_waits_for_a_journal_that_failed_all_along() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            journal.fail(true);
+            let mut test = TestRecorder::start(journal.clone());
+            test.measure(power(120)).await;
+            test.event(WorkoutEvent::Ended(Phase::Finished)).await;
+            test.wait(12_000).await;
+            assert!(!test.recorder.is_finished(), "still trying");
+
+            journal.fail(false);
+            let (journal, id) = test.finished().await;
+
+            let record = journal.record(&id).unwrap();
+            assert_eq!(record.recording.series.power_w.values(), [120]);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn records_the_targets_of_a_real_runner() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            let (events, workout_events) = mpsc::unbounded_channel();
+            let (_measurements, measurements_rx) = broadcast::channel(16);
+            let recorder = WorkoutRecorder::start(
+                journal.clone(),
+                short_start(),
+                Some(7),
+                RecorderInputs {
+                    workout_events,
+                    measurements: measurements_rx,
+                },
+                Arc::new(|_: JournalFailure| {}),
+            );
+            let plan = WorkoutPlan::new(&short_start().workout.blocks, 200);
+            let handle = WorkoutHandle::start_observed(plan, RecordingSink::new(), events);
+
+            let mut status = handle.status();
+            status.wait_for(|s| !s.phase.is_active()).await.unwrap();
+            let id = recorder.recording_id().clone();
+            recorder.finished().await;
+
+            let record = journal.record(&id).unwrap();
+            assert_eq!(journal.header(&id).unwrap().library_id, Some(7));
+            assert_eq!(record.end, RecordEnd::Finished);
+            assert_eq!(record.elapsed_ms, 60_000);
+            let targets: Vec<_> = record.recording.series.target_power_w.points().collect();
+            assert_eq!(
+                targets,
+                [(0, &Some(200)), (30_000, &Some(100)), (60_000, &None)]
+            );
+        })
+        .await;
+    }
+
+    #[test]
+    fn recording_ids_are_random_uuids() {
+        let (a, b) = (RecordingId::random(), RecordingId::random());
+
+        assert_ne!(a, b);
+        assert!(Uuid::parse_str(a.as_str()).is_ok());
+    }
+
+    const STARTED_AT: i64 = 1_761_475_200_000;
+
+    /// A recorder on a test's channels.
+    struct TestRecorder {
+        journal: Arc<MemoryJournal>,
+        recorder: WorkoutRecorder,
+        id: RecordingId,
+        workout_events: Option<mpsc::UnboundedSender<WorkoutEvent>>,
+        measurements: broadcast::Sender<Measurement>,
+    }
+
+    impl TestRecorder {
+        fn start(journal: Arc<MemoryJournal>) -> TestRecorder {
+            TestRecorder::start_with(journal, 64, Arc::new(|_| {}))
+        }
+
+        fn start_with_capacity(journal: Arc<MemoryJournal>, capacity: usize) -> TestRecorder {
+            TestRecorder::start_with(journal, capacity, Arc::new(|_| {}))
+        }
+
+        fn start_reporting(journal: Arc<MemoryJournal>, reported: Arc<Mutex<u32>>) -> TestRecorder {
+            TestRecorder::start_with(
+                journal,
+                64,
+                Arc::new(move |_| *reported.lock().unwrap() += 1),
+            )
+        }
+
+        fn start_with(
+            journal: Arc<MemoryJournal>,
+            capacity: usize,
+            errors: JournalErrors<JournalFailure>,
+        ) -> TestRecorder {
+            let (workout_events, workout_events_rx) = mpsc::unbounded_channel();
+            let (measurements, measurements_rx) = broadcast::channel(capacity);
+            let recorder = WorkoutRecorder::start(
+                journal.clone(),
+                short_start(),
+                None,
+                RecorderInputs {
+                    workout_events: workout_events_rx,
+                    measurements: measurements_rx,
+                },
+                errors,
+            );
+            TestRecorder {
+                journal,
+                id: recorder.recording_id().clone(),
+                recorder,
+                workout_events: Some(workout_events),
+                measurements,
+            }
+        }
+
+        async fn measure(&mut self, measurement: Measurement) {
+            self.measurements.send(measurement).unwrap();
+            settle().await;
+        }
+
+        async fn event(&mut self, event: WorkoutEvent) {
+            self.workout_events.as_ref().unwrap().send(event).unwrap();
+            settle().await;
+        }
+
+        async fn wait(&self, ms: u64) {
+            sleep(Duration::from_millis(ms)).await;
+        }
+
+        async fn finished(self) -> (Arc<MemoryJournal>, RecordingId) {
+            self.recorder.finished().await;
+            (self.journal, self.id)
+        }
+    }
+
+    fn short_start() -> RecordingStart {
+        RecordingStart {
+            workout: Workout {
+                name: "Short".into(),
+                blocks: vec![
+                    Block::SteadyState {
+                        duration_ms: 30_000,
+                        power: 1.0,
+                    },
+                    Block::SteadyState {
+                        duration_ms: 30_000,
+                        power: 0.5,
+                    },
+                ],
+            },
+            ftp_w: 200,
+            started_at: STARTED_AT,
+        }
+    }
+
+    fn power(watts: i16) -> Measurement {
+        Measurement::Trainer(TrainerMeasurement {
+            power_w: Some(watts),
+            ..TrainerMeasurement::default()
+        })
+    }
+
+    fn seqs(events: &[StampedEvent]) -> Vec<u64> {
+        events.iter().map(|event| event.seq).collect()
+    }
+
+    /// Lets the recorder take in what was just sent, without moving the paused clock on.
+    async fn settle() {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Fails a test that hangs instead of hanging the suite (paused time jumps to it).
+    async fn guard(test: impl Future<Output = ()>) {
+        timeout(Duration::from_secs(3_600), test)
+            .await
+            .expect("deadlock or hang");
+    }
+}

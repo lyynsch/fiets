@@ -168,8 +168,26 @@ crates/velo-workout/src/  workouts, Tauri-free and BLE-free
   plan.rs                 WorkoutPlan: blocks -> segments at absolute offsets
   runner.rs               WorkoutHandle + runner task: state machine on one clock, sets each
                           segment's Target, adjusted by the Intensity, on a TargetSink
-                          (the trainer's TargetWriter)
-  testing.rs              (tests and feature `testing`) RecordingSink
+                          (the trainer's TargetWriter); start_observed sends each
+                          WorkoutEvent once on an unbounded mpsc (WorkoutEvents): a target
+                          when it changes, a real pause/resume, an intensity change, the end
+  record.rs               Measurement (trainer values each optional, heart rate),
+                          RecordingStart, RecordingEvent (Started first, so the events alone
+                          rebuild a recording), StampedEvent { seq, t_ms }; Recording (pauses,
+                          intensities, Series of TimeSeries: one array of times and one of
+                          values each), workout_ms; WorkoutRecord + RecordEnd; RecordBuilder
+                          (new/from_events, apply, finish)
+  recorder.rs             RecordingJournal (begin/append/finish, each repeatable), RecordingId
+                          (UUID), JournalHeader; WorkoutRecorder: a task that stamps each
+                          event (seq, ms on a tokio Instant), keeps it in the RecordBuilder
+                          and a pending list, and runs one journal call at a time beside the
+                          collecting: begin, then append every FLUSH_INTERVAL (1 s) and after
+                          a pause/resume/intensity change. A failed call keeps the events for
+                          the next one (reported once per streak). On the runner's end, or
+                          its channel closing (Stopped), it finishes the record, trying every
+                          RETRY_DELAY (5 s) until the journal takes it
+  testing.rs              (tests and feature `testing`) RecordingSink; MemoryJournal (keeps
+                          events by seq like the database, can fail or stall, logs calls)
 
 crates/velo-store/src/    the local SQLite database, Tauri-free and BLE-free; the only code that
                           knows SQL (plan: docs/DATABASE_PLAN.md)

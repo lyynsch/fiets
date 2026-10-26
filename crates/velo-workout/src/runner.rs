@@ -46,6 +46,28 @@ pub enum Command {
     SetIntensity(Intensity),
 }
 
+/**
+ * What happened in the workout, for the recorder. The runner sends each one exactly once, in
+ * order: a target when it changes (from the first one on), a pause or resume when the clock
+ * really pauses or resumes, an intensity when it changes, and the end.
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkoutEvent {
+    Paused,
+    Resumed,
+    IntensityChanged(Intensity),
+    /** As set on the sink: adjusted by the intensity, `Target::Free` while paused and at the end */
+    TargetChanged(Target),
+    /** Finished or Stopped. A runner that is aborted sends no end; its channel closes instead. */
+    Ended(Phase),
+}
+
+/**
+ * Where the runner sends its `WorkoutEvent`s. Unbounded, so the runner never waits and no
+ * event is dropped; a workout sends a few per minute.
+ */
+pub type WorkoutEvents = mpsc::UnboundedSender<WorkoutEvent>;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkoutStatus {
     pub phase: Phase,
@@ -92,6 +114,26 @@ impl Phase {
 
 impl WorkoutHandle {
     pub fn start(plan: WorkoutPlan, sink: Arc<dyn TargetSink>) -> WorkoutHandle {
+        WorkoutHandle::spawn(plan, sink, None)
+    }
+
+    /**
+     * Like `start`, and sends each `WorkoutEvent` to `events`. The caller creates the channel
+     * before the runner starts, so it gets every event from the first target on.
+     */
+    pub fn start_observed(
+        plan: WorkoutPlan,
+        sink: Arc<dyn TargetSink>,
+        events: WorkoutEvents,
+    ) -> WorkoutHandle {
+        WorkoutHandle::spawn(plan, sink, Some(events))
+    }
+
+    fn spawn(
+        plan: WorkoutPlan,
+        sink: Arc<dyn TargetSink>,
+        events: Option<WorkoutEvents>,
+    ) -> WorkoutHandle {
         let (commands, commands_rx) = mpsc::channel(COMMAND_BUFFER);
         let (status_tx, status) = watch::channel(WorkoutStatus {
             phase: Phase::Running,
@@ -102,7 +144,7 @@ impl WorkoutHandle {
             ftp: plan.ftp(),
             intensity: Intensity::default(),
         });
-        let task = tokio::spawn(run(plan, Arc::clone(&sink), commands_rx, status_tx));
+        let task = tokio::spawn(run(plan, Arc::clone(&sink), commands_rx, status_tx, events));
         WorkoutHandle {
             commands,
             status,
@@ -164,11 +206,19 @@ async fn run(
     sink: Arc<dyn TargetSink>,
     mut commands: mpsc::Receiver<Command>,
     status: watch::Sender<WorkoutStatus>,
+    events: Option<WorkoutEvents>,
 ) {
+    // The recorder may be gone; the workout goes on without it.
+    let emit = |event| {
+        if let Some(events) = &events {
+            let _ = events.send(event);
+        }
+    };
     let total = plan.total();
     let ftp = plan.ftp();
     let mut intensity = Intensity::default();
     let mut clock = Clock::started();
+    let mut last_target = None;
     let end = loop {
         let Some((index, segment)) = plan.segment_at(clock.elapsed()) else {
             break Phase::Finished;
@@ -178,8 +228,12 @@ async fn run(
         } else {
             (Phase::Running, intensity.adjust(segment.target))
         };
-        // The writer only writes changes.
+        // The writer only writes changes, and only changes are events.
         sink.set(target);
+        if last_target != Some(target) {
+            emit(WorkoutEvent::TargetChanged(target));
+            last_target = Some(target);
+        }
         status.send_replace(WorkoutStatus {
             phase,
             elapsed: clock.elapsed(),
@@ -197,11 +251,21 @@ async fn run(
         tokio::select! {
             _ = sleep_until(wake), if !clock.is_paused() => {}
             command = commands.recv() => match command {
-                Some(Command::Pause) => clock.pause(),
-                Some(Command::Resume) => clock.resume(),
+                Some(Command::Pause) if !clock.is_paused() => {
+                    clock.pause();
+                    emit(WorkoutEvent::Paused);
+                }
+                Some(Command::Resume) if clock.is_paused() => {
+                    clock.resume();
+                    emit(WorkoutEvent::Resumed);
+                }
+                Some(Command::Pause | Command::Resume) => {}
                 Some(Command::SetIntensity(new)) => {
                     log::info!(target: LOGGER_TARGET, "Intensity {new:?}");
-                    intensity = new;
+                    if new != intensity {
+                        intensity = new;
+                        emit(WorkoutEvent::IntensityChanged(new));
+                    }
                 }
                 Some(Command::Stop) | None => break Phase::Stopped,
             },
@@ -210,6 +274,10 @@ async fn run(
 
     log::info!(target: LOGGER_TARGET, "Workout {end:?}");
     sink.set(Target::Free);
+    if last_target != Some(Target::Free) {
+        emit(WorkoutEvent::TargetChanged(Target::Free));
+    }
+    emit(WorkoutEvent::Ended(end));
     status.send_replace(WorkoutStatus {
         phase: end,
         elapsed: clock.elapsed(),
@@ -512,6 +580,104 @@ mod tests {
         .await;
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn sends_each_event_once_in_order() {
+        guard(async {
+            let (events, mut received) = mpsc::unbounded_channel();
+            let plan = WorkoutPlan::new(&[steady(30, 1.0), steady(30, 0.5)], 200);
+            let handle = WorkoutHandle::start_observed(plan, RecordingSink::new(), events);
+
+            sleep(secs(10)).await;
+            send(&handle, Command::Pause);
+            send(&handle, Command::Pause);
+            sleep(secs(5)).await;
+            send(&handle, Command::Resume);
+            send(&handle, Command::Resume);
+            send(&handle, Command::SetIntensity(Intensity::Percent(110)));
+            send(&handle, Command::SetIntensity(Intensity::Percent(110)));
+            wait_for_end(&handle).await;
+
+            assert_eq!(
+                drain(&mut received),
+                vec![
+                    WorkoutEvent::TargetChanged(Target::Power(200)),
+                    WorkoutEvent::Paused,
+                    WorkoutEvent::TargetChanged(PAUSE_TARGET),
+                    WorkoutEvent::Resumed,
+                    // One command per loop: the target is set again before the intensity.
+                    WorkoutEvent::TargetChanged(Target::Power(200)),
+                    WorkoutEvent::IntensityChanged(Intensity::Percent(110)),
+                    WorkoutEvent::TargetChanged(Target::Power(220)),
+                    WorkoutEvent::TargetChanged(Target::Power(110)),
+                    WorkoutEvent::TargetChanged(Target::Free),
+                    WorkoutEvent::Ended(Phase::Finished),
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stopped_workout_ends_with_the_free_target_and_stopped() {
+        guard(async {
+            let (events, mut received) = mpsc::unbounded_channel();
+            let plan = WorkoutPlan::new(&[steady(60, 1.0)], 200);
+            let handle = WorkoutHandle::start_observed(plan, RecordingSink::new(), events);
+            sleep(secs(5)).await;
+
+            handle.stop().await;
+
+            assert_eq!(
+                drain(&mut received),
+                vec![
+                    WorkoutEvent::TargetChanged(Target::Power(200)),
+                    WorkoutEvent::TargetChanged(Target::Free),
+                    WorkoutEvent::Ended(Phase::Stopped),
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_free_ride_at_the_end_is_not_sent_twice() {
+        guard(async {
+            let (events, mut received) = mpsc::unbounded_channel();
+            let free = Block::FreeRide {
+                duration_ms: 10_000,
+            };
+            let plan = WorkoutPlan::new(&[free], 200);
+            let handle = WorkoutHandle::start_observed(plan, RecordingSink::new(), events);
+
+            wait_for_end(&handle).await;
+
+            assert_eq!(
+                drain(&mut received),
+                vec![
+                    WorkoutEvent::TargetChanged(Target::Free),
+                    WorkoutEvent::Ended(Phase::Finished),
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_workout_goes_on_when_nobody_listens_to_its_events() {
+        guard(async {
+            let (events, received) = mpsc::unbounded_channel();
+            drop(received);
+            let sink = RecordingSink::new();
+            let plan = WorkoutPlan::new(&[steady(30, 1.0)], 200);
+            let handle = WorkoutHandle::start_observed(plan, sink.clone(), events);
+
+            let end = wait_for_end(&handle).await;
+
+            assert_eq!(end, (Phase::Finished, secs(30)));
+        })
+        .await;
+    }
+
     #[test]
     fn huge_deadlines_do_not_overflow() {
         let clock = Clock {
@@ -540,6 +706,18 @@ mod tests {
             off_duration_ms: off_secs * 1_000,
         };
         WorkoutPlan::new(&[block], 250)
+    }
+
+    fn send(handle: &WorkoutHandle, command: Command) {
+        handle.commands().try_send(command).unwrap();
+    }
+
+    fn drain(received: &mut mpsc::UnboundedReceiver<WorkoutEvent>) -> Vec<WorkoutEvent> {
+        let mut events = vec![];
+        while let Ok(event) = received.try_recv() {
+            events.push(event);
+        }
+        events
     }
 
     fn set_intensity(handle: &WorkoutHandle, intensity: Intensity) {

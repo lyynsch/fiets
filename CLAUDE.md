@@ -93,7 +93,15 @@ crates/
                    intensity.rs (Intensity: W added to each power target or a % of it),
                    runner.rs (WorkoutHandle: runner task that sets each segment's Target,
                    adjusted by the Intensity, on a TargetSink, the trainer's TargetWriter
-                   in the app); testing.rs RecordingSink (feature `testing`)
+                   in the app; start_observed also sends each WorkoutEvent once: paused,
+                   resumed, intensity/target changed, ended), record.rs (Measurement,
+                   RecordingEvent (Started first), StampedEvent { seq, t_ms }, Recording with
+                   workout_ms, WorkoutRecord, RecordBuilder: the same code during the ride
+                   and on recovery), recorder.rs (RecordingJournal trait: begin/append/
+                   finish, all repeatable; WorkoutRecorder task: stamps and collects, flushes
+                   every second and after pause/resume/intensity beside the collecting,
+                   keeps everything while the journal fails, finishes the record);
+                   testing.rs RecordingSink, MemoryJournal (fail/stall) (feature `testing`)
   velo-store/      the only code that knows SQL: Store (open: returns at once, the file is
                    opened on first use; unavailable: no folder for it), database.rs (Database:
                    the `velo-db` worker thread owning the one Connection; read/write run a job
@@ -149,7 +157,8 @@ Tauri, that only `velo-store` uses `rusqlite`, and that `velo-store` doesn't use
   Background tasks report errors as the `APP_ERROR` event. `cargo clippy` denies
   `unwrap`/`expect`/`panic!` outside tests.
 - Unit tests cover error, state, workout parser, workout plan, ride data, the workout runner
-  and `WorkoutState` (against a recording `TargetSink`, paused tokio time), the target writer
+  (and its events), the recording (`RecordBuilder` with property tests, `workout_ms`), the
+  recorder (against `MemoryJournal`, paused tokio time) and `WorkoutState` (against a recording `TargetSink`, paused tokio time), the target writer
   (against a fake `TrainerControl`), the link
   supervisor (reconnect/backoff against a fake `Link`), scan start/stop/restart counting
   (`device_context.rs::ScanState`), following the adapter's on/off state
