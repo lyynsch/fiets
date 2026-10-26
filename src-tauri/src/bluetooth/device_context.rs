@@ -4,7 +4,7 @@ use btleplug::api::{
     ScanFilter,
 };
 use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
-use futures::{stream, StreamExt};
+use futures::StreamExt;
 use std::collections::HashMap;
 use std::fmt::{self, Display};
 use std::future::Future;
@@ -101,33 +101,30 @@ pub async fn disconnect_best_effort<P: GattPeripheral>(peripheral: &P) {
     }
 }
 
-async fn has_service(peripheral: &Peripheral, service_uuid: &Uuid) -> bool {
-    match peripheral.properties().await {
-        Ok(props) => {
-            if let Some(p) = props {
-                log::info!(target: &CONTEXT_LOGGER_TARGET, "Device: {:?}", p.local_name.unwrap_or(String::from("unknown")),);
-                p.services.into_iter().any(|s| s == *service_uuid)
-            } else {
-                false
-            }
-        }
-        Err(e) => {
-            log::warn!(
-                target: &CONTEXT_LOGGER_TARGET,
-                "Failed to get properties for peripheral {}, reason: {}",
-                peripheral.address(),
-                e
-            );
-            false
-        }
-    }
+/**
+ * What the adapter knows about a peripheral. Its properties collect everything it advertised so
+ * far, and are empty if it reported none yet.
+ */
+pub async fn device_info(peripheral: &Peripheral) -> Result<DeviceInfo, ConnectionError> {
+    let properties = peripheral
+        .properties()
+        .await
+        .map_err(|e| ConnectionError::Unknown(e.to_string()))?
+        .unwrap_or_default();
+
+    Ok(DeviceInfo {
+        id: ApiPeripheral::id(peripheral),
+        name: properties.local_name,
+        address: peripheral.address(),
+        services: properties.services,
+        service_data: properties.service_data,
+    })
 }
 
 /**
- * The device info for a discovery event, None for other events or if the peripheral has no
- * properties yet. Properties collect everything the peripheral advertised so far.
+ * The device info for a discovery event, None for other events.
  */
-async fn device_info(central: &Adapter, event: CentralEvent) -> Option<DeviceInfo> {
+async fn discovered_device(central: &Adapter, event: CentralEvent) -> Option<DeviceInfo> {
     let (CentralEvent::DeviceDiscovered(id) | CentralEvent::ServicesAdvertisement { id, .. }) =
         event
     else {
@@ -142,21 +139,12 @@ async fn device_info(central: &Adapter, event: CentralEvent) -> Option<DeviceInf
         }
     };
 
-    let properties = match peripheral.properties().await {
-        Ok(properties) => properties?,
-        Err(e) => {
+    device_info(&peripheral)
+        .await
+        .inspect_err(|e| {
             log::warn!(target: &CONTEXT_LOGGER_TARGET, "Unable to get properties of peripheral {id:?}: {e}");
-            return None;
-        }
-    };
-
-    Some(DeviceInfo {
-        id,
-        name: properties.local_name,
-        address: properties.address,
-        services: properties.services,
-        service_data: properties.service_data,
-    })
+        })
+        .ok()
 }
 
 /**
@@ -173,10 +161,8 @@ pub struct DeviceInfo<Id = PeripheralId> {
 }
 
 /**
- * Thread-safe context for a bluetooth connection.
- * Contains the bluetooth device manager and the central adapter
- * for peripherals. Optionally contains a fitness machine service,
- * if a peripheral with this service was found.
+ * The Bluetooth adapter: scanning, its events and its state, and connecting to a device.
+ * Clones share the adapter and the scan state.
  */
 #[derive(Debug, Clone)]
 pub struct DeviceContext {
@@ -223,11 +209,11 @@ impl DeviceContext {
     }
 
     /**
-     * Get a list of available devices. The elements in this list can change.
-     * Scans for `GET_DEVICES_SCAN_TIME` first, then ends its scan.
+     * The devices the adapter knows about. Scans for `GET_DEVICES_SCAN_TIME` first, then ends
+     * its scan. A device whose properties can't be read is skipped.
      * TODO: dont sleep
      */
-    pub async fn get_devices(&self) -> Result<Vec<Peripheral>, ConnectionError> {
+    pub async fn find_devices(&self) -> Result<Vec<DeviceInfo>, ConnectionError> {
         self.start_scan().await?;
         time::sleep(GET_DEVICES_SCAN_TIME).await;
         let peripherals = self.central.peripherals().await;
@@ -235,44 +221,22 @@ impl DeviceContext {
             log::warn!(target: &CONTEXT_LOGGER_TARGET, "Could not stop scanning: {e}");
         }
 
-        match peripherals {
-            Ok(peripherals) => {
-                log::info!(target: &CONTEXT_LOGGER_TARGET, "Found peripherals: {:?}", peripherals.len());
-                Ok(peripherals)
-            }
-            Err(_) => {
-                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Getting peripherals failed.");
-                Err(ConnectionError::GettingPeripheralsFailed)
-            }
-        }
-    }
+        let peripherals = peripherals.map_err(|e| {
+            log::warn!(target: &CONTEXT_LOGGER_TARGET, "Getting peripherals failed: {e}");
+            ConnectionError::GettingPeripheralsFailed
+        })?;
+        log::info!(target: &CONTEXT_LOGGER_TARGET, "Found peripherals: {}", peripherals.len());
 
-    /**
-     * Get a list of available devices that have a given service.
-     */
-    pub async fn find_devices_with_service(
-        &self,
-        service_uuid: &Uuid,
-    ) -> Result<Vec<Peripheral>, ConnectionError> {
-        match self.get_devices().await {
-            Ok(devices) => {
-                let mut d = vec![];
-                let mut stream = stream::iter(devices.into_iter());
-                while let Some(p) = stream.next().await {
-                    if has_service(&p, service_uuid).await {
-                        d.push(p);
-                    }
+        let mut devices = vec![];
+        for peripheral in peripherals {
+            match device_info(&peripheral).await {
+                Ok(info) => devices.push(info),
+                Err(e) => {
+                    log::warn!(target: &CONTEXT_LOGGER_TARGET, "Skipping peripheral {}: {e}", peripheral.address());
                 }
-
-                Ok(d)
-            }
-            Err(e) => {
-                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to find devices, reason: {:?}", e);
-                Err(ConnectionError::Unknown(String::from(
-                    "Failed to find devices",
-                )))
             }
         }
+        Ok(devices)
     }
 
     /**
@@ -369,7 +333,7 @@ impl DeviceContext {
                     break;
                 };
 
-                let Some(info) = device_info(&central, event).await else {
+                let Some(info) = discovered_device(&central, event).await else {
                     continue;
                 };
                 // Never waits for a slow consumer: that would stall all central events.

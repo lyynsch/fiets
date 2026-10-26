@@ -5,6 +5,7 @@ use thiserror::Error;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::{self, error::TrySendError, Sender};
 use tokio::sync::{watch, Mutex};
+use velo_ftms::gatt::GattPeripheral;
 use velo_workout::{
     plan::WorkoutPlan,
     runner::{Command, Phase, WorkoutHandle, WorkoutStatus},
@@ -12,7 +13,7 @@ use velo_workout::{
     workout_parser::Block,
 };
 
-use super::trainer::TrainerEvent;
+use super::trainer::{Trainer, TrainerEvent};
 
 const LOGGER_TARGET: &str = "Workout";
 
@@ -45,6 +46,15 @@ pub enum WorkoutError {
 pub struct WorkoutTrainer {
     pub sink: Arc<dyn TargetSink>,
     pub events: broadcast::Receiver<TrainerEvent>,
+}
+
+impl<P: GattPeripheral> From<&Trainer<P>> for WorkoutTrainer {
+    fn from(trainer: &Trainer<P>) -> WorkoutTrainer {
+        WorkoutTrainer {
+            sink: trainer.targets.clone(),
+            events: trainer.events(),
+        }
+    }
 }
 
 #[derive(Default)]

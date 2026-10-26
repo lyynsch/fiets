@@ -1,5 +1,5 @@
 use tauri::State;
-use velo_workout::target::{Target, TargetSink as _};
+use velo_workout::target::Target;
 
 use crate::{
     app::{
@@ -16,14 +16,14 @@ use crate::{
 #[tauri::command(async)]
 pub async fn start_emit_ibd(trainer: State<'_, Slot<Trainer>>) -> AppResult<()> {
     let trainer = trainer.get().await.ok_or(AppError::NoTrainer)?;
-    trainer.ride_data_provider.start_stream().await?;
+    trainer.start_ride_data().await?;
     Ok(())
 }
 
 #[tauri::command(async)]
 pub async fn stop_emit_ibd(trainer: State<'_, Slot<Trainer>>) -> AppResult<()> {
     if let Some(trainer) = trainer.get().await {
-        trainer.ride_data_provider.stop_stream().await;
+        trainer.stop_ride_data().await;
     }
     Ok(())
 }
@@ -35,6 +35,6 @@ pub async fn stop_emit_ibd(trainer: State<'_, Slot<Trainer>>) -> AppResult<()> {
 #[tauri::command(async)]
 pub async fn set_target_power(power: u16, trainer: State<'_, Slot<Trainer>>) -> AppResult<()> {
     let trainer = trainer.get().await.ok_or(AppError::NoTrainer)?;
-    trainer.targets.set(Target::Power(power));
+    trainer.set_target(Target::Power(power));
     Ok(())
 }

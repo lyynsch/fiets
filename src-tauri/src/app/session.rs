@@ -143,14 +143,12 @@ pub async fn replace_trainer<P: GattPeripheral>(
 ) {
     stop_running_workout(workout_state).await;
 
-    let new_id = new_trainer
-        .as_ref()
-        .map(|trainer| trainer.fms.peripheral_id());
+    let new_id = new_trainer.as_ref().map(Trainer::peripheral_id);
     let Some(old_trainer) = slot.replace(new_trainer).await else {
         return;
     };
 
-    let same_peripheral = new_id == Some(old_trainer.fms.peripheral_id());
+    let same_peripheral = new_id == Some(old_trainer.peripheral_id());
     old_trainer.shutdown(!same_peripheral).await;
 }
 
@@ -204,6 +202,7 @@ mod tests {
 
     use super::*;
     use crate::bluetooth::testing::FakeDeviceEvents;
+    use crate::ride::workout::WorkoutTrainer;
 
     #[test]
     fn bluetooth_that_is_off_or_not_allowed_is_not_usable() {
@@ -251,7 +250,7 @@ mod tests {
                 .with_id("other-trainer")
                 .with_control_point_responder();
             let slot = slot_with(&old).await;
-            let (workout_state, status) = running_workout(slot.get().await.unwrap().targets).await;
+            let (workout_state, status) = running_workout(targets_of(&slot).await).await;
             let new_trainer = trainer_on(&new).await;
 
             replace_trainer(&slot, &workout_state, Some(new_trainer)).await;
@@ -260,10 +259,7 @@ mod tests {
             assert_eq!(old.count(&reset()), 1);
             assert_eq!(old.count(&Call::Disconnect), 1);
             assert_eq!(new.count(&Call::Disconnect), 0);
-            assert_eq!(
-                slot.get().await.unwrap().fms.peripheral_id(),
-                "other-trainer"
-            );
+            assert_eq!(slot.get().await.unwrap().peripheral_id(), "other-trainer");
         })
         .await;
     }
@@ -280,7 +276,7 @@ mod tests {
             assert_eq!(peripheral.count(&reset()), 0);
             assert_eq!(peripheral.count(&Call::Disconnect), 0);
             assert!(peripheral.is_connected().await.unwrap());
-            assert!(slot.get().await.unwrap().fms.has_control());
+            assert!(slot.get().await.unwrap().has_control());
         })
         .await;
     }
@@ -300,7 +296,7 @@ mod tests {
             .unwrap();
 
             assert_eq!(peripheral.count(&request_control()), 1);
-            assert!(slot.get().await.unwrap().fms.has_control());
+            assert!(slot.get().await.unwrap().has_control());
         })
         .await;
     }
@@ -314,7 +310,7 @@ mod tests {
             connect(&connector, &slot, &WorkoutState::default())
                 .await
                 .unwrap();
-            let (workout_state, status) = running_workout(slot.get().await.unwrap().targets).await;
+            let (workout_state, status) = running_workout(targets_of(&slot).await).await;
 
             connect(&connector, &slot, &workout_state).await.unwrap();
 
@@ -326,7 +322,7 @@ mod tests {
             assert!(disconnect_at < reconnect_at, "{calls:?}");
             assert_eq!(peripheral.count(&Call::Connect), 2);
             assert_eq!(status.borrow().phase, Phase::Stopped);
-            assert!(slot.get().await.unwrap().fms.has_control());
+            assert!(slot.get().await.unwrap().has_control());
         })
         .await;
     }
@@ -410,7 +406,7 @@ mod tests {
         guard(async {
             let peripheral = FakePeripheral::new().with_control_point_responder();
             let slot = slot_with(&peripheral).await;
-            let (workout_state, status) = running_workout(slot.get().await.unwrap().targets).await;
+            let (workout_state, status) = running_workout(targets_of(&slot).await).await;
             until(|| peripheral.count(&set_power_200()) == 1).await;
 
             shutdown(&workout_state, &slot, &no_discovery()).await;
@@ -565,6 +561,13 @@ mod tests {
         let slot = Slot::default();
         slot.replace(Some(trainer_on(peripheral).await)).await;
         slot
+    }
+
+    /**
+     * Where a workout on the trainer in `slot` sets its targets.
+     */
+    async fn targets_of(slot: &Slot<Trainer<FakePeripheral>>) -> Arc<dyn TargetSink> {
+        WorkoutTrainer::from(&slot.get().await.unwrap()).sink
     }
 
     /**

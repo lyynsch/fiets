@@ -1,6 +1,4 @@
-use btleplug::api::{BDAddr, Peripheral as _};
 use tauri::State;
-use velo_ftms::{connectivity::ConnectionError, uuids::FITNESS_MACHINE_SERVICE_UUID};
 
 use crate::{
     app::{
@@ -10,9 +8,9 @@ use crate::{
         state::Slot,
     },
     bluetooth::{
-        device_context::DeviceContext,
+        device_context::{device_info, DeviceContext},
         dto::{BluetoothDevice, BluetoothStatus},
-        fms_provider::FmsProvider,
+        fms_provider::{find_fms_devices, FmsProvider},
     },
     ride::{trainer::Trainer, workout::WorkoutState},
 };
@@ -30,7 +28,7 @@ pub async fn get_bluetooth_status(
 }
 
 /**
- * List all fitness machine devices
+ * Scans briefly and lists the indoor bikes found, like discovery does
  */
 #[tauri::command(async)]
 pub async fn get_fms_devices(
@@ -40,26 +38,21 @@ pub async fn get_fms_devices(
 ) -> AppResult<Vec<BluetoothDevice>> {
     log::info!(target: &LOGGER_TARGET, "Start getting FMS devices");
     let device_context = get_usable_context(&device_context, &bluetooth_status).await?;
+    let devices = find_fms_devices(&device_context).await?;
+
+    // After the scan, which takes a while, so the trainer is the current one.
     let trainer = trainer.get().await;
-
-    let devices = device_context
-        .find_devices_with_service(&FITNESS_MACHINE_SERVICE_UUID)
-        .await?;
-
-    let mut result: Vec<BluetoothDevice> = vec![];
-    for device in devices {
-        if let Ok(res) = device.properties().await {
-            match res {
-                Some(props) => {
-                    let is_connected = is_connected(trainer.as_ref(), &props.address).await;
-                    result.push(BluetoothDevice::from(props, is_connected, device.address()))
-                }
-                None => result.push(BluetoothDevice::unknown()),
-            }
-        }
-    }
-    log::info!(target: &LOGGER_TARGET, "Found {:?} devices", result.len());
-    Ok(result)
+    let devices: Vec<BluetoothDevice> = devices
+        .into_iter()
+        .map(|info| {
+            let is_connected = trainer
+                .as_ref()
+                .is_some_and(|trainer| trainer.is_connected_to(&info.id));
+            BluetoothDevice::new(info.name, is_connected, info.address)
+        })
+        .collect();
+    log::info!(target: &LOGGER_TARGET, "Found {} devices", devices.len());
+    Ok(devices)
 }
 
 /**
@@ -103,21 +96,13 @@ pub async fn get_connected_fms_device(
     trainer: State<'_, Slot<Trainer>>,
 ) -> AppResult<BluetoothDevice> {
     let trainer = trainer.get().await.ok_or(AppError::NoTrainer)?;
-    let device = trainer
-        .fms
-        .get_connected_device()
+    let peripheral = trainer
+        .connected_peripheral()
         .await
         .ok_or(AppError::NotConnected)?;
 
-    let properties = device
-        .properties()
-        .await
-        .map_err(|e| ConnectionError::Unknown(e.to_string()))?;
-
-    match properties {
-        Some(props) => Ok(BluetoothDevice::from(props, true, device.address())),
-        None => Ok(BluetoothDevice::unknown()),
-    }
+    let info = device_info(&peripheral).await?;
+    Ok(BluetoothDevice::new(info.name, true, info.address))
 }
 
 /**
@@ -143,15 +128,4 @@ pub async fn connect_to_device(
         &app_errors,
     )
     .await
-}
-
-async fn is_connected(trainer: Option<&Trainer>, address: &BDAddr) -> bool {
-    let Some(trainer) = trainer else {
-        return false;
-    };
-
-    match trainer.fms.get_connected_device().await {
-        Some(device) => device.address() == *address,
-        None => false,
-    }
 }

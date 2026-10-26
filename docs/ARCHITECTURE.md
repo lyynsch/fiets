@@ -72,13 +72,15 @@ src-tauri/src/
                           CoreBluetooth about permission on Apple platforms);
                           follow_adapter_state: publishes state changes to a watch
     device_context.rs     DeviceContext: btleplug Manager + Adapter, scanning, central events,
-                          watch_adapter_state (follows on/off, restarts the scan when it's on);
-                          DeviceInfo<Id = PeripheralId>; TrainerConnector (connect by name,
+                          find_devices (short scan), watch_adapter_state (follows on/off,
+                          restarts the scan when it's on); DeviceInfo<Id = PeripheralId> and
+                          device_info (a peripheral's); TrainerConnector (connect by name,
                           find the FMS) and DeviceEventSource (the central event listener),
                           each DeviceContext in the app and a fake in tests;
                           disconnect_best_effort
     fms_provider.rs       FmsProvider<E: DeviceEventSource = DeviceContext>: filters central
-                          events down to FMS devices
+                          events down to FMS indoor bikes; find_fms_devices (the same filter
+                          over a short scan, for get_fms_devices)
     dto.rs                BluetoothDevice, BluetoothStatus (IPC payloads)
     testing.rs            (tests only) FakeDeviceEvents: scripted DeviceEventSource
   ride/
@@ -237,6 +239,12 @@ Trainer<P: GattPeripheral = Peripheral>
   tasks: Arc<Mutex<Vec<JoinHandle>>>      handles of tasks 10–12 (task 7's is in the provider)
 ```
 
+The fields are private, apart from `targets` for `WorkoutTrainer::from` in `ride/`. The app
+layer uses `Trainer`'s methods: `peripheral_id`, `is_connected_to` (the trainer is on this
+peripheral and its link is up), `connected_peripheral`, `set_target`, `start_ride_data` /
+`stop_ride_data`, `events` and `shutdown`. So "is this device the trainer?" has one answer,
+for the DEVICE_INFO emitter and `get_fms_devices` alike.
+
 `Trainer`, `RideController` and `RideDataProvider` are generic over the peripheral, so tests
 run them on `FakePeripheral`. The app uses the default, btleplug's `Peripheral`.
 `replace_trainer` and `shutdown` (`app/session.rs`) are generic over the peripheral as well, and
@@ -333,8 +341,9 @@ Tasks 7, 8 and 10–12 keep their `JoinHandle`s: `Trainer::shutdown` awaits 7 an
 - `FmsProvider` holds its token `Mutex` for the whole `start_fms_discovery` and
   `stop_fms_discovery`, so a stop waits for a start in progress. It is the provider's only
   lock: `DeviceContext` synchronizes itself.
-- The DEVICE_INFO emitter (task 4) marks the trainer's device as connected from
-  `FitnessMachineService::is_link_up` (the link has a session), not `is_connected`, so an
+- The DEVICE_INFO emitter (task 4) marks the trainer's device as connected with
+  `Trainer::is_connected_to`: the peripheral id (addresses aren't unique on every platform)
+  and `FitnessMachineService::is_link_up` (the link has a session), not `is_connected`, so an
   advertisement costs no D-Bus call.
 - `FitnessMachineService.link` is a `watch` channel counting new links (connects and adopted
   links). Task 7 waits on it to subscribe again, task 11 to apply the target again.
@@ -482,7 +491,8 @@ Velo keeps control.
 parse_workout(file)   WorkoutParser: XML -> Vec<Block> (before taking the lock), stored in
                       WorkoutState unless a workout is active
 start_workout(ftp)    rejects ftp 0, no selected workout, then no trainer, then
-                      WorkoutHandle::start(WorkoutPlan::new(blocks, ftp), trainer.targets)
+                      WorkoutHandle::start(WorkoutPlan::new(blocks, ftp), the trainer's
+                      TargetWriter), through WorkoutTrainer::from(&trainer)
                         └ task 8: segment_at(clock.elapsed()) -> set the segment's Target
                           (PAUSE_TARGET = Free while paused), sleep until the segment ends
                           (or 1 s for progress), handle Pause/Resume/Stop in between
