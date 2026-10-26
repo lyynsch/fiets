@@ -60,24 +60,37 @@ const GATT_TIMEOUT: Duration = Duration::from_secs(5);
 /** `is_connected` counts as false after this. */
 const IS_CONNECTED_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub async fn find_fms_in_peripheral(peripheral: &Peripheral) -> Option<FitnessMachineService> {
-    let Ok(Ok(_)) = time::timeout(DISCOVER_TIMEOUT, peripheral.discover_services()).await else {
-        let device_name = match get_peripheral_name(peripheral).await {
-            Some(name) => name,
-            None => String::from("unknown"),
-        };
-
-        log::debug!(target: &FMS_LOGGER_TARGET, "Could not discover services for peripheral '{device_name}'.");
-        return None;
+/**
+ * Discovers the peripheral's services and returns its FMS. Ok(None) if it has none that Velo can
+ * control, an error if discovering the services failed or took longer than `DISCOVER_TIMEOUT`.
+ */
+pub async fn find_fms_in_peripheral(
+    peripheral: &Peripheral,
+) -> Result<Option<FitnessMachineService>, ConnectionError> {
+    let discovered = time::timeout(DISCOVER_TIMEOUT, peripheral.discover_services()).await;
+    let error = match discovered {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(ConnectionError::ServiceDiscoveryFailed(e.to_string())),
+        Err(_) => Some(ConnectionError::Timeout),
     };
+    if let Some(error) = error {
+        let device_name = get_peripheral_name(peripheral)
+            .await
+            .unwrap_or_else(|| String::from("unknown"));
+        log::warn!(target: &FMS_LOGGER_TARGET, "Could not discover services for peripheral '{device_name}': {error}");
+        return Err(error);
+    }
 
-    let service = peripheral
+    let Some(service) = peripheral
         .services()
         .into_iter()
-        .find(|s| s.uuid == FITNESS_MACHINE_SERVICE_UUID)?;
+        .find(|s| s.uuid == FITNESS_MACHINE_SERVICE_UUID)
+    else {
+        return Ok(None);
+    };
 
     log::debug!(target: &FMS_LOGGER_TARGET, "Found FMS service");
-    FitnessMachineService::new(peripheral.to_owned(), service)
+    Ok(FitnessMachineService::new(peripheral.to_owned(), service))
 }
 
 static FMS_LOGGER_TARGET: &str = "FMS";
