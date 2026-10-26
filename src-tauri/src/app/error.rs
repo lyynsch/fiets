@@ -8,10 +8,7 @@ use velo_workout::workout_parser::WorkoutParserError;
 
 use crate::{
     bluetooth::error::BluetoothError,
-    ride::{
-        ride_controller::RideControllerError, ride_data_provider::RideDataProviderError,
-        workout::WorkoutError,
-    },
+    ride::{ride_controller::RideControllerError, workout::WorkoutError},
 };
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -43,8 +40,6 @@ pub enum AppError {
     #[error(transparent)]
     RideController(#[from] RideControllerError),
     #[error(transparent)]
-    RideDataProvider(#[from] RideDataProviderError),
-    #[error(transparent)]
     WorkoutParser(#[from] WorkoutParserError),
     #[error(transparent)]
     Workout(WorkoutError),
@@ -66,7 +61,6 @@ impl AppError {
             AppError::Subscription(_) => "subscription",
             AppError::ControlPoint(_) => "controlPoint",
             AppError::RideController(_) => "rideController",
-            AppError::RideDataProvider(_) => "rideDataProvider",
             AppError::WorkoutParser(_) => "workoutParser",
             AppError::Workout(_) => "workout",
         }
@@ -160,7 +154,6 @@ mod tests {
             | AppError::Subscription(_)
             | AppError::ControlPoint(_)
             | AppError::RideController(_)
-            | AppError::RideDataProvider(_)
             | AppError::WorkoutParser(_)
             | AppError::Workout(_) => (),
         };
@@ -175,7 +168,6 @@ mod tests {
             AppError::Subscription(SubscriptionError::NotifyPropMissing),
             AppError::ControlPoint(ControlPointError::Unknown("test".into())),
             AppError::RideController(RideControllerError::Timeout),
-            AppError::RideDataProvider(RideDataProviderError::AlreadyStreaming),
             AppError::WorkoutParser(WorkoutParserError::MissingWorkoutRoot),
             AppError::Workout(WorkoutError::NotRunning),
         ]

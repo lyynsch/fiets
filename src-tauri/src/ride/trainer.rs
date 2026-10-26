@@ -17,7 +17,7 @@ use velo_workout::target::{Target, TargetSink as _};
 use super::{
     ride_controller::{RideController, RideControllerError},
     ride_data::RideData,
-    ride_data_provider::{RideDataProvider, RideDataProviderError},
+    ride_data_provider::RideDataProvider,
     target::{ErrorSink, TargetWriter},
 };
 
@@ -61,10 +61,12 @@ pub enum TrainerEvent {
 
 impl<P: GattPeripheral> Trainer<P> {
     /**
-     * Creates the ride services for a fitness machine, requests control over it, and starts
-     * reconnecting automatically whenever the link drops (until `shutdown`). `errors` receives
-     * the target writer's failures. If requesting control fails, the FMS is closed, which ends
-     * the notification session the connect started. Disconnecting is the caller's job.
+     * Creates the ride services for a fitness machine, requests control over it, sends its
+     * Indoor Bike Data to `ride_data_sender`, and starts reconnecting automatically whenever the
+     * link drops (until `shutdown`). `errors` receives the target writer's failures. If
+     * requesting control fails, the FMS is closed, which ends the notification session the
+     * connect started. Disconnecting is the caller's job. A trainer without Indoor Bike Data is
+     * set up all the same.
      */
     pub async fn setup(
         fms: FitnessMachineService<P>,
@@ -97,6 +99,11 @@ impl<P: GattPeripheral> Trainer<P> {
             events.clone(),
             token.child_token(),
         ));
+
+        // Runs until `shutdown`, also across reconnects.
+        if let Err(e) = ride_data_provider.start_stream().await {
+            log::warn!(target: &LOGGER_TARGET, "No ride data from the trainer: {e}");
+        }
 
         log::debug!(target: &LOGGER_TARGET, "Trainer set up.");
         Ok(Trainer {
@@ -149,18 +156,6 @@ impl<P: GattPeripheral> Trainer<P> {
      */
     pub fn set_target(&self, target: Target) {
         self.targets.set(target);
-    }
-
-    /**
-     * Sends every Indoor Bike Data record to the ride data channel until `stop_ride_data` or
-     * `shutdown`.
-     */
-    pub async fn start_ride_data(&self) -> Result<(), RideDataProviderError> {
-        self.ride_data_provider.start_stream().await
-    }
-
-    pub async fn stop_ride_data(&self) {
-        self.ride_data_provider.stop_stream().await;
     }
 
     #[cfg(test)]
@@ -359,6 +354,46 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn setup_streams_ride_data() {
+        guard(async {
+            let peripheral = FakePeripheral::new().with_control_point_responder();
+            let fms =
+                FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
+            let (ride_data, mut received) = mpsc::channel(8);
+            let _trainer = Trainer::setup(fms, ride_data, Arc::new(|_| {}))
+                .await
+                .unwrap();
+
+            // More Data 0, speed 10 km/h, power 200 W
+            peripheral.notify(
+                FMC_INDOOR_BIKE_DATA_UUID,
+                &[0x40, 0x00, 0xE8, 0x03, 0xC8, 0x00],
+            );
+
+            let ride_data = serde_json::to_value(received.recv().await.unwrap()).unwrap();
+            assert_eq!(ride_data["power"], 200);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_trainer_without_indoor_bike_data_is_set_up() {
+        guard(async {
+            let peripheral = FakePeripheral::new().with_control_point_responder();
+            let mut service = fitness_machine_service();
+            service
+                .characteristics
+                .retain(|c| c.uuid != FMC_INDOOR_BIKE_DATA_UUID);
+            let fms = FitnessMachineService::new(peripheral.clone(), service).unwrap();
+
+            let trainer = Trainer::setup(fms, mpsc::channel(8).0, Arc::new(|_| {})).await;
+
+            assert!(trainer.is_ok());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_failed_setup_closes_the_fms_and_ends_its_session() {
         guard(async {
             // Never answers Request Control.
@@ -406,7 +441,6 @@ mod tests {
     async fn shutdown_stops_every_task_and_nothing_reconnects() {
         guard(async {
             let (trainer, peripheral) = set_up().await;
-            trainer.ride_data_provider.start_stream().await.unwrap();
             let tasks = task_handles(&trainer).await;
             assert_eq!(tasks.len(), 4);
 
@@ -509,7 +543,6 @@ mod tests {
     async fn a_link_restored_by_the_os_gets_the_target_and_data_again() {
         guard(async {
             let (trainer, peripheral) = set_up().await;
-            trainer.ride_data_provider.start_stream().await.unwrap();
             trainer.targets.set(Target::Power(200));
             let set_power = Call::Write(FMC_CONTROL_POINT_UUID, vec![0x05, 0xC8, 0x00]);
             until(|| peripheral.count(&set_power) == 1).await;

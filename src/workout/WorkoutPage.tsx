@@ -3,6 +3,7 @@ import { WorkoutSelection } from './WorkoutSelection';
 import { useCallback, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { showError } from '@/errors';
+import { RideDataDisplay } from '@/ride';
 import { useWorkoutProgress } from './useWorkoutProgress';
 import { WorkoutProgress } from './workoutProgress.models';
 
@@ -124,6 +125,7 @@ export const WorkoutPage = () => {
           {progress.targetPower !== null && `, ${progress.targetPower} W`}
         </Text>
       )}
+      <RideDataDisplay />
     </Flex>
   );
 };
