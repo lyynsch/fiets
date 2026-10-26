@@ -83,12 +83,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## Async / lifecycle
 
-- **A failed trainer setup leaves the FMS's notification session running.** When
-  `Trainer::setup` fails (e.g. Request Control is refused), `connect_trainer` disconnects the
-  peripheral with `disconnect_best_effort` but never closes the FMS that `RideController::initialize`
-  connected. Its session task ends only when the notification stream does, and on BlueZ that
-  stream doesn't end on disconnect. Each failed setup leaves one task holding an FMS clone.
-  Calling `fms.close()` before disconnecting would end it.
 - **A workout can start on a trainer that is being replaced.** `start_workout`
   (`commands/workout.rs`) reads the trainer slot before `WorkoutState::start` takes its lock. If
   `connect_trainer`'s first `replace_trainer(None)` runs in between, the workout starts on the

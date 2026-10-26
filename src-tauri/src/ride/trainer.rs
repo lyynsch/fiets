@@ -63,7 +63,8 @@ impl<P: GattPeripheral> Trainer<P> {
     /**
      * Creates the ride services for a fitness machine, requests control over it, and starts
      * reconnecting automatically whenever the link drops (until `shutdown`). `errors` receives
-     * the target writer's failures.
+     * the target writer's failures. If requesting control fails, the FMS is closed, which ends
+     * the notification session the connect started. Disconnecting is the caller's job.
      */
     pub async fn setup(
         fms: FitnessMachineService<P>,
@@ -77,6 +78,7 @@ impl<P: GattPeripheral> Trainer<P> {
         let ride_controller = Arc::new(RideController::new(fms.clone()));
         if let Err(e) = ride_controller.initialize().await {
             log::warn!(target: &LOGGER_TARGET, "Failed to initialize ride controller: {e}");
+            fms.close();
             return Err(e);
         }
 
@@ -351,6 +353,24 @@ mod tests {
             sleep(Duration::from_millis(10)).await;
             peripheral.drop_link();
             until(|| !trainer.is_connected_to(&id)).await;
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_setup_closes_the_fms_and_ends_its_session() {
+        guard(async {
+            // Never answers Request Control.
+            let peripheral = FakePeripheral::new();
+            let fms =
+                FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
+            let earlier_clone = fms.clone();
+
+            let result = Trainer::setup(fms, mpsc::channel(8).0, Arc::new(|_| {})).await;
+
+            assert!(result.is_err());
+            assert_eq!(earlier_clone.connect().await, Err(ConnectionError::Closed));
+            until(|| peripheral.open_notification_streams() == 0).await;
         })
         .await;
     }
