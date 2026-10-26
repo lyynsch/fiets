@@ -82,6 +82,8 @@ src-tauri/src/
                           events down to FMS indoor bikes; find_fms_devices (the same filter
                           over a short scan, for get_fms_devices)
     dto.rs                BluetoothDevice, BluetoothStatus (IPC payloads)
+    error.rs              BluetoothError: the adapter's failures (setup, scanning, finding and
+                          connecting to a device)
     testing.rs            (tests only) FakeDeviceEvents: scripted DeviceEventSource
   ride/
     trainer.rs            Trainer = FMS + RideDataProvider + TargetWriter (over RideController)
@@ -100,7 +102,8 @@ crates/velo-ftms/src/     the FTMS client, Tauri-free (lib.rs: module list)
   gatt.rs                 GattPeripheral trait: the GATT calls the FMS makes, implemented
                           for btleplug's Peripheral (and FakePeripheral in tests)
   link_supervisor.rs      supervise_link: reconnect with backoff
-  connectivity.rs         ConnectionError, SubscriptionError, ReadError, CONNECT_TIMEOUT
+  connectivity.rs         ConnectionError (a peripheral's link), SubscriptionError, ReadError,
+                          CONNECT_TIMEOUT
   advertisement.rs        FTMS service data (§3.1): indoor bike filter before connecting
   control_point.rs        ControlPointCommand (op code + typed parameter), response parsing,
                           ControlPointError
@@ -530,15 +533,17 @@ recording sink under paused tokio time.
 
 ## Error handling
 
-- Module errors are `thiserror` enums (`ConnectionError`, `SubscriptionError`,
+- Module errors are `thiserror` enums (`BluetoothError`, `ConnectionError`, `SubscriptionError`,
   `ControlPointError`, `RideControllerError`, `RideDataProviderError`, `WorkoutParserError`,
   `WorkoutError`) and convert into `AppError` with `?`.
 - `AppError` serializes as `{ kind, message }`. `kind` is a stable string the frontend matches on
   (`src/errors.ts`), `message` is the `Display` text including the cause.
 - Commands that use Bluetooth (`get_fms_devices`, `start_fms_device_listener`,
   `connect_to_device`) fail right away with `bluetoothOff` while it's off, and with
-  `bluetoothUnavailable` (`PermissionDenied`) while the OS denies access, instead of running
-  into a timeout. `unknown` and `unavailable` don't stop them.
+  `bluetoothUnavailable` (`BluetoothError::PermissionDenied`) while the OS denies access,
+  instead of running into a timeout. `unknown` and `unavailable` don't stop them. Other
+  adapter failures (scanning, a device that isn't found or doesn't connect) are `bluetooth`,
+  failures on the trainer's link `connection`.
 - Commands return errors. Spawned tasks have no caller, so they log and, when the user should
   know, send an `AppError` to `AppErrorChannel` (→ `app_error` event).
 - `unwrap`/`expect`/`panic!`/`todo!` are denied by clippy outside tests (root `Cargo.toml`,

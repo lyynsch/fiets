@@ -1,4 +1,4 @@
-use velo_ftms::{connectivity::ConnectionError, gatt::GattPeripheral};
+use velo_ftms::gatt::GattPeripheral;
 
 use crate::{
     bluetooth::{
@@ -8,6 +8,7 @@ use crate::{
             TrainerConnector,
         },
         dto::BluetoothStatus,
+        error::BluetoothError,
         fms_provider::FmsProvider,
     },
     ride::{trainer::Trainer, workout::WorkoutState},
@@ -87,7 +88,7 @@ fn check_usable(status: BluetoothStatus) -> AppResult<()> {
     match status {
         BluetoothStatus::Off => Err(AppError::BluetoothOff),
         BluetoothStatus::Unauthorized => Err(AppError::BluetoothUnavailable(
-            ConnectionError::PermissionDenied,
+            BluetoothError::PermissionDenied,
         )),
         BluetoothStatus::On | BluetoothStatus::Unknown | BluetoothStatus::Unavailable => Ok(()),
     }
@@ -188,7 +189,6 @@ mod tests {
     use async_trait::async_trait;
     use tokio::sync::{mpsc, watch};
     use tokio::time::{sleep, timeout};
-    use velo_ftms::connectivity::ConnectionError;
     use velo_ftms::fitness_machine_service::FitnessMachineService;
     use velo_ftms::testing::{fitness_machine_service, Call, ConnectBehaviour, FakePeripheral};
     use velo_ftms::uuids::FMC_CONTROL_POINT_UUID;
@@ -213,7 +213,7 @@ mod tests {
         assert!(matches!(
             check_usable(BluetoothStatus::Unauthorized),
             Err(AppError::BluetoothUnavailable(
-                ConnectionError::PermissionDenied
+                BluetoothError::PermissionDenied
             ))
         ));
     }
@@ -340,9 +340,9 @@ mod tests {
             assert!(
                 matches!(
                     result,
-                    Err(AppError::Connection(
-                        ConnectionError::DeviceConnectionFailed
-                    ))
+                    Err(AppError::Bluetooth(BluetoothError::DeviceConnectionFailed(
+                        _
+                    )))
                 ),
                 "{result:?}"
             );
@@ -498,11 +498,11 @@ mod tests {
     impl TrainerConnector for FakeConnector {
         type Peripheral = FakePeripheral;
 
-        async fn connect_by_name(&self, _name: &str) -> Result<FakePeripheral, ConnectionError> {
+        async fn connect_by_name(&self, _name: &str) -> Result<FakePeripheral, BluetoothError> {
             self.peripheral
                 .connect()
                 .await
-                .map_err(|_| ConnectionError::DeviceConnectionFailed)?;
+                .map_err(|e| BluetoothError::DeviceConnectionFailed(e.to_string()))?;
             Ok(self.peripheral.clone())
         }
 

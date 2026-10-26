@@ -16,12 +16,13 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use velo_ftms::connectivity::{ConnectionError, CONNECT_TIMEOUT};
+use velo_ftms::connectivity::CONNECT_TIMEOUT;
 use velo_ftms::fitness_machine_service::{find_fms_in_peripheral, FitnessMachineService};
 use velo_ftms::gatt::GattPeripheral;
 
 use super::adapter_state::{follow_adapter_state, status_of};
 use super::dto::BluetoothStatus;
+use super::error::BluetoothError;
 
 static CONTEXT_LOGGER_TARGET: &str = "DeviceContext";
 
@@ -44,23 +45,23 @@ const GET_DEVICES_SCAN_TIME: Duration = Duration::from_secs(8);
  * Try creating a device context with a bluetooth manager and the first central adapter.
  * Gives up after `CREATE_TIMEOUT`.
  */
-pub async fn try_create_context() -> Result<DeviceContext, ConnectionError> {
+pub async fn try_create_context() -> Result<DeviceContext, BluetoothError> {
     log::debug!(target: &CONTEXT_LOGGER_TARGET, "Creating bluetooth context.");
 
     time::timeout(CREATE_TIMEOUT, create_context())
         .await
         .unwrap_or_else(|_| {
             log::error!(target: &CONTEXT_LOGGER_TARGET, "Creating the bluetooth context timed out.");
-            Err(ConnectionError::ManagerUnavailable(String::from(
+            Err(BluetoothError::ManagerUnavailable(String::from(
                 "the Bluetooth service did not respond in time",
             )))
         })
 }
 
-async fn create_context() -> Result<DeviceContext, ConnectionError> {
+async fn create_context() -> Result<DeviceContext, BluetoothError> {
     let manager = Manager::new().await.map_err(|e| {
         log::error!(target: &CONTEXT_LOGGER_TARGET, "Could not create bluetooth manager: {e}");
-        ConnectionError::ManagerUnavailable(e.to_string())
+        BluetoothError::ManagerUnavailable(e.to_string())
     })?;
 
     let central = get_central(&manager).await?;
@@ -68,19 +69,19 @@ async fn create_context() -> Result<DeviceContext, ConnectionError> {
     Ok(DeviceContext::new(manager, central))
 }
 
-async fn get_central(manager: &Manager) -> Result<Adapter, ConnectionError> {
+async fn get_central(manager: &Manager) -> Result<Adapter, BluetoothError> {
     // CoreBluetooth checks the app's permission here.
     let adapters = manager.adapters().await.map_err(|e| {
         log::error!(target: &CONTEXT_LOGGER_TARGET, "Could not list bluetooth adapters: {e}");
         match e {
-            btleplug::Error::PermissionDenied => ConnectionError::PermissionDenied,
-            e => ConnectionError::ManagerUnavailable(e.to_string()),
+            btleplug::Error::PermissionDenied => BluetoothError::PermissionDenied,
+            e => BluetoothError::ManagerUnavailable(e.to_string()),
         }
     })?;
 
     adapters.into_iter().next().ok_or_else(|| {
         log::error!(target: &CONTEXT_LOGGER_TARGET, "No bluetooth adapter found.");
-        ConnectionError::NoAdapter
+        BluetoothError::NoAdapter
     })
 }
 
@@ -105,11 +106,11 @@ pub async fn disconnect_best_effort<P: GattPeripheral>(peripheral: &P) {
  * What the adapter knows about a peripheral. Its properties collect everything it advertised so
  * far, and are empty if it reported none yet.
  */
-pub async fn device_info(peripheral: &Peripheral) -> Result<DeviceInfo, ConnectionError> {
+pub async fn device_info(peripheral: &Peripheral) -> Result<DeviceInfo, BluetoothError> {
     let properties = peripheral
         .properties()
         .await
-        .map_err(|e| ConnectionError::Unknown(e.to_string()))?
+        .map_err(|e| BluetoothError::Unknown(e.to_string()))?
         .unwrap_or_default();
 
     Ok(DeviceInfo {
@@ -195,7 +196,7 @@ impl DeviceContext {
      * Start scanning for devices. Each successful call needs one `stop_scan`: the adapter
      * scans until the last caller stopped (see `ScanState`).
      */
-    async fn start_scan(&self) -> Result<(), ConnectionError> {
+    async fn start_scan(&self) -> Result<(), BluetoothError> {
         self.scan
             .start(|| self.central.start_scan(ScanFilter::default()))
             .await
@@ -204,7 +205,7 @@ impl DeviceContext {
     /**
      * Ends one `start_scan`.
      */
-    async fn stop_scan(&self) -> Result<(), ConnectionError> {
+    async fn stop_scan(&self) -> Result<(), BluetoothError> {
         self.scan.stop(|| self.central.stop_scan()).await
     }
 
@@ -213,7 +214,7 @@ impl DeviceContext {
      * its scan. A device whose properties can't be read is skipped.
      * TODO: dont sleep
      */
-    pub async fn find_devices(&self) -> Result<Vec<DeviceInfo>, ConnectionError> {
+    pub async fn find_devices(&self) -> Result<Vec<DeviceInfo>, BluetoothError> {
         self.start_scan().await?;
         time::sleep(GET_DEVICES_SCAN_TIME).await;
         let peripherals = self.central.peripherals().await;
@@ -223,7 +224,7 @@ impl DeviceContext {
 
         let peripherals = peripherals.map_err(|e| {
             log::warn!(target: &CONTEXT_LOGGER_TARGET, "Getting peripherals failed: {e}");
-            ConnectionError::GettingPeripheralsFailed
+            BluetoothError::GettingPeripheralsFailed
         })?;
         log::info!(target: &CONTEXT_LOGGER_TARGET, "Found peripherals: {}", peripherals.len());
 
@@ -246,15 +247,11 @@ impl DeviceContext {
     pub async fn try_connect_to_device_by_name(
         &self,
         device_name: &str,
-    ) -> Result<Peripheral, ConnectionError> {
-        let devices = match self.central.peripherals().await {
-            Ok(d) => d,
-            Err(_) => {
-                return Err(ConnectionError::Unknown(String::from(
-                    "Failed to find devices",
-                )));
-            }
-        };
+    ) -> Result<Peripheral, BluetoothError> {
+        let devices = self.central.peripherals().await.map_err(|e| {
+            log::warn!(target: &CONTEXT_LOGGER_TARGET, "Getting peripherals failed: {e}");
+            BluetoothError::GettingPeripheralsFailed
+        })?;
 
         for p in devices {
             let local_name = match p.properties().await {
@@ -275,18 +272,18 @@ impl DeviceContext {
                     }
                     Ok(Err(e)) => {
                         log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to connect to device {device_name}, reason: {:?}", e);
-                        return Err(ConnectionError::DeviceConnectionFailed);
+                        return Err(BluetoothError::DeviceConnectionFailed(e.to_string()));
                     }
                     Err(_) => {
                         log::warn!(target: &CONTEXT_LOGGER_TARGET, "Connecting to device {device_name} timed out");
                         disconnect_best_effort(&p).await;
-                        return Err(ConnectionError::Timeout);
+                        return Err(BluetoothError::ConnectTimeout);
                     }
                 }
             }
         }
 
-        Err(ConnectionError::DeviceNotFound)
+        Err(BluetoothError::DeviceNotFound)
     }
 
     /**
@@ -300,7 +297,7 @@ impl DeviceContext {
     /**
      * Starts a thread listening to the CentralEvents of the Adapter
      */
-    pub async fn start_event_listener(&self) -> Result<(), ConnectionError> {
+    pub async fn start_event_listener(&self) -> Result<(), BluetoothError> {
         log::debug!(target: &CONTEXT_LOGGER_TARGET, "Start listening to events");
 
         let token = CancellationToken::new();
@@ -314,8 +311,8 @@ impl DeviceContext {
 
         let mut events = time::timeout(SCAN_TIMEOUT, self.central.events())
             .await
-            .map_err(|_| ConnectionError::Timeout)?
-            .map_err(|e| ConnectionError::Unknown(e.to_string()))?;
+            .map_err(|_| BluetoothError::Timeout)?
+            .map_err(|e| BluetoothError::Unknown(e.to_string()))?;
 
         if let Err(e) = self.start_scan().await {
             log::error!(target: &CONTEXT_LOGGER_TARGET, "Could not start scanning {:?}", e);
@@ -451,7 +448,7 @@ impl DeviceContext {
 pub trait TrainerConnector: Send + Sync {
     type Peripheral: GattPeripheral;
 
-    async fn connect_by_name(&self, name: &str) -> Result<Self::Peripheral, ConnectionError>;
+    async fn connect_by_name(&self, name: &str) -> Result<Self::Peripheral, BluetoothError>;
 
     /**
      * The FMS of a connected device, None if it has none that Velo can control.
@@ -466,7 +463,7 @@ pub trait TrainerConnector: Send + Sync {
 impl TrainerConnector for DeviceContext {
     type Peripheral = Peripheral;
 
-    async fn connect_by_name(&self, name: &str) -> Result<Peripheral, ConnectionError> {
+    async fn connect_by_name(&self, name: &str) -> Result<Peripheral, BluetoothError> {
         self.try_connect_to_device_by_name(name).await
     }
 
@@ -487,7 +484,7 @@ pub trait DeviceEventSource: Clone + Send + Sync + 'static {
      * Gets every device info while listening. Replaces the listener with the same `source`.
      */
     async fn add_listener(&self, source: String, listener: Sender<DeviceInfo<Self::Id>>);
-    async fn start_listening(&self) -> Result<(), ConnectionError>;
+    async fn start_listening(&self) -> Result<(), BluetoothError>;
     async fn stop_listening(&self);
 }
 
@@ -499,7 +496,7 @@ impl DeviceEventSource for DeviceContext {
         self.add_event_listener(source, listener).await;
     }
 
-    async fn start_listening(&self) -> Result<(), ConnectionError> {
+    async fn start_listening(&self) -> Result<(), BluetoothError> {
         self.start_event_listener().await
     }
 
@@ -524,7 +521,7 @@ impl ScanState {
      * Adds a user, and starts the scan with `start_scan` if it is the first. A failed start
      * adds no user.
      */
-    async fn start<Fut, E>(&self, start_scan: impl FnOnce() -> Fut) -> Result<(), ConnectionError>
+    async fn start<Fut, E>(&self, start_scan: impl FnOnce() -> Fut) -> Result<(), BluetoothError>
     where
         Fut: Future<Output = Result<(), E>>,
         E: Display,
@@ -541,7 +538,7 @@ impl ScanState {
      * Starts the scan again with `start_scan` if it has users, for an adapter that stopped
      * scanning on its own. The users stay, even if the start fails.
      */
-    async fn restart<Fut, E>(&self, start_scan: impl FnOnce() -> Fut) -> Result<(), ConnectionError>
+    async fn restart<Fut, E>(&self, start_scan: impl FnOnce() -> Fut) -> Result<(), BluetoothError>
     where
         Fut: Future<Output = Result<(), E>>,
         E: Display,
@@ -558,7 +555,7 @@ impl ScanState {
      * removed even if stopping fails, so the next `start` starts the scan again. Does nothing
      * without users.
      */
-    async fn stop<Fut, E>(&self, stop_scan: impl FnOnce() -> Fut) -> Result<(), ConnectionError>
+    async fn stop<Fut, E>(&self, stop_scan: impl FnOnce() -> Fut) -> Result<(), BluetoothError>
     where
         Fut: Future<Output = Result<(), E>>,
         E: Display,
@@ -579,11 +576,11 @@ impl ScanState {
             }
             Ok(Err(e)) => {
                 log::warn!(target: &CONTEXT_LOGGER_TARGET, "Stopping the scan failed: {e}");
-                Err(ConnectionError::StopScanFailed)
+                Err(BluetoothError::StopScanFailed)
             }
             Err(_) => {
                 log::warn!(target: &CONTEXT_LOGGER_TARGET, "Stopping the scan timed out");
-                Err(ConnectionError::Timeout)
+                Err(BluetoothError::Timeout)
             }
         }
     }
@@ -592,7 +589,7 @@ impl ScanState {
 /**
  * Starts the adapter's scan with `start_scan`, bounded by `SCAN_TIMEOUT`.
  */
-async fn start_adapter_scan<Fut, E>(start_scan: impl FnOnce() -> Fut) -> Result<(), ConnectionError>
+async fn start_adapter_scan<Fut, E>(start_scan: impl FnOnce() -> Fut) -> Result<(), BluetoothError>
 where
     Fut: Future<Output = Result<(), E>>,
     E: Display,
@@ -604,11 +601,11 @@ where
         }
         Ok(Err(e)) => {
             log::warn!(target: &CONTEXT_LOGGER_TARGET, "Starting the scan failed: {e}");
-            Err(ConnectionError::StartScanFailed)
+            Err(BluetoothError::StartScanFailed)
         }
         Err(_) => {
             log::warn!(target: &CONTEXT_LOGGER_TARGET, "Starting the scan timed out");
-            Err(ConnectionError::Timeout)
+            Err(BluetoothError::Timeout)
         }
     }
 }
@@ -654,7 +651,7 @@ mod tests {
         scan.start(|| adapter.start()).await.unwrap();
         scan.stop(|| adapter.stop()).await.unwrap();
 
-        assert_eq!(failed, Err(ConnectionError::StartScanFailed));
+        assert_eq!(failed, Err(BluetoothError::StartScanFailed));
         assert_eq!(adapter.calls(), (1, 1));
     }
 
@@ -667,7 +664,7 @@ mod tests {
         let failed = scan.stop(|| async { Err("adapter off") }).await;
         scan.start(|| adapter.start()).await.unwrap();
 
-        assert_eq!(failed, Err(ConnectionError::StopScanFailed));
+        assert_eq!(failed, Err(BluetoothError::StopScanFailed));
         assert_eq!(adapter.calls(), (2, 0));
     }
 
@@ -702,7 +699,7 @@ mod tests {
         let failed = scan.restart(|| async { Err("adapter off") }).await;
         scan.stop(|| adapter.stop()).await.unwrap();
 
-        assert_eq!(failed, Err(ConnectionError::StartScanFailed));
+        assert_eq!(failed, Err(BluetoothError::StartScanFailed));
         assert_eq!(adapter.calls(), (1, 1));
     }
 
@@ -714,7 +711,7 @@ mod tests {
 
         let result = scan.start(std::future::pending::<Result<(), &str>>).await;
 
-        assert_eq!(result, Err(ConnectionError::Timeout));
+        assert_eq!(result, Err(BluetoothError::Timeout));
         assert_eq!(start.elapsed(), SCAN_TIMEOUT);
         scan.start(|| adapter.start()).await.unwrap();
         assert_eq!(adapter.calls(), (1, 0));

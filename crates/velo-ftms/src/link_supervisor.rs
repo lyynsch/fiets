@@ -254,7 +254,9 @@ mod tests {
             let failures = self.failures.load(Ordering::SeqCst);
             if failures > 0 {
                 self.failures.store(failures - 1, Ordering::SeqCst);
-                return Err(ConnectionError::DeviceConnectionFailed);
+                return Err(ConnectionError::Unknown(String::from(
+                    "simulated connect failure",
+                )));
             }
             self.connected.store(true, Ordering::SeqCst);
             Ok(())
