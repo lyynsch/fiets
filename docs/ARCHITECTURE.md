@@ -266,8 +266,11 @@ whole bundle is stored in `Slot<Trainer>` in one step, so a command never sees a
 trainer.
 
 `replace_trainer` (`app/session.rs`) is the only way the slot changes. It stops a running
-workout (its controller holds the old `TargetWriter`), swaps the slot with `Slot::replace` and
-calls `Trainer::shutdown` on the old trainer:
+workout (its controller holds the old `TargetWriter`) and swaps the slot in one step,
+`Slot::replace_after`, which holds the slot's write lock while the workout stops. `start_workout`
+(`app/session.rs`) holds the read lock from reading the trainer until the workout runs, so a
+workout either starts on the new trainer or is stopped with the old one. Then it calls
+`Trainer::shutdown` on the old trainer:
 1. Cancel the trainer token (tasks 10–12 and the ride data stream, task 7), first, or they would
    reconnect after the disconnect.
 2. Await their handles, 2 s in total (`TASK_STOP_TIMEOUT`), and abort those still running.
@@ -500,7 +503,8 @@ Velo keeps control.
 ```
 parse_workout(file)   WorkoutParser: XML -> Vec<Block> (before taking the lock), stored in
                       WorkoutState unless a workout is active
-start_workout(ftp)    rejects ftp 0, no selected workout, then no trainer, then
+start_workout(ftp)    session::start_workout, holding the trainer slot (see Trainer above):
+                      rejects ftp 0, no selected workout, then no trainer, then
                       WorkoutHandle::start(WorkoutPlan::new(blocks, ftp), the trainer's
                       TargetWriter), through WorkoutTrainer::from(&trainer)
                         └ task 8: segment_at(clock.elapsed()) -> set the segment's Target

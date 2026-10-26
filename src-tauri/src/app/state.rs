@@ -1,6 +1,6 @@
 use std::future::Future;
 
-use tokio::sync::{watch, RwLock};
+use tokio::sync::{watch, RwLock, RwLockReadGuard};
 
 /**
  * App state for a service that can be missing or replaced at runtime (no Bluetooth adapter,
@@ -27,10 +27,36 @@ impl<T: Clone> Slot<T> {
     }
 
     /**
-     * Sets or clears the value and returns the previous one, so the caller can shut it down.
+     * Holds the value for reading. It can't be replaced while the guard lives, so what the
+     * reader starts with it happens before a `replace_after`'s `before`, not after it.
      */
+    pub async fn read(&self) -> RwLockReadGuard<'_, Option<T>> {
+        self.value.read().await
+    }
+
+    /**
+     * Sets or clears the value and returns the previous one. The app replaces its trainer with
+     * `replace_after`, tests set up slots with this.
+     */
+    #[cfg(test)]
     pub async fn replace(&self, value: Option<T>) -> Option<T> {
-        let previous = std::mem::replace(&mut *self.value.write().await, value);
+        self.replace_after(value, async {}).await
+    }
+
+    /**
+     * Sets or clears the value and returns the previous one, so the caller can shut it down.
+     * Runs `before` first, while holding the slot: readers wait, and the next one sees the new
+     * value. So nothing can start on the old value after `before` ran.
+     */
+    pub async fn replace_after(
+        &self,
+        value: Option<T>,
+        before: impl Future<Output = ()>,
+    ) -> Option<T> {
+        let mut slot = self.value.write().await;
+        before.await;
+        let previous = std::mem::replace(&mut *slot, value);
+        drop(slot);
         self.announce_change();
         previous
     }
@@ -77,6 +103,12 @@ impl<T> Default for Slot<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::sync::{oneshot, Notify};
+    use tokio::time::sleep;
+
     use super::*;
 
     #[tokio::test]
@@ -109,6 +141,36 @@ mod tests {
 
         slot.replace(None).await;
         assert!(changes.has_changed().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reader_waits_for_a_replace_in_progress_and_sees_the_new_value() {
+        let slot = Arc::new(Slot::<u8>::default());
+        slot.replace(Some(1)).await;
+        let (before_runs, before_ran) = oneshot::channel();
+        let release = Arc::new(Notify::new());
+        let replacing = tokio::spawn({
+            let (slot, release) = (slot.clone(), release.clone());
+            async move {
+                let before = async {
+                    let _ = before_runs.send(());
+                    release.notified().await;
+                };
+                slot.replace_after(Some(2), before).await
+            }
+        });
+        before_ran.await.unwrap();
+
+        let reading = tokio::spawn({
+            let slot = slot.clone();
+            async move { *slot.read().await }
+        });
+        sleep(Duration::from_millis(10)).await;
+        assert!(!reading.is_finished());
+        release.notify_one();
+
+        assert_eq!(replacing.await.unwrap(), Some(1));
+        assert_eq!(reading.await.unwrap(), Some(2));
     }
 
     #[tokio::test]

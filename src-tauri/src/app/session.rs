@@ -11,11 +11,14 @@ use crate::{
         error::BluetoothError,
         fms_provider::FmsProvider,
     },
-    ride::{trainer::Trainer, workout::WorkoutState},
+    ride::{
+        trainer::Trainer,
+        workout::{WorkoutState, WorkoutTrainer},
+    },
 };
 
 use super::{
-    channels::{AppErrorChannel, BluetoothStatusChannel, RideDataChannel},
+    channels::{AppErrorChannel, BluetoothStatusChannel, RideDataChannel, WorkoutFinishedChannel},
     error::{AppError, AppResult},
     state::Slot,
 };
@@ -143,21 +146,43 @@ pub async fn connect_trainer<C: TrainerConnector>(
 /**
  * Sets the new trainer (or none) and shuts the old one down: stops the workout that drives
  * it, its ride data stream, and disconnects unless the new trainer uses the same peripheral.
+ * The workout is stopped while the slot is held, so `start_workout` can't start one on the old
+ * trainer after that.
  */
 pub async fn replace_trainer<P: GattPeripheral>(
     slot: &Slot<Trainer<P>>,
     workout_state: &WorkoutState,
     new_trainer: Option<Trainer<P>>,
 ) {
-    stop_running_workout(workout_state).await;
-
     let new_id = new_trainer.as_ref().map(Trainer::peripheral_id);
-    let Some(old_trainer) = slot.replace(new_trainer).await else {
+    let old_trainer = slot
+        .replace_after(new_trainer, stop_running_workout(workout_state))
+        .await;
+    let Some(old_trainer) = old_trainer else {
         return;
     };
 
     let same_peripheral = new_id == Some(old_trainer.peripheral_id());
     old_trainer.shutdown(!same_peripheral).await;
+}
+
+/**
+ * Starts the selected workout on the current trainer. The trainer slot is held meanwhile, so a
+ * `replace_trainer` either happens first (the workout runs on the new trainer, or fails without
+ * one) or stops this workout.
+ */
+pub async fn start_workout<P: GattPeripheral>(
+    ftp: u16,
+    workout_state: &WorkoutState,
+    trainer: &Slot<Trainer<P>>,
+    workout_finished: &WorkoutFinishedChannel,
+) -> AppResult<()> {
+    let trainer = trainer.read().await;
+    let trainer = trainer.as_ref().map(WorkoutTrainer::from);
+    workout_state
+        .start(ftp, trainer, workout_finished.sender.clone())
+        .await?;
+    Ok(())
 }
 
 /**
@@ -210,7 +235,6 @@ mod tests {
 
     use super::*;
     use crate::bluetooth::testing::FakeDeviceEvents;
-    use crate::ride::workout::WorkoutTrainer;
 
     #[test]
     fn bluetooth_that_is_off_or_not_allowed_is_not_usable() {
@@ -246,6 +270,49 @@ mod tests {
 
             assert_eq!(status.borrow().phase, Phase::Stopped);
             assert!(workout_state.take_running().await.is_none());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_workout_starts_on_the_current_trainer() {
+        guard(async {
+            let peripheral = FakePeripheral::new().with_control_point_responder();
+            let slot = slot_with(&peripheral).await;
+            let workout_state = selected_workout().await;
+
+            start_workout(200, &workout_state, &slot, &workout_finished())
+                .await
+                .unwrap();
+
+            until(|| peripheral.count(&set_power_200()) == 1).await;
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_workout_started_on_a_trainer_being_replaced_is_stopped() {
+        guard(async {
+            let peripheral = FakePeripheral::new().with_control_point_responder();
+            let slot = slot_with(&peripheral).await;
+            let workout_state = selected_workout().await;
+            // What `start_workout` holds: the trainer it read from the slot.
+            let read_trainer = slot.read().await;
+            let start_on_it = async {
+                // The replace below is waiting for the slot by now.
+                sleep(Duration::from_millis(10)).await;
+                let trainer = read_trainer.as_ref().map(WorkoutTrainer::from);
+                workout_state
+                    .start(200, trainer, mpsc::channel(1).0)
+                    .await
+                    .unwrap();
+                drop(read_trainer);
+            };
+
+            tokio::join!(replace_trainer(&slot, &workout_state, None), start_on_it);
+
+            assert!(workout_state.take_running().await.is_none());
+            assert!(slot.get().await.is_none());
         })
         .await;
     }
@@ -628,6 +695,25 @@ mod tests {
         let workout_state = WorkoutState::default();
         workout_state.set_running(handle).await;
         (workout_state, status)
+    }
+
+    /**
+     * A workout state with a 10 minute workout selected at 100 % FTP, not started.
+     */
+    async fn selected_workout() -> WorkoutState {
+        let workout_state = WorkoutState::default();
+        let block = Block::SteadyState {
+            duration_ms: 600_000,
+            power: 1.0,
+        };
+        workout_state.select(vec![block]).await.unwrap();
+        workout_state
+    }
+
+    fn workout_finished() -> WorkoutFinishedChannel {
+        WorkoutFinishedChannel {
+            sender: mpsc::channel(4).0,
+        }
     }
 
     fn request_control() -> Call {

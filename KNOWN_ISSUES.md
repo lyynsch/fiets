@@ -83,12 +83,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## Async / lifecycle
 
-- **A workout can start on a trainer that is being replaced.** `start_workout`
-  (`commands/workout.rs`) reads the trainer slot before `WorkoutState::start` takes its lock. If
-  `connect_trainer`'s first `replace_trainer(None)` runs in between, the workout starts on the
-  shut-down trainer, whose target writer has stopped. The second `replace_trainer` stops it, but
-  if the connect fails there is none, and the workout "runs" without setting any target or
-  reporting an error.
 - **The target writer retries errors that can't go away.** `write_targets` (`ride/target.rs`)
   retries every failure, up to every 30 s, for as long as the target is wanted:
   `PowerTargetUnsupported`, `OpCodeNotSupported` and `InvalidParameter` included.

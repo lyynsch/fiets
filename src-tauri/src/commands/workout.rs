@@ -7,11 +7,8 @@ use velo_workout::{
 };
 
 use crate::{
-    app::{channels::WorkoutFinishedChannel, error::AppResult, state::Slot},
-    ride::{
-        trainer::Trainer,
-        workout::{WorkoutState, WorkoutTrainer},
-    },
+    app::{channels::WorkoutFinishedChannel, error::AppResult, session, state::Slot},
+    ride::{trainer::Trainer, workout::WorkoutState},
 };
 
 const LOGGER_TARGET: &str = "WorkoutCommands";
@@ -44,11 +41,7 @@ pub async fn start_workout(
     trainer: State<'_, Slot<Trainer>>,
     workout_finished: State<'_, WorkoutFinishedChannel>,
 ) -> AppResult<()> {
-    let trainer = trainer.get().await.as_ref().map(WorkoutTrainer::from);
-    workout_state
-        .start(base_ftp, trainer, workout_finished.sender.clone())
-        .await?;
-    Ok(())
+    session::start_workout(base_ftp, &workout_state, &trainer, &workout_finished).await
 }
 
 /**
