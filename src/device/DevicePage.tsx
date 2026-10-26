@@ -1,4 +1,4 @@
-import { Box, Button, Flex, Heading, Text } from '@chakra-ui/react';
+import { Badge, Box, Button, Flex, Heading, Text } from '@chakra-ui/react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, Event } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -8,7 +8,6 @@ import { BluetoothDevice } from './device.models';
 export const DevicePage = () => {
   const [devices, setDevices] = useState<BluetoothDevice[]>([]);
   const isScanning = useRef(false);
-  const [_, setConnectedDevice] = useState<string | undefined>();
   const isConnecting = useRef(false);
 
   const startScanning = useCallback(() => {
@@ -56,15 +55,12 @@ export const DevicePage = () => {
 
     isConnecting.current = true;
     invoke('connect_to_device', { deviceId })
-      .then(() => setConnectedDevice(deviceId))
       .catch((e) => showError('Failed to connect', e))
       .finally(() => (isConnecting.current = false));
   }, []);
 
   const disconnect = useCallback(() => {
-    invoke('disconnect_from_device')
-      .then(() => setConnectedDevice(undefined))
-      .catch((e) => showError('Failed to disconnect', e));
+    invoke('disconnect_from_device').catch((e) => showError('Failed to disconnect', e));
   }, []);
 
   useEffect(() => {
@@ -80,10 +76,11 @@ export const DevicePage = () => {
 
   // The id, not the address: some platforms (macOS) report the same placeholder for every device.
   const deviceList = devices?.map((d) => (
-    <Flex key={d.id}>
+    <Flex key={d.id} columnGap={2} alignItems="center">
       <Text cursor={'pointer'} onClick={() => connectToDevice(d.id)}>
         {d.name}
       </Text>
+      {d.isConnected && <Badge colorPalette="green">Connected</Badge>}
     </Flex>
   ));
 
