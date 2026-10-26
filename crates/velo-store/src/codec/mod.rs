@@ -6,6 +6,7 @@ pub(crate) mod block;
 pub(crate) mod completed_workout;
 pub(crate) mod intensity;
 pub(crate) mod journal;
+pub(crate) mod unsaved_record;
 pub(crate) mod workout;
 
 use crate::error::CodecError;

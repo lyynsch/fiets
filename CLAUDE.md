@@ -38,7 +38,7 @@ manual flow is in `how-to-connect.md`.
 
 ```
 src-tauri/src/
-  lib.rs           composition root: plugins, manage(), spawn_emitters, opens the Store
+  lib.rs           composition root: plugins (single-instance first, on desktop), manage(), spawn_emitters, opens the Store
                    (app data folder, velo-dev.db in debug builds), generate_handler! list, exit hook (RunEvent::Exit -> session::shutdown, 3 s limit)
   app/             the app layer, with commands/ the only code that uses Tauri:
                    channels.rs (mpsc channel structs managed as state, and MeasurementChannel:
@@ -50,8 +50,9 @@ src-tauri/src/
                    connect_trainer, replace_trainer, connect_heart_rate_monitor,
                    replace_heart_rate_monitor, import_workout (reads the file once for the
                    parser and the library), select_workout, start_workout (also starts the
-                   recorder), stop_running_workout, shutdown (also waits for the
-                   recordings)),
+                   recorder), stop_running_workout, shutdown (also waits up to 2 s
+                   for the recordings, then hands the records still unsaved to a
+                   RecordFallback: WorkoutHistory in the app)),
                    error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>),
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECORDING_UPDATE)
@@ -117,8 +118,11 @@ crates/
                    every second and after pause/resume/intensity beside the collecting,
                    keeps everything while the journal fails, finishes the record; sends
                    each event as a LiveUpdate (try_send) and answers Snapshots::get with
-                   the Recording so far and its last seq);
-                   testing.rs RecordingSink, MemoryJournal (fail/stall) (feature `testing`)
+                   the Recording so far and its last seq; unsaved(): the UnsavedRecord from
+                   the end until the journal has it; RecordFallback trait: where it goes
+                   at exit);
+                   testing.rs RecordingSink, MemoryJournal (fail/stall; also a
+                   RecordFallback that keeps what it gets) (feature `testing`)
   velo-store/      the only code that knows SQL: Store (open: returns at once, the file is
                    opened on first use; unavailable: no folder for it), database.rs (Database:
                    the `velo-db` worker thread owning the one Connection; read/write run a job
@@ -136,9 +140,12 @@ crates/
                    finish, each repeatable, Background retries), recover (earlier runs'
                    recordings -> recovered, with RecordBuilder), find, and for the history
                    list (from the columns, latest first), get, delete (never a recording
-                   one)), codec/ also has
-                   journal.rs (one journal event) and completed_workout.rs (WorkoutRecord),
-                   each v1 with a golden file; tests/kill.rs: SIGKILL a recording child,
+                   one); as the RecordFallback, keep: a file in `<db file>.unsaved/`,
+                   which recover imports first), unsaved_records.rs (those files: written
+                   atomically, read, removed), codec/ also has
+                   journal.rs (one journal event), completed_workout.rs (WorkoutRecord)
+                   and unsaved_record.rs (a fallback file, its version inside), each v1
+                   with a golden file; tests/kill.rs: SIGKILL a recording child,
                    recover, at most ~1 s lost
 src/
   routing.tsx      routes: /device, /workout, /history, /profile (children of App.tsx layout)

@@ -6,6 +6,7 @@ mod database;
 pub mod error;
 mod migrations;
 pub mod retry;
+mod unsaved_records;
 pub mod user_profiles;
 pub mod workout_history;
 pub mod workout_library;

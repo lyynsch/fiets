@@ -115,6 +115,12 @@ Plan and the steps still to come: `docs/DATABASE_PLAN.md`.
   (`MeasurementChannel`, 64 entries). It keeps receiving while the database is slow, so it
   only falls behind if its task gets no time for half a minute; then it logs "Missed N
   measurements" and those are lost.
+- **The fallback file at exit is only logged.** When the database doesn't take a record within
+  2 s of exiting, `session::shutdown` writes it beside the database (`velo.db.unsaved/`) and
+  logs a warning; the app is closing, so nobody sees it. If even that write fails (the folder
+  isn't writable, the disk is full), only the journal up to the last flush is left. The exit
+  path is tested against `MemoryJournal` and the files against a temp dir, not by closing the
+  real app while the database is down.
 - **Damage found while the app runs isn't handled until the next start.** Opening runs
   `PRAGMA quick_check` and sets a damaged file aside. A job that hits `SQLITE_CORRUPT` later
   only fails (not retried), and every later call fails the same way until the app restarts and

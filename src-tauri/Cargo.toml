@@ -41,6 +41,10 @@ velo-workout = { path = "../crates/velo-workout" }
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2-core-bluetooth = { version = "0.2.2", features = ["CBManager"] }
 
+# Desktop only: a second start focuses the running app instead, so two can't record at once.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "~2.2"
+
 [dev-dependencies]
 # The database for the library session tests.
 tempfile = "3.19.1"

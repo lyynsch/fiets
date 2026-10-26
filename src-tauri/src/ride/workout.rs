@@ -7,6 +7,7 @@ use thiserror::Error;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::{watch, Mutex};
+use tokio::time::{timeout_at, Instant};
 use velo_ftms::gatt::GattPeripheral;
 use velo_workout::{
     intensity::Intensity,
@@ -14,7 +15,7 @@ use velo_workout::{
     record::{Measurement, RecordingStart},
     recorder::{
         JournalErrors, LiveUpdate, RecorderInputs, RecordingJournal, RecordingSnapshot,
-        WorkoutRecorder,
+        UnsavedRecord, WorkoutRecorder,
     },
     runner::{Command, Phase, WorkoutEvent, WorkoutHandle, WorkoutStatus},
     target::{Target, TargetSink},
@@ -271,15 +272,23 @@ impl WorkoutState {
     }
 
     /**
-     * Waits until every workout's record is in the journal. A workout that is still running
-     * is recorded until it ends, so stop it first. Bound it with a timeout: the recorder tries
-     * for as long as the journal fails. Whatever is left is recovered on the next start.
+     * Waits up to `limit` until every workout's record is in the journal. A workout that is
+     * still running is recorded until it ends, so stop it first. Returns the records that
+     * didn't make it in time (the recorder tries for as long as the journal fails), for a
+     * `RecordFallback`. A recording that hasn't even ended has no record yet; the next start
+     * recovers it from the journal.
      */
-    pub async fn recordings_finished(&self) {
+    pub async fn recordings_finished(&self, limit: Duration) -> Vec<UnsavedRecord> {
         let recorders = std::mem::take(&mut self.inner.lock().await.recorders);
+        let deadline = Instant::now() + limit;
+        let mut unsaved = vec![];
         for recorder in recorders {
-            recorder.finished().await;
+            let record = recorder.unsaved();
+            if timeout_at(deadline, recorder.finished()).await.is_err() {
+                unsaved.extend(record.borrow().clone());
+            }
         }
+        unsaved
     }
 
     /**
@@ -646,7 +655,7 @@ mod tests {
             sleep(Duration::from_secs(5)).await;
 
             state.stop().await.unwrap();
-            state.recordings_finished().await;
+            assert_eq!(state.recordings_finished(Duration::from_secs(60)).await, []);
 
             let id = state_recording_id(&journal);
             let header = journal.header(&id).unwrap();
@@ -698,11 +707,32 @@ mod tests {
             state.start(200, trainer(), &recorder).await.unwrap();
 
             wait_for_phase(&mut progress, Phase::Finished).await;
-            state.recordings_finished().await;
+            assert_eq!(state.recordings_finished(Duration::from_secs(60)).await, []);
 
             let record = journal.record(&state_recording_id(&journal)).unwrap();
             assert_eq!(record.end, RecordEnd::Finished);
             assert_eq!(record.elapsed_ms, 2_000);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_record_the_journal_does_not_take_in_time_comes_back() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            journal.fail(true);
+            let recorder = recorder_on(journal.clone(), broadcast::channel(16).0);
+            let state = selected(vec![steady(60)]).await;
+            state.start(200, trainer(), &recorder).await.unwrap();
+            sleep(Duration::from_secs(5)).await;
+            state.stop().await.unwrap();
+
+            let unsaved = state.recordings_finished(Duration::from_secs(2)).await;
+
+            assert_eq!(unsaved.len(), 1);
+            assert_eq!(unsaved[0].header.workout_name, "Steady");
+            assert_eq!(unsaved[0].record.end, RecordEnd::Stopped);
+            assert_eq!(journal.recording_ids(), [], "never got through");
         })
         .await;
     }

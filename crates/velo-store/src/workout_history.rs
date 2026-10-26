@@ -3,7 +3,9 @@ use std::sync::Arc;
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 use uuid::Uuid;
 use velo_workout::record::{RecordBuilder, RecordEnd, StampedEvent, WorkoutRecord};
-use velo_workout::recorder::{JournalHeader, RecordingId, RecordingJournal};
+use velo_workout::recorder::{
+    JournalHeader, RecordFallback, RecordingId, RecordingJournal, UnsavedRecord,
+};
 
 use crate::codec::completed_workout::CompletedWorkoutCodec;
 use crate::codec::journal::JournalCodec;
@@ -11,6 +13,7 @@ use crate::codec::Codec;
 use crate::database::Database;
 use crate::error::StoreError;
 use crate::retry::RetryPolicy;
+use crate::unsaved_records::UnsavedRecords;
 
 const LOGGER_TARGET: &str = "WorkoutHistory";
 
@@ -18,13 +21,16 @@ const LOGGER_TARGET: &str = "WorkoutHistory";
  * The completed workouts, and the journal of the one being recorded. As the recorder's
  * `RecordingJournal`, every call may be repeated safely, and retries in the background. A
  * recording an earlier app run left behind (it ended during the workout) is `recover`ed into
- * a completed workout.
+ * a completed workout. As the `RecordFallback`, it keeps a record the database can't take at
+ * exit in a file beside it, which `recover` imports.
  */
 #[derive(Clone)]
 pub struct WorkoutHistory {
     database: Database,
     /** This app run's: recovery takes only the recordings of other runs */
     run_id: Arc<str>,
+    /** None without a database file */
+    unsaved: Option<UnsavedRecords>,
 }
 
 /** A completed workout's id, the `completed_workouts` row's */
@@ -58,8 +64,8 @@ pub struct HistoryEntry {
 const ENTRY_COLUMNS: &str = "id, workout_name, started_at, ended_at, status, elapsed_ms, paused_ms";
 
 /**
- * What `recover` did. A recording it couldn't recover (say, events stored by a newer Velo)
- * stays as it is.
+ * What `recover` did. A recording or fallback file it couldn't recover (say, stored by a newer
+ * Velo) stays as it is.
  */
 #[derive(Debug, Default)]
 pub struct Recovery {
@@ -70,17 +76,23 @@ pub struct Recovery {
 impl WorkoutHistory {
     pub(crate) fn new(database: Database) -> WorkoutHistory {
         WorkoutHistory {
+            unsaved: database.path().map(UnsavedRecords::beside),
             database,
             run_id: Uuid::new_v4().to_string().into(),
         }
     }
 
     /**
-     * Turns the recordings that earlier app runs left in the journal into completed workouts
-     * (`RecordEnd::Recovered`), with the same `RecordBuilder` the recorder uses. A recording
-     * without a single event has nothing to keep and is removed.
+     * Imports the records earlier app runs kept in fallback files, then turns the recordings
+     * they left in the journal into completed workouts (`RecordEnd::Recovered`), with the same
+     * `RecordBuilder` the recorder uses. A file comes first: its record is whole, and it takes
+     * the place of its recording's journal. A recording without a single event has nothing to
+     * keep and is removed.
      */
     pub async fn recover(&self) -> Result<Recovery, StoreError> {
+        let mut recovery = Recovery::default();
+        self.import_unsaved(&mut recovery).await;
+
         let run_id = self.run_id.clone();
         let left_behind = self
             .database
@@ -93,7 +105,6 @@ impl WorkoutHistory {
             })
             .await?;
 
-        let mut recovery = Recovery::default();
         for id in left_behind {
             match self.recover_one(id).await {
                 Ok(Some(id)) => recovery.recovered.push(id),
@@ -202,6 +213,65 @@ impl WorkoutHistory {
             .await
     }
 
+    /**
+     * Imports each fallback file and removes it once the database has its record. A file
+     * that can't be read stays. One that can't be removed is imported again next time, which
+     * changes nothing.
+     */
+    async fn import_unsaved(&self, recovery: &mut Recovery) {
+        let Some(unsaved) = &self.unsaved else {
+            return;
+        };
+        let files = match unsaved.read_all() {
+            Ok(files) => files,
+            Err(e) => {
+                log::error!(target: LOGGER_TARGET, "Could not read the fallback files: {e}");
+                recovery.failed.push(e);
+                return;
+            }
+        };
+        for (path, record) in files {
+            let imported = match record {
+                Ok(record) => self.import_one(record).await,
+                Err(e) => Err(e),
+            };
+            match imported {
+                Ok(id) => {
+                    log::info!(target: LOGGER_TARGET, "Imported {}", path.display());
+                    recovery.recovered.push(id);
+                    if let Err(e) = unsaved.remove(&path) {
+                        log::warn!(target: LOGGER_TARGET, "Could not remove {}: {e}", path.display());
+                    }
+                }
+                Err(e) => {
+                    log::error!(target: LOGGER_TARGET, "Could not import {}: {e}", path.display());
+                    recovery.failed.push(e);
+                }
+            }
+        }
+    }
+
+    /**
+     * Files the record, in place of its recording's journal if `begin` got through. One the
+     * database already has finished stays as it is.
+     */
+    async fn import_one(&self, unsaved: UnsavedRecord) -> Result<CompletedWorkoutId, StoreError> {
+        let data = CompletedWorkoutCodec::encode(&unsaved.record)?;
+        let run_id = self.run_id.clone();
+        self.database
+            .write(RetryPolicy::Background, move |tx| {
+                insert_recording(tx, &unsaved.header, &run_id)?;
+                let recording_id = unsaved.header.recording_id.as_str();
+                let (id, status) = recording_row(tx, recording_id)?
+                    .ok_or_else(|| StoreError::RecordingNotFound(recording_id.to_owned()))?;
+                if status == "recording" {
+                    write_record(tx, id, &unsaved.record, &data)?;
+                }
+                Ok(CompletedWorkoutId(id))
+            })
+            .await
+    }
+
     async fn recover_one(&self, id: i64) -> Result<Option<CompletedWorkoutId>, StoreError> {
         self.database
             .write(RetryPolicy::Background, move |tx| {
@@ -238,20 +308,7 @@ impl RecordingJournal for WorkoutHistory {
         let run_id = self.run_id.clone();
         self.database
             .write(RetryPolicy::Background, move |tx| {
-                tx.execute(
-                    "INSERT INTO completed_workouts
-                       (recording_id, run_id, workout_id, workout_name, started_at, status)
-                     VALUES (?1, ?2, (SELECT id FROM workouts WHERE id = ?3), ?4, ?5, 'recording')
-                     ON CONFLICT (recording_id) DO NOTHING",
-                    params![
-                        header.recording_id.as_str(),
-                        &*run_id,
-                        header.library_id,
-                        header.workout_name,
-                        header.started_at
-                    ],
-                )?;
-                Ok(())
+                insert_recording(tx, &header, &run_id)
             })
             .await
     }
@@ -313,6 +370,52 @@ impl RecordingJournal for WorkoutHistory {
             })
             .await
     }
+}
+
+impl RecordFallback for WorkoutHistory {
+    type Error = StoreError;
+
+    /**
+     * Writes the record to a file beside the database, for the next `recover`.
+     */
+    fn keep(&self, unsaved: &UnsavedRecord) -> Result<(), StoreError> {
+        let folder = self.unsaved.as_ref().ok_or_else(|| {
+            StoreError::NoLocation("there is no database file to keep the record beside".into())
+        })?;
+        let path = folder.write(unsaved)?;
+        log::warn!(
+            target: LOGGER_TARGET,
+            "Kept the record of {:?} in {} for the next start",
+            unsaved.header.workout_name,
+            path.display()
+        );
+        Ok(())
+    }
+}
+
+/**
+ * Adds the recording's row unless it has one. A library workout deleted meanwhile is linked
+ * as none.
+ */
+fn insert_recording(
+    tx: &Transaction<'_>,
+    header: &JournalHeader,
+    run_id: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO completed_workouts
+           (recording_id, run_id, workout_id, workout_name, started_at, status)
+         VALUES (?1, ?2, (SELECT id FROM workouts WHERE id = ?3), ?4, ?5, 'recording')
+         ON CONFLICT (recording_id) DO NOTHING",
+        params![
+            header.recording_id.as_str(),
+            run_id,
+            header.library_id,
+            header.workout_name,
+            header.started_at
+        ],
+    )?;
+    Ok(())
 }
 
 /** A completed workout's id, format version and data */
@@ -740,6 +843,125 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_kept_record_is_imported_on_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let unsaved = unsaved(header(None), RecordEnd::Stopped);
+        Store::open(dir.path().join("velo.db"), Arc::new(|_| {}))
+            .history
+            .keep(&unsaved)
+            .unwrap();
+        assert_eq!(fallback_files(&dir).len(), 1);
+
+        let later = Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
+        let recovery = later.history.recover().await.unwrap();
+
+        assert_eq!(recovery.recovered.len(), 1);
+        assert!(recovery.failed.is_empty());
+        let found = later.history.get(recovery.recovered[0]).await.unwrap();
+        assert_eq!(found.record, unsaved.record);
+        assert_eq!(
+            later.history.list().await.unwrap()[0].end,
+            RecordEnd::Stopped
+        );
+        assert!(fallback_files(&dir).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_kept_record_takes_the_place_of_its_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let header = header(None);
+        let unsaved = unsaved(header.clone(), RecordEnd::Finished);
+        {
+            let earlier = Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
+            earlier.history.begin(&header).await.unwrap();
+            earlier
+                .history
+                .append(&header.recording_id, &events()[..2])
+                .await
+                .unwrap();
+            earlier.history.keep(&unsaved).unwrap();
+        }
+
+        let later = Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
+        let recovery = later.history.recover().await.unwrap();
+
+        assert_eq!(recovery.recovered.len(), 1, "once, from the file");
+        let found = later.history.get(recovery.recovered[0]).await.unwrap();
+        assert_eq!(found.record, unsaved.record);
+        assert_eq!(
+            summary(&dir, found.id),
+            ("finished".into(), 3_000, 1_000, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_record_the_database_has_stays_and_its_file_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let header = header(None);
+        let id = {
+            let earlier = Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
+            let id = completed(&earlier.history, header.clone(), RecordEnd::Finished).await;
+            earlier
+                .history
+                .keep(&unsaved(header, RecordEnd::Stopped))
+                .unwrap();
+            id
+        };
+
+        let later = Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
+        later.history.recover().await.unwrap();
+
+        assert_eq!(
+            later.history.get(id).await.unwrap().record.end,
+            RecordEnd::Finished
+        );
+        assert!(fallback_files(&dir).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_file_from_a_newer_velo_stays_and_the_journals_are_still_recovered() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = header(None);
+        {
+            let earlier = Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
+            earlier.history.begin(&journal).await.unwrap();
+            earlier
+                .history
+                .append(&journal.recording_id, &events())
+                .await
+                .unwrap();
+            earlier
+                .history
+                .keep(&unsaved(header(None), RecordEnd::Stopped))
+                .unwrap();
+        }
+        let file = fallback_files(&dir).remove(0);
+        let mut newer: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        newer["format_version"] = serde_json::json!(2);
+        std::fs::write(&file, newer.to_string()).unwrap();
+
+        let later = Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
+        let recovery = later.history.recover().await.unwrap();
+
+        assert_eq!(recovery.failed.len(), 1);
+        assert_eq!(recovery.recovered.len(), 1, "the journal");
+        assert_eq!(fallback_files(&dir), [file]);
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_store_has_nowhere_to_keep_a_record() {
+        let store = Store::unavailable("no app data folder");
+
+        let error = store
+            .history
+            .keep(&unsaved(header(None), RecordEnd::Stopped))
+            .unwrap_err();
+
+        assert!(matches!(error, StoreError::NoLocation(_)), "{error}");
+    }
+
     impl InspectJournal for WorkoutHistory {
         async fn kept_events(&self, recording_id: &RecordingId) -> Vec<StampedEvent> {
             self.journal(recording_id).await.unwrap_or_default()
@@ -843,6 +1065,20 @@ mod tests {
         RecordBuilder::from_events(events)
             .unwrap()
             .finish(end, elapsed_ms)
+    }
+
+    fn unsaved(header: JournalHeader, end: RecordEnd) -> UnsavedRecord {
+        UnsavedRecord {
+            header,
+            record: finished(&events(), end, 3_000),
+        }
+    }
+
+    fn fallback_files(dir: &tempfile::TempDir) -> Vec<std::path::PathBuf> {
+        match std::fs::read_dir(dir.path().join("velo.db.unsaved")) {
+            Ok(entries) => entries.map(|entry| entry.unwrap().path()).collect(),
+            Err(_) => vec![],
+        }
     }
 
     fn connection(dir: &tempfile::TempDir) -> rusqlite::Connection {

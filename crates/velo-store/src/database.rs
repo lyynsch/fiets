@@ -93,6 +93,14 @@ impl Database {
         }))
     }
 
+    /** The file, None for a database that can't be opened */
+    pub(crate) fn path(&self) -> Option<&Path> {
+        match &self.shared.location {
+            Location::File(file) => Some(&file.path),
+            Location::Missing(_) => None,
+        }
+    }
+
     fn new(location: Location) -> Database {
         Database {
             shared: Arc::new(Shared {

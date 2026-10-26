@@ -13,7 +13,9 @@ use crate::record::{
     Measurement, RecordBuilder, RecordEnd, RecordingEvent, RecordingStart, StampedEvent,
     TrainerMeasurement, WorkoutRecord,
 };
-use crate::recorder::{JournalHeader, RecordingId, RecordingJournal};
+use crate::recorder::{
+    JournalHeader, RecordFallback, RecordingId, RecordingJournal, UnsavedRecord,
+};
 use crate::runner::{Phase, WorkoutEvent};
 use crate::target::{Target, TargetSink};
 use crate::workout_parser::{Block, Workout};
@@ -61,7 +63,8 @@ impl TargetSink for RecordingSink {
 /**
  * A `RecordingJournal` in memory that keeps what it got the way the database does: events by
  * `seq` (a repeated one is skipped), replaced by the record on `finish`. It can be told to
- * fail every call, or to stall them until told otherwise, and it logs each call it gets.
+ * fail every call, or to stall them until told otherwise, and it logs each call it gets. As a
+ * `RecordFallback` it keeps what it is given, also while failing: it is another place.
  */
 #[derive(Debug)]
 pub struct MemoryJournal {
@@ -88,6 +91,7 @@ struct JournalState {
     recordings: BTreeMap<RecordingId, StoredRecording>,
     calls: Vec<JournalCall>,
     failing: bool,
+    kept: Vec<UnsavedRecord>,
 }
 
 #[derive(Debug)]
@@ -155,6 +159,11 @@ impl MemoryJournal {
         self.lock().recordings.get(id)?.record.clone()
     }
 
+    /** What it was given as the `RecordFallback`, in order */
+    pub fn kept(&self) -> Vec<UnsavedRecord> {
+        self.lock().kept.clone()
+    }
+
     /**
      * Logs the call and waits while stalled, then fails if told to.
      */
@@ -171,6 +180,15 @@ impl MemoryJournal {
 
     fn lock(&self) -> MutexGuard<'_, JournalState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl RecordFallback for MemoryJournal {
+    type Error = JournalFailure;
+
+    fn keep(&self, unsaved: &UnsavedRecord) -> Result<(), JournalFailure> {
+        self.lock().kept.push(unsaved.clone());
+        Ok(())
     }
 }
 

@@ -1,10 +1,10 @@
 # Plan: a local SQLite database
 
-Status: steps 1–7 of the
+Status: all eight of the
 [implementation steps](#implementation-steps-one-pr-each-verify_backendsh-passing) (the
 `velo-store` foundation, the codec and the workout library, the user profile, the recording
-domain, recording storage and wiring, the live recording stream, the history) are implemented;
-step 8 is not (2026-10-26). The requirements come from the "introduce a
+domain, recording storage and wiring, the live recording stream, the history, the hardening)
+are implemented (2026-10-26). The requirements come from the "introduce a
 local db (sqlite)" section of `backend-todos.md`: store the available workouts, the user data
 (name, weight, FTP) and completed workouts (the workout itself, elapsed and paused time, the
 intensities used, and the heart rate, cadence and power series). Speed, distance and target power
@@ -313,7 +313,7 @@ What survives each kind of failure:
 | Corrupt file | Renamed to `velo.db.corrupt-<ts>`; a new database is created and the error reported. Never deleted. |
 | Database from a newer Velo | Left untouched; the store reports itself unavailable |
 | A migration fails | A copy taken just before, `velo.db.bak-v<N>` (`VACUUM INTO`); each migration runs in its own transaction |
-| Database still down at exit | The journal up to the last successful flush (step 8 of the implementation steps adds a fallback file) |
+| Database still down at exit | Everything: the record goes to a fallback file beside the database (`velo.db.unsaved/`), imported on the next start. If even that file can't be written, the journal up to the last successful flush |
 
 Two more things to watch:
 
@@ -504,7 +504,23 @@ New commands:
      summary plus FTP, pauses, intensities and the same `SeriesDto` as the live recording).
    - The chart became `RecordingChart`, taking only the series; the Workout page and the new
      History page (`/history`: list, delete, and the chart of the one clicked) both use it.
-8. **Optional hardening:**
+8. **Hardening** (done):
    - A fallback JSON file, written with the same codec, when the database is still unavailable
      at exit.
    - `tauri-plugin-single-instance`, so two app instances can't record at once.
+   - As built:
+     - The recorder holds its `UnsavedRecord` (header and record) in a `watch` from the end
+       until the journal has it. `session::shutdown` waits up to `RECORDINGS_LIMIT` (2 s, inside
+       the 3 s exit limit) and hands what is left to a `RecordFallback` (`velo-workout`), which
+       `WorkoutHistory` implements: one file per record in `<db file>.unsaved/`, written to a
+       temporary file, synced and renamed. Beside the file rather than in its folder, so
+       `velo-dev.db` and `velo.db` keep theirs apart.
+     - The file embeds the completed workout v1 and carries its own `format_version`
+       (`codec/unsaved_record.rs`, golden file), since no column holds it.
+     - `recover` imports the files before the journals: a file's record is whole, so it takes
+       the place of its recording's journal; one the database has already finished stays, and
+       the file is removed either way. A file it can't read (a newer format) stays.
+     - A record that hasn't ended by the deadline has no file; its journal is recovered as
+       before.
+     - The single-instance plugin is a desktop-only dependency (pinned to 2.2, which works with
+       the locked Tauri 2.4); a second start focuses the running window.

@@ -47,7 +47,8 @@ Known bugs are tracked in [`../KNOWN_ISSUES.md`](../KNOWN_ISSUES.md). BLE protoc
 ```
 src-tauri/src/
   main.rs                 binary entry, calls app_lib::run()
-  lib.rs                  run(): plugins, manage(), spawn_emitters, Bluetooth init task,
+  lib.rs                  run(): plugins (single-instance first, desktop only), manage(),
+                          spawn_emitters, Bluetooth init task,
                           open_store + database check task, handler list, exit hook (on_exit)
   app/                    the app layer: the only code besides commands/ that uses Tauri
     channels.rs           RideDataChannel, HeartRateChannel, MeasurementChannel (a broadcast
@@ -66,7 +67,8 @@ src-tauri/src/
                           parses it, adds it to the library), select_workout (library ->
                           WorkoutState with the library id and name), start_workout (with a
                           RecorderSetup), stop_running_workout, shutdown (exit hook; also
-                          waits for the workouts' records)
+                          waits up to RECORDINGS_LIMIT (2 s) for the workouts' records and
+                          hands the ones still unsaved to a RecordFallback)
     error.rs              AppError / AppResult, serialized as { kind, message }
     state.rs              Slot<T>: replaceable, possibly-empty service
     events.rs             event name constants
@@ -198,9 +200,12 @@ crates/velo-workout/src/  workouts, Tauri-free and BLE-free
                           a pause/resume/intensity change. A failed call keeps the events for
                           the next one (reported once per streak). On the runner's end, or
                           its channel closing (Stopped), it finishes the record, trying every
-                          RETRY_DELAY (5 s) until the journal takes it
+                          RETRY_DELAY (5 s) until the journal takes it; meanwhile unsaved()
+                          (a watch) holds the UnsavedRecord (header + record). RecordFallback:
+                          a synchronous keep(&UnsavedRecord) for the exit
   testing.rs              (tests and feature `testing`) RecordingSink; MemoryJournal (keeps
-                          events by seq like the database, can fail or stall, logs calls)
+                          events by seq like the database, can fail or stall, logs calls;
+                          as a RecordFallback it keeps what it gets, also while failing)
 
 crates/velo-store/src/    the local SQLite database, Tauri-free and BLE-free; the only code that
                           knows SQL (plan: docs/DATABASE_PLAN.md)
@@ -235,8 +240,17 @@ crates/velo-store/src/    the local SQLite database, Tauri-free and BLE-free; th
                           format left alone; find (by recording id); for the history: list
                           (HistoryEntry from the columns, latest first, no 'recording' rows),
                           get (decodes the record), delete (repeatable, never a 'recording'
-                          row); CompletedWorkoutId, CompletedWorkout
+                          row); CompletedWorkoutId, CompletedWorkout. RecordFallback::keep:
+                          the record as a file beside the database; recover imports those
+                          files first (in place of their journal; one the database has
+                          finished stays) and removes them
+  unsaved_records.rs      UnsavedRecords: the folder `<db file>.unsaved/` (so velo-dev.db and
+                          velo.db keep theirs apart); write (temp file, fsync, rename),
+                          read_all (skips .tmp), remove
   codec/journal.rs        JournalCodec: (t_ms, RecordingEvent), frozen v1
+  codec/unsaved_record.rs UnsavedRecordCodec: a fallback file (recording id, library id, the
+                          completed workout v1), with format_version inside since no column
+                          holds it; frozen v1, golden file
   codec/completed_workout.rs  CompletedWorkoutCodec: WorkoutRecord, frozen v1 (series as one
                           array of times and one of values); intensity.rs, workout.rs: v1
                           parts both embed
@@ -297,12 +311,14 @@ which the app crate turns on in its dev-dependencies.
 
 ## App setup
 
-`lib.rs::run()` (`src-tauri/src/lib.rs:57`) runs once on the main thread:
+`lib.rs::run()` (`src-tauri/src/lib.rs`) runs once on the main thread:
 
 1. `fix_path_env::fix()`: gives a GUI-launched app the user's shell `PATH` (macOS/Linux).
 2. `install_panic_hook()`: panics are logged through `log` before the default hook runs. A panic
    in a spawned task ends only that task.
-3. `tauri::Builder`: plugins `fs`, `shell`, `dialog`, `log` (Debug level, webview + stdout).
+3. `tauri::Builder`: plugins `single-instance` (desktop only, registered first: a second start
+   only focuses the running window and exits, so two instances never record into the same
+   database), `fs`, `shell`, `dialog`, `log` (Debug level, webview + stdout).
 4. `.setup(...)` (runs before any command can be invoked):
    - `manage`s all state (see [App state](#app-state)). `manage_channels` (`app/channels.rs`)
      creates the bounded `mpsc` channels (ride data, heart rate, device info, app errors:
@@ -331,7 +347,9 @@ which the app crate turns on in its dev-dependencies.
 7. `app.run(...)` with the exit hook: on `RunEvent::Exit`, `on_exit` blocks the main thread on
    `session::shutdown` for at most 3 s (`EXIT_TIMEOUT`). It stops the running workout, shuts
    the trainer down with `disconnect = true` (which sends Reset, see below), meanwhile
-   disconnects the heart rate monitor, and then stops discovery. The main thread is outside the runtime there, so `block_on` is allowed.
+   disconnects the heart rate monitor and waits up to 2 s for the records (a record the
+   database didn't take by then goes to a file beside it, `WorkoutHistory`'s `RecordFallback`,
+   imported by the next start's `recover`), and then stops discovery. The main thread is outside the runtime there, so `block_on` is allowed.
 
 Tasks spawned in `setup`, including `spawn_emitters`, use `tauri::async_runtime::spawn`. `setup` runs on the main thread
 outside a tokio context, so `tokio::spawn` would panic there. Everywhere else (commands and the

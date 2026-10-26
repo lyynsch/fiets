@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{interval, sleep, Instant, MissedTickBehavior};
 use uuid::Uuid;
@@ -55,6 +55,16 @@ pub trait RecordingJournal: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 }
 
+/**
+ * Where a record goes when the journal still can't take it as the app exits, so the next start
+ * can recover it. Synchronous: it runs on the way out, with no time to retry.
+ */
+pub trait RecordFallback {
+    type Error: std::error::Error;
+
+    fn keep(&self, unsaved: &UnsavedRecord) -> Result<(), Self::Error>;
+}
+
 /** Where the recorder reports a journal that fails, the first time of each streak */
 pub type JournalErrors<E> = Arc<dyn Fn(E) + Send + Sync>;
 
@@ -76,6 +86,15 @@ pub struct JournalHeader {
     pub workout_name: String,
     /** Unix ms */
     pub started_at: i64,
+}
+
+/**
+ * A finished record the journal hasn't taken yet, with what it is filed under.
+ */
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnsavedRecord {
+    pub header: JournalHeader,
+    pub record: WorkoutRecord,
 }
 
 /**
@@ -135,6 +154,7 @@ pub struct WorkoutRecorder {
     recording_id: RecordingId,
     task: JoinHandle<()>,
     snapshots: Snapshots,
+    unsaved: watch::Receiver<Option<UnsavedRecord>>,
 }
 
 impl RecordingId {
@@ -171,6 +191,7 @@ impl WorkoutRecorder {
         };
         let recording_id = header.recording_id.clone();
         let (snapshot_requests, snapshot_requests_rx) = mpsc::channel(SNAPSHOT_REQUESTS);
+        let (unsaved_tx, unsaved) = watch::channel(None);
         let recorder = Recorder {
             journal,
             header,
@@ -182,6 +203,7 @@ impl WorkoutRecorder {
             begun: false,
             failing: false,
             live_updates: inputs.live_updates.clone(),
+            unsaved: unsaved_tx,
         };
         let task = tokio::spawn(recorder.run(start, inputs, snapshot_requests_rx));
         WorkoutRecorder {
@@ -190,6 +212,7 @@ impl WorkoutRecorder {
             snapshots: Snapshots {
                 requests: snapshot_requests,
             },
+            unsaved,
         }
     }
 
@@ -199,6 +222,14 @@ impl WorkoutRecorder {
 
     pub fn snapshots(&self) -> Snapshots {
         self.snapshots.clone()
+    }
+
+    /**
+     * The record from the workout's end until the journal has it, for a `RecordFallback` when
+     * the app exits before that. None while it records and once it is saved.
+     */
+    pub fn unsaved(&self) -> watch::Receiver<Option<UnsavedRecord>> {
+        self.unsaved.clone()
     }
 
     pub fn is_finished(&self) -> bool {
@@ -249,6 +280,8 @@ struct Recorder<J: RecordingJournal> {
     /** The last journal call failed; the next failure isn't reported again */
     failing: bool,
     live_updates: Option<mpsc::Sender<LiveUpdate>>,
+    /** The record while `finish` hands it to the journal */
+    unsaved: watch::Sender<Option<UnsavedRecord>>,
 }
 
 impl<J: RecordingJournal> Recorder<J> {
@@ -323,7 +356,12 @@ impl<J: RecordingJournal> Recorder<J> {
             self.synced(sync.await);
         }
         let record = self.builder.clone().finish(end, elapsed_ms);
+        self.unsaved.send_replace(Some(UnsavedRecord {
+            header: self.header.clone(),
+            record: record.clone(),
+        }));
         self.finish(&record).await;
+        self.unsaved.send_replace(None);
     }
 
     /**
@@ -719,6 +757,33 @@ mod tests {
 
             let record = journal.record(&id).unwrap();
             assert_eq!(record.recording.series.power_w.values(), [120]);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_record_is_unsaved_from_the_end_until_the_journal_has_it() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            journal.fail(true);
+            let mut test = TestRecorder::start(journal.clone());
+            let unsaved = test.recorder.unsaved();
+            test.measure(power(120)).await;
+            test.wait(1_500).await;
+            assert_eq!(*unsaved.borrow(), None, "still recording");
+
+            test.event(WorkoutEvent::Ended(Phase::Stopped)).await;
+            settle().await;
+            let kept = unsaved.borrow().clone().unwrap();
+            assert_eq!(kept.header.recording_id, *test.recorder.recording_id());
+            assert_eq!(kept.header.workout_name, "Short");
+            assert_eq!(kept.record.end, RecordEnd::Stopped);
+            assert_eq!(kept.record.recording.series.power_w.values(), [120]);
+
+            journal.fail(false);
+            let (journal, id) = test.finished().await;
+            assert_eq!(*unsaved.borrow(), None, "saved");
+            assert_eq!(journal.record(&id), Some(kept.record));
         })
         .await;
     }

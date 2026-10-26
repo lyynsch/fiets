@@ -12,7 +12,7 @@ use std::time::Duration;
 use log::LevelFilter;
 use tauri::{App, AppHandle, Manager, RunEvent};
 use tauri_plugin_log::{self, Target, TargetKind};
-use velo_store::{error::StoreError, Store};
+use velo_store::{error::StoreError, workout_history::WorkoutHistory, Store};
 
 use app::{
     channels::{
@@ -78,7 +78,14 @@ pub fn run() {
     let _ = fix_path_env::fix();
     install_panic_hook();
 
-    let result = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // First, so a second start never opens the database or Bluetooth: it only brings the
+    // running app forward and exits. Two instances would record into the same database.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        focus_main_window(app);
+    }));
+    let result = builder
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
@@ -194,6 +201,25 @@ pub fn run() {
 }
 
 /**
+ * Brings the running app forward when it is started again.
+ */
+#[cfg(desktop)]
+fn focus_main_window(app: &AppHandle) {
+    log::info!("Velo was started again; showing the running one instead.");
+    let Some(window) = app.get_webview_window("main") else {
+        log::warn!("There is no main window to show");
+        return;
+    };
+    let shown = window
+        .unminimize()
+        .and_then(|()| window.show())
+        .and_then(|()| window.set_focus());
+    if let Err(e) = shown {
+        log::warn!("Could not show the main window: {e}");
+    }
+}
+
+/**
  * The store at `DATABASE_FILE` in the app data folder. Without that folder it is unavailable:
  * every call fails, saying why, and the rest of the app works as before.
  */
@@ -242,7 +268,14 @@ fn on_exit(handle: &AppHandle) {
     let trainer = handle.state::<Slot<Trainer>>();
     let heart_rate_monitor = handle.state::<Slot<HeartRateMonitor>>();
     let discovery = handle.state::<Slot<DeviceDiscovery>>();
-    let shutdown = session::shutdown(&workout_state, &trainer, &heart_rate_monitor, &discovery);
+    let history = handle.state::<WorkoutHistory>();
+    let shutdown = session::shutdown(
+        &workout_state,
+        &trainer,
+        &heart_rate_monitor,
+        &discovery,
+        &*history,
+    );
 
     let result = tauri::async_runtime::block_on(tokio::time::timeout(EXIT_TIMEOUT, shutdown));
     if result.is_err() {
