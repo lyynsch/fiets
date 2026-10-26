@@ -77,10 +77,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   a pause on the trainer the page still shows "running": Pause does nothing and Resume is
   disabled. The fix is an event with the runner's `WorkoutStatus`. The same goes for a workout
   that `replace_trainer` (`app/session.rs`) stops because a trainer is connected.
-- **The parser drops blocks it can't read, which shifts the workout.** `WorkoutParser`
-  skips unknown elements (e.g. `MaxEffort`) and blocks with a missing or invalid attribute
-  with only a debug log, and `parse_workout` returns the rest. Every later block then starts
-  earlier than in the file, and the frontend isn't told.
 
 ## Async / lifecycle
 

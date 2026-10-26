@@ -122,7 +122,8 @@ crates/velo-ftms/src/     the FTMS client, Tauri-free (lib.rs: module list)
 
 crates/velo-workout/src/  workouts, Tauri-free and BLE-free
   target.rs               Target: Power(W) or Free; TargetSink: where a workout puts it
-  workout_parser.rs       .zwo-style XML -> Vec<Block>
+  workout_parser.rs       .zwo-style XML -> Vec<Block>; an element it can't read fails the
+                          file with its line (skipping it would move the later blocks)
   plan.rs                 WorkoutPlan: blocks -> segments at absolute offsets
   runner.rs               WorkoutHandle + runner task: state machine on one clock, sets each
                           segment's Target on a TargetSink (the trainer's TargetWriter)
@@ -504,7 +505,10 @@ Velo keeps control.
 
 ```
 parse_workout(file)   WorkoutParser: XML -> Vec<Block> (before taking the lock), stored in
-                      WorkoutState unless a workout is active
+                      WorkoutState unless a workout is active. Warmup and Cooldown are
+                      ramps, MaxEffort a free ride, text events are ignored. Any other
+                      element, or a missing or invalid attribute, fails the file
+                      (UnsupportedBlock / InvalidAttribute, with the line)
 start_workout(ftp)    session::start_workout, holding the trainer slot (see Trainer above):
                       rejects ftp 0, no selected workout, then no trainer, then
                       WorkoutHandle::start(WorkoutPlan::new(blocks, ftp), the trainer's

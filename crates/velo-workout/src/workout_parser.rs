@@ -13,6 +13,14 @@ pub enum WorkoutParserError {
     InvalidXml(#[from] roxmltree::Error),
     #[error("The workout file has no <workout> element.")]
     MissingWorkoutRoot,
+    #[error("Line {line}: Velo can't run <{block}> blocks.")]
+    UnsupportedBlock { block: String, line: u32 },
+    #[error("Line {line}: the {attribute} of <{block}> is missing or invalid.")]
+    InvalidAttribute {
+        block: String,
+        attribute: &'static str,
+        line: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -29,14 +37,15 @@ pub struct WorkoutParser {
 }
 
 /**
- * Takes a workout file path and parses the file into separate blocks
+ * Takes a workout file path and parses the file into separate blocks. A block it can't read
+ * fails the whole file: skipping it would move every later block.
  */
 impl WorkoutParser {
     pub fn new() -> WorkoutParser {
         WorkoutParser {}
-    } 
+    }
 
-    pub fn parse(&self, file_path: &Path) -> Result<Vec<Block>, WorkoutParserError>  {
+    pub fn parse(&self, file_path: &Path) -> Result<Vec<Block>, WorkoutParserError> {
         let file_content = fs::read_to_string(file_path)?;
         let doc = Document::parse(&file_content)?;
 
@@ -44,93 +53,103 @@ impl WorkoutParser {
     }
 
     fn get_workout_blocks(&self, document: &Document) -> Result<Vec<Block>, WorkoutParserError> {
-        let Some(workout_root) = document.descendants().find(|node| node.has_tag_name("workout")) else {
+        let Some(workout_root) = document
+            .descendants()
+            .find(|node| node.has_tag_name("workout"))
+        else {
             return Err(WorkoutParserError::MissingWorkoutRoot);
         };
 
         let mut res: Vec<Block> = vec![];
-        for block in workout_root.children() {
-            if !block.is_element() {
-                log::debug!(target: &LOGGER_TARGET, "Skipping invalid element {:?}", block);
-                continue;
-            }
-
-            let name = block.tag_name().name();
-
-            match name {
-                "SteadyState"=> {
-                    let duration = self.get_attr::<u64>(&block, "Duration");
-                    let power = self.get_attr::<f64>(&block, "Power");
-
-                    if let (Some(duration), Some(power)) = (duration, power) {
-                        log::debug!(target: &LOGGER_TARGET, "Add SteadyState");
-                        res.push(Block::SteadyState { duration_ms: WorkoutParser::sec_to_ms(duration), power })
-                    }
-                }
-                // Zwift's Warmup and Cooldown are ramps too, from PowerLow to PowerHigh in either
-                // direction.
-                "Ramp" | "Warmup" | "Cooldown" => {
-                    let duration = self.get_attr::<u64>(&block, "Duration");
-                    let power_low = self.get_attr::<f64>(&block, "PowerLow");
-                    let power_high = self.get_attr::<f64>(&block, "PowerHigh");
-
-                    if let (Some(duration), Some(power_low), Some(power_high)) = (duration, power_low, power_high) {
-                        log::debug!(target: &LOGGER_TARGET, "Add {name} as Ramp");
-                        res.push(Block::Ramp { 
-                            duration_ms: WorkoutParser::sec_to_ms(duration), 
-                            power_low, 
-                            power_high 
-                        })
-                    }
-                }
-                "IntervalsT" => {
-                    let repeat = self.get_attr::<u8>(&block, "Repeat");
-                    let on_duration = self.get_attr::<u64>(&block, "OnDuration");
-                    let on_power = self.get_attr::<f64>(&block, "OnPower");
-                    let off_duration = self.get_attr::<u64>(&block, "OffDuration");
-                    let off_power = self.get_attr::<f64>(&block, "OffPower");
-
-                    if let (Some(repeat), Some(on_duration), Some(on_power), Some(off_duration), Some(off_power)) =
-                        (repeat, on_duration, on_power, off_duration, off_power)
-                    {
-                        log::debug!(target: &LOGGER_TARGET, "Add IntervalsT");
-                        res.push(Block::Interval { 
-                            repeat, 
-                            on_power, 
-                            on_duration_ms: WorkoutParser::sec_to_ms(on_duration), 
-                            off_power, 
-                            off_duration_ms: WorkoutParser::sec_to_ms(off_duration) 
-                        });
-                    }
-                }
-                "FreeRide" => {
-                    let duration = self.get_attr::<u64>(&block, "Duration");
-
-                    if let Some(duration) = duration {
-                        log::debug!(target: &LOGGER_TARGET, "Add FreeRide");
-                        res.push(Block::FreeRide { duration_ms: WorkoutParser::sec_to_ms(duration) })
-                    }
-                }
-                "textevent" => {
-                    // todo
-                }
-                _ => {
-                    log::debug!(target: &LOGGER_TARGET, "Unknown node: {}. Skipping", name);
-                }
+        for node in workout_root.children().filter(Node::is_element) {
+            let element = BlockElement { document, node };
+            if let Some(block) = element.block()? {
+                log::debug!(target: &LOGGER_TARGET, "Add {} as {block:?}", element.name());
+                res.push(block);
             }
         }
 
         log::debug!(target: &LOGGER_TARGET, "Found {} workout blocks", res.len());
         Ok(res)
     }
+}
 
-    fn get_attr<T>(&self, n: &Node, attr: &str) -> Option<T> where T: FromStr {
-        n.attribute(attr)?.parse::<T>().ok()
+/**
+ * A child element of <workout>. Its errors say which element and line.
+ */
+struct BlockElement<'a, 'input> {
+    document: &'a Document<'input>,
+    node: Node<'a, 'input>,
+}
+
+impl BlockElement<'_, '_> {
+    /**
+     * The block, None for elements that take no time (text events).
+     */
+    fn block(&self) -> Result<Option<Block>, WorkoutParserError> {
+        let block = match self.name() {
+            "SteadyState" => Block::SteadyState {
+                duration_ms: self.duration_ms("Duration")?,
+                power: self.attr("Power")?,
+            },
+            // Zwift's Warmup and Cooldown are ramps too, from PowerLow to PowerHigh in either
+            // direction.
+            "Ramp" | "Warmup" | "Cooldown" => Block::Ramp {
+                duration_ms: self.duration_ms("Duration")?,
+                power_low: self.attr("PowerLow")?,
+                power_high: self.attr("PowerHigh")?,
+            },
+            "IntervalsT" => Block::Interval {
+                repeat: self.attr("Repeat")?,
+                on_duration_ms: self.duration_ms("OnDuration")?,
+                on_power: self.attr("OnPower")?,
+                off_duration_ms: self.duration_ms("OffDuration")?,
+                off_power: self.attr("OffPower")?,
+            },
+            "FreeRide" => Block::FreeRide {
+                duration_ms: self.duration_ms("Duration")?,
+            },
+            // An all-out effort has no target, like a free ride.
+            "MaxEffort" => Block::FreeRide {
+                duration_ms: self.duration_ms("Duration")?,
+            },
+            "textevent" => return Ok(None),
+            other => {
+                return Err(WorkoutParserError::UnsupportedBlock {
+                    block: other.to_owned(),
+                    line: self.line(),
+                })
+            }
+        };
+        Ok(Some(block))
     }
 
-    fn sec_to_ms(sec: u64) -> u64 {
-        // The value comes from an untrusted file, so a huge one must not overflow.
-        sec.saturating_mul(1_000)
+    fn name(&self) -> &str {
+        self.node.tag_name().name()
+    }
+
+    fn line(&self) -> u32 {
+        self.document.text_pos_at(self.node.range().start).row
+    }
+
+    fn attr<T: FromStr>(&self, attribute: &'static str) -> Result<T, WorkoutParserError> {
+        self.node
+            .attribute(attribute)
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| WorkoutParserError::InvalidAttribute {
+                block: self.name().to_owned(),
+                attribute,
+                line: self.line(),
+            })
+    }
+
+    /**
+     * A duration in s, in ms. The value comes from an untrusted file, so a huge one saturates
+     * instead of overflowing.
+     */
+    fn duration_ms(&self, attribute: &'static str) -> Result<u64, WorkoutParserError> {
+        let seconds: u64 = self.attr(attribute)?;
+        Ok(seconds.saturating_mul(1_000))
     }
 }
 
@@ -223,33 +242,44 @@ mod tests {
     }
 
     #[test]
-    fn a_block_with_a_missing_or_invalid_attribute_is_skipped() {
-        for block in [
-            r#"<SteadyState Power="0.8"/>"#,
-            r#"<SteadyState Duration="60"/>"#,
-            r#"<SteadyState Duration="-60" Power="0.8"/>"#,
-            r#"<SteadyState Duration="1.5" Power="0.8"/>"#,
-            r#"<SteadyState Duration="60" Power="high"/>"#,
-            r#"<Ramp Duration="60" PowerLow="0.5"/>"#,
-            r#"<Warmup Duration="60" PowerHigh="0.5"/>"#,
-            r#"<Cooldown PowerLow="0.5" PowerHigh="0.3"/>"#,
-            r#"<IntervalsT Repeat="3" OnDuration="30" OffDuration="30" OnPower="1"/>"#,
-            r#"<IntervalsT OnDuration="30" OffDuration="30" OnPower="1" OffPower="0.5"/>"#,
-            r#"<FreeRide Duration=""/>"#,
+    fn a_missing_or_invalid_attribute_is_an_error_naming_it() {
+        for (block, name, missing) in [
+            (r#"<SteadyState Power="0.8"/>"#, "SteadyState", "Duration"),
+            (r#"<SteadyState Duration="60"/>"#, "SteadyState", "Power"),
+            (r#"<SteadyState Duration="-60" Power="0.8"/>"#, "SteadyState", "Duration"),
+            (r#"<SteadyState Duration="1.5" Power="0.8"/>"#, "SteadyState", "Duration"),
+            (r#"<SteadyState Duration="60" Power="high"/>"#, "SteadyState", "Power"),
+            (r#"<Ramp Duration="60" PowerLow="0.5"/>"#, "Ramp", "PowerHigh"),
+            (r#"<Warmup Duration="60" PowerHigh="0.5"/>"#, "Warmup", "PowerLow"),
+            (r#"<Cooldown PowerLow="0.5" PowerHigh="0.3"/>"#, "Cooldown", "Duration"),
+            (r#"<IntervalsT Repeat="3" OnDuration="30" OffDuration="30" OnPower="1"/>"#, "IntervalsT", "OffPower"),
+            (r#"<IntervalsT OnDuration="30" OffDuration="30" OnPower="1" OffPower="0.5"/>"#, "IntervalsT", "Repeat"),
+            (r#"<FreeRide Duration=""/>"#, "FreeRide", "Duration"),
+            (r#"<MaxEffort/>"#, "MaxEffort", "Duration"),
         ] {
-            let blocks = parse(&format!(r#"{block}<FreeRide Duration="1"/>"#));
+            let error = parse_error(&format!(r#"<FreeRide Duration="1"/>{block}"#));
 
-            assert_eq!(blocks, vec![Block::FreeRide { duration_ms: 1_000 }], "{block}");
+            assert!(
+                matches!(
+                    &error,
+                    WorkoutParserError::InvalidAttribute { block, attribute, line: 1 }
+                        if block == name && *attribute == missing
+                ),
+                "{block}: {error:?}"
+            );
         }
     }
 
     #[test]
-    fn a_repeat_that_does_not_fit_u8_is_skipped() {
-        let blocks = parse(
+    fn a_repeat_that_does_not_fit_u8_is_an_error() {
+        let error = parse_error(
             r#"<IntervalsT Repeat="300" OnDuration="30" OffDuration="30" OnPower="1" OffPower="0.5"/>"#,
         );
 
-        assert_eq!(blocks, vec![]);
+        assert_eq!(
+            error.to_string(),
+            "Line 1: the Repeat of <IntervalsT> is missing or invalid."
+        );
     }
 
     #[test]
@@ -282,14 +312,30 @@ mod tests {
     }
 
     #[test]
-    fn text_events_and_unknown_elements_are_ignored() {
+    fn text_events_are_ignored_and_a_max_effort_is_a_free_ride() {
         let blocks = parse(
             r#"<textevent timeoffset="0" message="Go"/>
                <MaxEffort Duration="20"/>
                <SteadyState Duration="60" Power="0.8"/>"#,
         );
 
-        assert_eq!(blocks, vec![Block::SteadyState { duration_ms: 60_000, power: 0.8 }]);
+        assert_eq!(
+            blocks,
+            vec![
+                Block::FreeRide { duration_ms: 20_000 },
+                Block::SteadyState { duration_ms: 60_000, power: 0.8 },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unknown_block_is_an_error_with_its_line() {
+        let error = parse_error(
+            r#"<SteadyState Duration="60" Power="0.8"/>
+               <SolidState Duration="60" Power="0.8"/>"#,
+        );
+
+        assert_eq!(error.to_string(), "Line 2: Velo can't run <SolidState> blocks.");
     }
 
     #[test]
@@ -325,9 +371,17 @@ mod tests {
      * Parses `blocks` as the content of a workout's <workout> element.
      */
     fn parse(blocks: &str) -> Vec<Block> {
+        try_parse(blocks).unwrap()
+    }
+
+    fn parse_error(blocks: &str) -> WorkoutParserError {
+        try_parse(blocks).unwrap_err()
+    }
+
+    fn try_parse(blocks: &str) -> Result<Vec<Block>, WorkoutParserError> {
         let xml = format!("<workout_file><workout>{blocks}</workout></workout_file>");
         let doc = Document::parse(&xml).unwrap();
-        WorkoutParser::new().get_workout_blocks(&doc).unwrap()
+        WorkoutParser::new().get_workout_blocks(&doc)
     }
 
     fn sample_path() -> std::path::PathBuf {
