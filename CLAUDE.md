@@ -45,7 +45,7 @@ src-tauri/src/
                    connect_trainer, replace_trainer, connect_heart_rate_monitor,
                    replace_heart_rate_monitor, stop_running_workout, shutdown),
                    error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>),
-                   events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICE_INFO,
+                   events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS)
   commands/        #[tauri::command]s: device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor), trainer.rs (POC set_target_power), workout.rs
@@ -54,10 +54,9 @@ src-tauri/src/
   bluetooth/       BLE discovery/connection (DeviceContext), adapter_state.rs (BluetoothStatus
                    on/off/unknown/unavailable/unauthorized, followed by a DeviceContext task
                    that also restarts the scan when Bluetooth comes back on),
-                   fms_provider.rs (discovery of FTMS indoor bikes
-                   and heart rate monitors as DiscoveredDevice { kind, info }, on top of a
-                   DeviceEventSource:
-                   DeviceContext in the app), testing.rs
+                   discovery.rs (DeviceDiscovery of FTMS indoor bikes and heart rate
+                   monitors as DiscoveredDevice { kind, info }, on top of a
+                   DeviceEventSource: DeviceContext in the app), testing.rs
                    (FakeDeviceEvents, tests only)
   ride/            RideDataProvider (streams IndoorBikeData -> RideData via mpsc channel),
                    RideController (sets target power through the FMS control point),
@@ -102,7 +101,7 @@ src/
 Data flow: frontend `invoke`s a command (`commands/`), which reads services from `tauri::State`
 and leaves orchestration across services (connecting, setting up or replacing the trainer) to
 `app/session.rs`. Everything is managed once in `setup`. Services that may be missing or replaced live in a `Slot<T>`:
-`DeviceContext` and `FmsProvider` (created on first use, retried if Bluetooth is unavailable),
+`DeviceContext` and `DeviceDiscovery` (created on first use, retried if Bluetooth is unavailable),
 `Trainer` (set by `connect_to_device`, the only record of the connected trainer) and
 `HeartRateMonitor` (set by `connect_to_heart_rate_monitor`, the same for the monitor).
 Streaming data goes through tokio `mpsc` channels (the Bluetooth status through a `watch`,
@@ -132,7 +131,7 @@ Tauri.
   (`bluetooth/adapter_state.rs`), the session (`app/session.rs`: connecting, replacing and
   shutting down the trainer and the heart rate monitor, against `FakePeripheral` and a fake
   `DeviceConnector`), the heart rate monitor (`ride/heart_rate_monitor.rs`), discovery
-  (`FmsProvider` against `bluetooth::testing::FakeDeviceEvents`), the FTMS protocol
+  (`DeviceDiscovery` against `bluetooth::testing::FakeDeviceEvents`), the FTMS protocol
   (`crates/velo-ftms`: Indoor Bike Data, control point payloads/responses, status,
   advertisement, byte helpers), and the Heart Rate Service (measurement parser,
   `HeartRateService` against `FakePeripheral`). Control point behaviour is tested against

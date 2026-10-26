@@ -18,12 +18,12 @@ use app::{
     session::{self, get_or_create_context},
     state::Slot,
 };
-use bluetooth::{device_context::DeviceContext, fms_provider::FmsProvider};
+use bluetooth::{device_context::DeviceContext, discovery::DeviceDiscovery};
 use commands::{
     device::{
         connect_to_device, connect_to_heart_rate_monitor, disconnect_from_device,
         disconnect_from_heart_rate_monitor, get_bluetooth_status, get_connected_fms_device,
-        get_fms_devices, start_fms_device_listener, stop_fms_device_listener,
+        get_devices, start_device_discovery, stop_device_discovery,
     },
     trainer::set_target_power,
     workout::{
@@ -78,7 +78,7 @@ pub fn run() {
             // Services that can be missing (no Bluetooth adapter, no trainer yet) or replaced
             // live in slots, so commands return an AppError instead of panicking.
             app.manage(Slot::<DeviceContext>::default());
-            app.manage(Slot::<FmsProvider>::default());
+            app.manage(Slot::<DeviceDiscovery>::default());
             app.manage(Slot::<Trainer>::default());
             app.manage(Slot::<HeartRateMonitor>::default());
 
@@ -105,15 +105,15 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_bluetooth_status,
-            get_fms_devices,
+            get_devices,
             set_target_power,
             connect_to_device,
             disconnect_from_device,
             connect_to_heart_rate_monitor,
             disconnect_from_heart_rate_monitor,
             get_connected_fms_device,
-            start_fms_device_listener,
-            stop_fms_device_listener,
+            start_device_discovery,
+            stop_device_discovery,
             parse_workout,
             start_workout,
             stop_workout,
@@ -149,13 +149,8 @@ fn on_exit(handle: &AppHandle) {
     let workout_state = handle.state::<WorkoutState>();
     let trainer = handle.state::<Slot<Trainer>>();
     let heart_rate_monitor = handle.state::<Slot<HeartRateMonitor>>();
-    let fms_provider = handle.state::<Slot<FmsProvider>>();
-    let shutdown = session::shutdown(
-        &workout_state,
-        &trainer,
-        &heart_rate_monitor,
-        &fms_provider,
-    );
+    let discovery = handle.state::<Slot<DeviceDiscovery>>();
+    let shutdown = session::shutdown(&workout_state, &trainer, &heart_rate_monitor, &discovery);
 
     let result = tauri::async_runtime::block_on(tokio::time::timeout(EXIT_TIMEOUT, shutdown));
     if result.is_err() {

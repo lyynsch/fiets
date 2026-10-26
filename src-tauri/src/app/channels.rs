@@ -5,7 +5,7 @@ use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::sync::watch;
 
 use crate::{
-    bluetooth::{dto::BluetoothStatus, fms_provider::DiscoveredDevice},
+    bluetooth::{discovery::DiscoveredDevice, dto::BluetoothStatus},
     ride::{
         ride_data::{HeartRateData, RideData},
         target::ErrorSink,
@@ -25,7 +25,7 @@ pub struct HeartRateChannel {
     pub sender: Sender<HeartRateData>,
 }
 
-pub struct DeviceInfoChannel {
+pub struct DiscoveredDeviceChannel {
     pub sender: Sender<DiscoveredDevice>,
 }
 
@@ -51,7 +51,7 @@ pub struct BluetoothStatusChannel {
 pub struct Receivers {
     pub ride_data: Receiver<RideData>,
     pub heart_rate: Receiver<HeartRateData>,
-    pub device_info: Receiver<DiscoveredDevice>,
+    pub discovered: Receiver<DiscoveredDevice>,
     pub app_errors: Receiver<AppError>,
     pub bluetooth_status: watch::Receiver<BluetoothStatus>,
 }
@@ -77,7 +77,7 @@ impl AppErrorChannel {
 pub fn manage_channels(app: &App) -> Receivers {
     let (ride_data_sender, ride_data) = channel::<RideData>(32);
     let (heart_rate_sender, heart_rate) = channel::<HeartRateData>(32);
-    let (device_info_sender, device_info) = channel::<DiscoveredDevice>(32);
+    let (discovered_sender, discovered) = channel::<DiscoveredDevice>(32);
     let (app_error_sender, app_errors) = channel::<AppError>(32);
     let (bluetooth_status_sender, bluetooth_status) = watch::channel(BluetoothStatus::Unknown);
 
@@ -87,8 +87,8 @@ pub fn manage_channels(app: &App) -> Receivers {
     app.manage(HeartRateChannel {
         sender: heart_rate_sender,
     });
-    app.manage(DeviceInfoChannel {
-        sender: device_info_sender,
+    app.manage(DiscoveredDeviceChannel {
+        sender: discovered_sender,
     });
     app.manage(AppErrorChannel {
         sender: app_error_sender,
@@ -100,7 +100,7 @@ pub fn manage_channels(app: &App) -> Receivers {
     Receivers {
         ride_data,
         heart_rate,
-        device_info,
+        discovered,
         app_errors,
         bluetooth_status,
     }

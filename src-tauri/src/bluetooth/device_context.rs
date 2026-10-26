@@ -469,7 +469,7 @@ impl DeviceConnector for DeviceContext {
 }
 
 /**
- * The adapter's discovery events, for `FmsProvider`: `DeviceContext` in the app, a fake in
+ * The adapter's discovery events, for `DeviceDiscovery`: `DeviceContext` in the app, a fake in
  * tests.
  */
 #[async_trait]

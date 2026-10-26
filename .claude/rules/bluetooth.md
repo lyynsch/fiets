@@ -243,7 +243,7 @@ aren't in the repo either.
 ## Where this lives in the code
 
 The protocol is the `velo-ftms` crate (`crates/velo-ftms/src/`, Tauri-free). FTMS discovery
-(`src-tauri/src/bluetooth/fms_provider.rs`) and `RideController` (`src-tauri/src/ride/`) use it.
+(`src-tauri/src/bluetooth/discovery.rs`) and `RideController` (`src-tauri/src/ride/`) use it.
 
 - Control point: `ControlPointCommand` (typed parameters, `to_payload`) and response parsing in
   `control_point.rs`. `ControlPointClient` (`control_point_client.rs`) implements the

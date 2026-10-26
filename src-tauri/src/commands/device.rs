@@ -3,20 +3,21 @@ use tauri::State;
 use crate::{
     app::{
         channels::{
-            AppErrorChannel, BluetoothStatusChannel, DeviceInfoChannel, HeartRateChannel,
+            AppErrorChannel, BluetoothStatusChannel, DiscoveredDeviceChannel, HeartRateChannel,
             RideDataChannel,
         },
         error::{AppError, AppResult},
         session::{
-            connect_heart_rate_monitor, connect_trainer, connected_devices, get_or_create_provider,
-            get_usable_context, replace_heart_rate_monitor, replace_trainer,
+            connect_heart_rate_monitor, connect_trainer, connected_devices,
+            get_or_create_discovery, get_usable_context, replace_heart_rate_monitor,
+            replace_trainer,
         },
         state::Slot,
     },
     bluetooth::{
         device_context::{device_info, DeviceContext},
+        discovery::{find_usable_devices, DeviceDiscovery, DiscoveredDevice},
         dto::{BluetoothDevice, BluetoothStatus, DeviceKind},
-        fms_provider::{find_fms_devices, DiscoveredDevice, FmsProvider},
     },
     ride::{heart_rate_monitor::HeartRateMonitor, trainer::Trainer, workout::WorkoutState},
 };
@@ -37,15 +38,15 @@ pub async fn get_bluetooth_status(
  * Scans briefly and lists the indoor bikes and heart rate monitors found, like discovery does
  */
 #[tauri::command(async)]
-pub async fn get_fms_devices(
+pub async fn get_devices(
     device_context: State<'_, Slot<DeviceContext>>,
     bluetooth_status: State<'_, BluetoothStatusChannel>,
     trainer: State<'_, Slot<Trainer>>,
     heart_rate_monitor: State<'_, Slot<HeartRateMonitor>>,
 ) -> AppResult<Vec<BluetoothDevice>> {
-    log::info!(target: &LOGGER_TARGET, "Start getting FMS devices");
+    log::info!(target: &LOGGER_TARGET, "Start getting devices");
     let device_context = get_usable_context(&device_context, &bluetooth_status).await?;
-    let devices = find_fms_devices(&device_context).await?;
+    let devices = find_usable_devices(&device_context).await?;
 
     // After the scan, which takes a while, so the devices are the current ones.
     let connected = connected_devices(&trainer, &heart_rate_monitor).await;
@@ -61,34 +62,32 @@ pub async fn get_fms_devices(
 }
 
 /**
- * Start device event listener
+ * Starts discovery: every trainer and heart rate monitor found comes as DEVICES_UPDATED, until
+ * `stop_device_discovery`.
  */
 #[tauri::command(async)]
-pub async fn start_fms_device_listener(
-    device_info: State<'_, DeviceInfoChannel>,
-    fms_provider: State<'_, Slot<FmsProvider>>,
+pub async fn start_device_discovery(
+    discovered: State<'_, DiscoveredDeviceChannel>,
+    discovery: State<'_, Slot<DeviceDiscovery>>,
     device_context: State<'_, Slot<DeviceContext>>,
     bluetooth_status: State<'_, BluetoothStatusChannel>,
 ) -> AppResult<()> {
-    log::info!(target: &LOGGER_TARGET, "Start FMS listener");
-    let fms_provider =
-        get_or_create_provider(&fms_provider, &device_context, &bluetooth_status).await?;
-    fms_provider
-        .start_fms_discovery(device_info.sender.clone())
-        .await?;
+    log::info!(target: &LOGGER_TARGET, "Starting device discovery");
+    let discovery = get_or_create_discovery(&discovery, &device_context, &bluetooth_status).await?;
+    discovery.start(discovered.sender.clone()).await?;
 
-    log::debug!(target: &LOGGER_TARGET, "FMS discovery started");
+    log::debug!(target: &LOGGER_TARGET, "Device discovery started");
     Ok(())
 }
 
 /**
- * Stop device event listener
+ * Stops discovery. Does nothing while it isn't running.
  */
 #[tauri::command(async)]
-pub async fn stop_fms_device_listener(fms_provider: State<'_, Slot<FmsProvider>>) -> AppResult<()> {
-    log::info!(target: &LOGGER_TARGET, "Stop FMS listener");
-    if let Some(fms_provider) = fms_provider.get().await {
-        fms_provider.stop_fms_discovery().await;
+pub async fn stop_device_discovery(discovery: State<'_, Slot<DeviceDiscovery>>) -> AppResult<()> {
+    log::info!(target: &LOGGER_TARGET, "Stopping device discovery");
+    if let Some(discovery) = discovery.get().await {
+        discovery.stop().await;
     }
     Ok(())
 }

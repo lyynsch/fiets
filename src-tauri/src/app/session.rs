@@ -9,9 +9,9 @@ use crate::{
             disconnect_best_effort, try_create_context, DeviceConnector, DeviceContext,
             DeviceEventSource,
         },
+        discovery::DeviceDiscovery,
         dto::BluetoothStatus,
         error::BluetoothError,
-        fms_provider::FmsProvider,
     },
     ride::{
         connected_devices::ConnectedDevices,
@@ -69,22 +69,22 @@ pub async fn get_usable_context(
 }
 
 /**
- * Returns the FMS provider, creating it (and the device context it needs) on first use. Fails
+ * Returns device discovery, creating it (and the device context it needs) on first use. Fails
  * like `get_usable_context` while Bluetooth is off or not allowed.
  */
-pub async fn get_or_create_provider(
-    slot: &Slot<FmsProvider>,
+pub async fn get_or_create_discovery(
+    slot: &Slot<DeviceDiscovery>,
     device_context: &Slot<DeviceContext>,
     status: &BluetoothStatusChannel,
-) -> AppResult<FmsProvider> {
-    let provider = slot
+) -> AppResult<DeviceDiscovery> {
+    let discovery = slot
         .get_or_try_init(|| async {
             let device_context = get_or_create_context(device_context, status).await?;
-            Ok::<_, AppError>(FmsProvider::new(device_context))
+            Ok::<_, AppError>(DeviceDiscovery::new(device_context))
         })
         .await?;
     check_usable(*status.sender.borrow())?;
-    Ok(provider)
+    Ok(discovery)
 }
 
 /**
@@ -277,15 +277,15 @@ pub async fn shutdown<P: GattPeripheral, E: DeviceEventSource>(
     workout_state: &WorkoutState,
     trainer: &Slot<Trainer<P>>,
     heart_rate_monitor: &Slot<HeartRateMonitor<P>>,
-    fms_provider: &Slot<FmsProvider<E>>,
+    discovery: &Slot<DeviceDiscovery<E>>,
 ) {
     // At the same time, to stay within the exit hook's limit.
     tokio::join!(
         replace_trainer(trainer, workout_state, None),
         replace_heart_rate_monitor(heart_rate_monitor, None),
     );
-    if let Some(fms_provider) = fms_provider.get().await {
-        fms_provider.stop_fms_discovery().await;
+    if let Some(discovery) = discovery.get().await {
+        discovery.stop().await;
     }
     log::info!(target: &LOGGER_TARGET, "Session shut down.");
 }
@@ -613,13 +613,10 @@ mod tests {
     async fn shutdown_stops_discovery() {
         guard(async {
             let events = FakeDeviceEvents::new();
-            let provider = FmsProvider::new(events.clone());
-            provider
-                .start_fms_discovery(mpsc::channel(8).0)
-                .await
-                .unwrap();
+            let started = DeviceDiscovery::new(events.clone());
+            started.start(mpsc::channel(8).0).await.unwrap();
             let discovery = Slot::default();
-            discovery.replace(Some(provider)).await;
+            discovery.replace(Some(started)).await;
             let no_trainer = Slot::<Trainer<FakePeripheral>>::default();
 
             shutdown(
@@ -881,7 +878,7 @@ mod tests {
             .unwrap()
     }
 
-    fn no_discovery() -> Slot<FmsProvider<FakeDeviceEvents>> {
+    fn no_discovery() -> Slot<DeviceDiscovery<FakeDeviceEvents>> {
         Slot::default()
     }
 

@@ -78,7 +78,7 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## Discovery and connecting
 
-- **Discovered devices are never removed from the list.** The DEVICE_INFO emitter's
+- **Discovered devices are never removed from the list.** The DEVICES_UPDATED emitter's
   `DeviceList` (`follow_devices`, `app/emitters.rs`) only adds and updates devices, also across
   a stop and restart of discovery. A trainer that was switched off stays listed, and connecting
   to it runs into the connect timeout. What btleplug 0.11 reports (from its source, not
@@ -121,7 +121,7 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 - **Discovery can look started after the adapter's event stream ended.** Found by reading
   the code. Whether btleplug's `central.events()` stream ever ends (e.g. when bluetoothd
   restarts) isn't verified. If it does, the central event loop (task 5) stops, but
-  `DeviceContext::service_data_subs` still holds the provider's sender, so the FMS filter
-  (task 6) never sees its channel close. `FmsProvider`'s token stays set, and
-  `start_fms_device_listener` returns `Ok` without scanning until
-  `stop_fms_device_listener` runs.
+  `DeviceContext::service_data_subs` still holds discovery's sender, so the discovery filter
+  (task 6) never sees its channel close. `DeviceDiscovery`'s token stays set, and
+  `start_device_discovery` returns `Ok` without scanning until
+  `stop_device_discovery` runs.

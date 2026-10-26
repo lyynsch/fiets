@@ -1,6 +1,6 @@
 use std::fmt::Display;
 
-use super::fms_provider::DiscoveredDevice;
+use super::discovery::DiscoveredDevice;
 
 const UNKNOWN_DEVICE_NAME: &str = "unknown device";
 

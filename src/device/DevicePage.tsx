@@ -24,20 +24,20 @@ export const DevicePage = () => {
     }
 
     isScanning.current = true;
-    invoke('start_fms_device_listener')
+    invoke('start_device_discovery')
       .then(() => console.log('Started device listener'))
       .catch((e) => showError('Failed to start listening', e))
       .finally(() => (isScanning.current = false));
   }, []);
 
   const stopScanning = useCallback(() => {
-    invoke('stop_fms_device_listener')
+    invoke('stop_device_discovery')
       .then(() => 'Stopped device listener')
       .catch((e) => showError('Failed to stop listening', e));
   }, []);
 
   const getDevices = useCallback(() => {
-    invoke<BluetoothDevice[]>('get_fms_devices')
+    invoke<BluetoothDevice[]>('get_devices')
       .then((d) => {
         setDevices(d);
         console.log('devices', d);
@@ -74,7 +74,7 @@ export const DevicePage = () => {
     invoke('disconnect_from_heart_rate_monitor').catch((e) => showError('Failed to disconnect', e));
   }, []);
 
-  useTauriEvent<BluetoothDevice[]>('fms_devices_updated', (updated) => {
+  useTauriEvent<BluetoothDevice[]>('devices_updated', (updated) => {
     console.log(JSON.stringify(updated));
     setDevices(updated);
   });

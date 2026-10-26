@@ -10,14 +10,14 @@ use crate::bluetooth::device_context::{DeviceContext, DeviceEventSource, DeviceI
 use crate::bluetooth::dto::DeviceKind;
 use crate::bluetooth::error::BluetoothError;
 
-static FMS_LOGGER_TARGET: &str = "FMS PROVIDER";
+static LOGGER_TARGET: &str = "Discovery";
 
 /**
  * Discovery: passes on the devices Velo can use among those `events` reports, FTMS indoor bikes
  * and heart rate monitors (see `DiscoveredDevice::classify`).
  */
 #[derive(Debug, Clone)]
-pub struct FmsProvider<E: DeviceEventSource = DeviceContext> {
+pub struct DeviceDiscovery<E: DeviceEventSource = DeviceContext> {
     events: E,
     // Set while discovery runs. Held for the whole start and stop, so a stop waits for a start
     // in progress instead of finding no token and leaving the scan on.
@@ -33,15 +33,15 @@ pub struct DiscoveredDevice<Id = PeripheralId> {
     pub info: DeviceInfo<Id>,
 }
 
-impl<E: DeviceEventSource> FmsProvider<E> {
-    pub fn new(events: E) -> FmsProvider<E> {
-        FmsProvider {
+impl<E: DeviceEventSource> DeviceDiscovery<E> {
+    pub fn new(events: E) -> DeviceDiscovery<E> {
+        DeviceDiscovery {
             events,
             token: Arc::new(Mutex::new(None)),
         }
     }
 
-    pub async fn start_fms_discovery(
+    pub async fn start(
         &self,
         device_event_handler: Sender<DiscoveredDevice<E::Id>>,
     ) -> Result<(), BluetoothError> {
@@ -49,23 +49,23 @@ impl<E: DeviceEventSource> FmsProvider<E> {
         // each bounded by `DeviceContext`.
         let mut token_opt = self.token.lock().await;
         if token_opt.is_some() {
-            log::debug!(target: &FMS_LOGGER_TARGET, "Token already set, already scanning");
+            log::debug!(target: &LOGGER_TARGET, "Token already set, already scanning");
             return Ok(());
         }
-        log::debug!(target: &FMS_LOGGER_TARGET, "Got token");
+        log::debug!(target: &LOGGER_TARGET, "Got token");
 
         let token = CancellationToken::new();
 
         let (tx, mut rx) = channel::<DeviceInfo<E::Id>>(32);
-        log::debug!(target: &FMS_LOGGER_TARGET, "Created channel");
+        log::debug!(target: &LOGGER_TARGET, "Created channel");
 
         self.events
-            .add_listener(String::from("fms_provider"), tx)
+            .add_listener(String::from("discovery"), tx)
             .await;
-        log::debug!(target: &FMS_LOGGER_TARGET, "Added sender");
+        log::debug!(target: &LOGGER_TARGET, "Added sender");
 
         if let Err(e) = self.events.start_listening().await {
-            log::debug!(target: &FMS_LOGGER_TARGET, "Failed to start FMS discovery. {:?}", e);
+            log::debug!(target: &LOGGER_TARGET, "Failed to start discovery. {:?}", e);
             return Err(e);
         }
         *token_opt = Some(token.clone());
@@ -80,28 +80,28 @@ impl<E: DeviceEventSource> FmsProvider<E> {
                 let Some(device_info) = device_info else {
                     break;
                 };
-                log::debug!(target: &FMS_LOGGER_TARGET, "Got device info {:?}", device_info);
+                log::debug!(target: &LOGGER_TARGET, "Got device info {:?}", device_info);
 
                 if let Some(device) = DiscoveredDevice::classify(device_info) {
-                    log::info!(target: &FMS_LOGGER_TARGET, "Found {:?} {:?}", device.kind, device.info.id);
+                    log::info!(target: &LOGGER_TARGET, "Found {:?} {:?}", device.kind, device.info.id);
                     if let Err(e) = device_event_handler.try_send(device) {
-                        log::warn!(target: &FMS_LOGGER_TARGET, "Dropping device info: {e}");
+                        log::warn!(target: &LOGGER_TARGET, "Dropping device info: {e}");
                     }
                 }
             }
-            log::debug!(target: &FMS_LOGGER_TARGET, "Scanning was cancelled");
+            log::debug!(target: &LOGGER_TARGET, "Scanning was cancelled");
         });
 
         Ok(())
     }
 
-    pub async fn stop_fms_discovery(&self) {
-        log::debug!(target: &FMS_LOGGER_TARGET, "Cancelling fms discovery");
+    pub async fn stop(&self) {
+        log::debug!(target: &LOGGER_TARGET, "Cancelling discovery");
 
         // Waits for a start in progress.
         let mut token_opt = self.token.lock().await;
         let Some(token) = token_opt.take() else {
-            log::debug!(target: &FMS_LOGGER_TARGET, "Cannot cancel, no token is set");
+            log::debug!(target: &LOGGER_TARGET, "Cannot cancel, no token is set");
             return;
         };
         token.cancel();
@@ -114,7 +114,7 @@ impl<E: DeviceEventSource> FmsProvider<E> {
  * The indoor bikes and heart rate monitors among the devices `device_context` finds in a short
  * scan, by the same rule as discovery.
  */
-pub async fn find_fms_devices(
+pub async fn find_usable_devices(
     device_context: &DeviceContext,
 ) -> Result<Vec<DiscoveredDevice>, BluetoothError> {
     let devices = device_context.find_devices().await?;
@@ -162,9 +162,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn only_indoor_bikes_reach_the_handler() {
         guard(async {
-            let (provider, events) = provider();
+            let (discovery, events) = discovery();
             let (handler, mut found) = mpsc::channel(8);
-            provider.start_fms_discovery(handler).await.unwrap();
+            discovery.start(handler).await.unwrap();
 
             events.advertise(advertising(1, TREADMILL));
             events.advertise(advertising(2, INDOOR_BIKE));
@@ -178,9 +178,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn heart_rate_monitors_reach_the_handler_too() {
         guard(async {
-            let (provider, events) = provider();
+            let (discovery, events) = discovery();
             let (handler, mut found) = mpsc::channel(8);
-            provider.start_fms_discovery(handler).await.unwrap();
+            discovery.start(handler).await.unwrap();
 
             events.advertise(advertising_services(1, vec![]));
             events.advertise(advertising_services(2, vec![HEART_RATE_SERVICE_UUID]));
@@ -207,9 +207,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_full_handler_drops_infos_without_blocking() {
         guard(async {
-            let (provider, events) = provider();
+            let (discovery, events) = discovery();
             let (handler, mut found) = mpsc::channel(1);
-            provider.start_fms_discovery(handler).await.unwrap();
+            discovery.start(handler).await.unwrap();
 
             events.advertise(advertising(1, INDOOR_BIKE));
             events.advertise(advertising(2, INDOOR_BIKE));
@@ -225,13 +225,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_second_start_keeps_the_running_discovery() {
         guard(async {
-            let (provider, events) = provider();
-            provider
-                .start_fms_discovery(mpsc::channel(8).0)
-                .await
-                .unwrap();
+            let (discovery, events) = discovery();
+            discovery.start(mpsc::channel(8).0).await.unwrap();
 
-            let second = provider.start_fms_discovery(mpsc::channel(8).0).await;
+            let second = discovery.start(mpsc::channel(8).0).await;
 
             assert_eq!(second, Ok(()));
             assert_eq!(events.starts(), 1);
@@ -243,12 +240,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_failed_start_returns_the_error_and_the_next_start_tries_again() {
         guard(async {
-            let (provider, events) = provider();
+            let (discovery, events) = discovery();
             events.set_start(StartBehaviour::Fail);
-            let first = provider.start_fms_discovery(mpsc::channel(8).0).await;
+            let first = discovery.start(mpsc::channel(8).0).await;
             events.set_start(StartBehaviour::Succeed);
 
-            let second = provider.start_fms_discovery(mpsc::channel(8).0).await;
+            let second = discovery.start(mpsc::channel(8).0).await;
 
             assert_eq!(first, Err(BluetoothError::Timeout));
             assert_eq!(second, Ok(()));
@@ -261,14 +258,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_stop_ends_forwarding_and_stops_listening_once() {
         guard(async {
-            let (provider, events) = provider();
-            provider
-                .start_fms_discovery(mpsc::channel(8).0)
-                .await
-                .unwrap();
+            let (discovery, events) = discovery();
+            discovery.start(mpsc::channel(8).0).await.unwrap();
 
-            provider.stop_fms_discovery().await;
-            provider.stop_fms_discovery().await;
+            discovery.stop().await;
+            discovery.stop().await;
 
             until(|| events.listener_closed()).await;
             assert_eq!(events.stops(), 1);
@@ -280,12 +274,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_stop_without_running_discovery_does_nothing() {
         guard(async {
-            let (provider, events) = provider();
-            provider.stop_fms_discovery().await;
+            let (discovery, events) = discovery();
+            discovery.stop().await;
             events.set_start(StartBehaviour::Fail);
-            let _ = provider.start_fms_discovery(mpsc::channel(8).0).await;
+            let _ = discovery.start(mpsc::channel(8).0).await;
 
-            provider.stop_fms_discovery().await;
+            discovery.stop().await;
 
             assert_eq!(events.stops(), 0);
         })
@@ -295,16 +289,16 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_stop_during_a_start_waits_for_it_and_then_stops() {
         guard(async {
-            let (provider, events) = provider();
+            let (discovery, events) = discovery();
             events.set_start(StartBehaviour::Hang);
-            let start = provider.start_fms_discovery(mpsc::channel(8).0);
+            let start = discovery.start(mpsc::channel(8).0);
             let stop_while_starting = async {
                 until(|| events.starts() == 1).await;
                 let release = async {
                     sleep(Duration::from_millis(10)).await;
                     events.release_start();
                 };
-                tokio::join!(provider.stop_fms_discovery(), release);
+                tokio::join!(discovery.stop(), release);
             };
 
             let (started, ()) = tokio::join!(start, stop_while_starting);
@@ -320,12 +314,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn discovery_starts_again_after_a_stop() {
         guard(async {
-            let (provider, events) = provider();
+            let (discovery, events) = discovery();
             let (handler, mut found) = mpsc::channel(8);
-            provider.start_fms_discovery(handler.clone()).await.unwrap();
-            provider.stop_fms_discovery().await;
+            discovery.start(handler.clone()).await.unwrap();
+            discovery.stop().await;
 
-            provider.start_fms_discovery(handler).await.unwrap();
+            discovery.start(handler).await.unwrap();
             events.advertise(advertising(1, INDOOR_BIKE));
 
             assert_eq!(found.recv().await.unwrap().info.id, 1);
@@ -334,9 +328,9 @@ mod tests {
         .await;
     }
 
-    fn provider() -> (FmsProvider<FakeDeviceEvents>, FakeDeviceEvents) {
+    fn discovery() -> (DeviceDiscovery<FakeDeviceEvents>, FakeDeviceEvents) {
         let events = FakeDeviceEvents::new();
-        (FmsProvider::new(events.clone()), events)
+        (DeviceDiscovery::new(events.clone()), events)
     }
 
     fn advertising(id: u32, fms_service_data: [u8; 3]) -> DeviceInfo<u32> {

@@ -3,7 +3,7 @@ use tokio::sync::{mpsc::Receiver, watch};
 use velo_ftms::gatt::GattPeripheral;
 
 use crate::{
-    bluetooth::{device_list::DeviceList, dto::BluetoothDevice, fms_provider::DiscoveredDevice},
+    bluetooth::{device_list::DeviceList, discovery::DiscoveredDevice, dto::BluetoothDevice},
     ride::{
         connected_devices::ConnectedDevice, heart_rate_monitor::HeartRateMonitor, trainer::Trainer,
         workout::WorkoutState,
@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     channels::Receivers,
-    events::{APP_ERROR, BLUETOOTH_STATUS, DEVICE_INFO, HEART_RATE, RIDE_DATA, WORKOUT_STATUS},
+    events::{APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, RIDE_DATA, WORKOUT_STATUS},
     session::connected_devices,
     state::Slot,
 };
@@ -26,7 +26,7 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
     let Receivers {
         mut ride_data,
         mut heart_rate,
-        device_info,
+        discovered,
         mut app_errors,
         mut bluetooth_status,
     } = receivers;
@@ -85,12 +85,12 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
         }
     });
 
-    let device_info_handle = handle.clone();
+    let devices_handle = handle.clone();
     tauri::async_runtime::spawn(async move {
-        let trainers = device_info_handle.state::<Slot<Trainer>>();
-        let monitors = device_info_handle.state::<Slot<HeartRateMonitor>>();
-        follow_devices(device_info, &trainers, &monitors, |devices| {
-            if let Err(e) = device_info_handle.emit(DEVICE_INFO, devices) {
+        let trainers = devices_handle.state::<Slot<Trainer>>();
+        let monitors = devices_handle.state::<Slot<HeartRateMonitor>>();
+        follow_devices(discovered, &trainers, &monitors, |devices| {
+            if let Err(e) = devices_handle.emit(DEVICES_UPDATED, devices) {
                 log::error!("Failed to emit device info: {e}");
             }
         })
@@ -102,10 +102,10 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
  * Keeps the list of discovered devices and passes it to `emit` whenever it changes: discovery
  * reports a device or something new about it, or the trainer's or the heart rate monitor's
  * device connects or disconnects (it is replaced, or its link goes up or down). Runs until
- * `device_info` closes.
+ * `discovered` closes.
  */
 async fn follow_devices<P: GattPeripheral>(
-    mut device_info: Receiver<DiscoveredDevice<P::Id>>,
+    mut discovered: Receiver<DiscoveredDevice<P::Id>>,
     trainers: &Slot<Trainer<P>>,
     monitors: &Slot<HeartRateMonitor<P>>,
     emit: impl Fn(Vec<BluetoothDevice>),
@@ -115,7 +115,7 @@ async fn follow_devices<P: GattPeripheral>(
     let mut monitor = Followed::new(monitors).await;
     loop {
         let found = tokio::select! {
-            device = device_info.recv() => match device {
+            device = discovered.recv() => match device {
                 Some(device) => Some(device),
                 None => break,
             },
