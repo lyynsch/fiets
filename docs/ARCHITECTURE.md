@@ -73,6 +73,8 @@ src-tauri/src/
                           disconnect_from_heart_rate_monitor, get_connected_fms_device
     library.rs            import/list/rename/select/delete_workout; WorkoutSummary and
                           SelectedWorkout (IPC types)
+    profile.rs            get_user_profile, save_user_profile; UserProfile (IPC type, weight
+                          in kg)
     trainer.rs            set_target_power (POC)
     workout.rs            start/stop/pause/resume_workout, set_workout_intensity,
                           get_workout_status
@@ -192,6 +194,9 @@ crates/velo-store/src/    the local SQLite database, Tauri-free and BLE-free; th
                           bytes; a file imported before returns its entry), list (from the
                           columns), get (decodes the blocks), rename, delete; WorkoutId,
                           LibraryEntry, LibraryWorkout
+  user_profiles.rs        UserProfiles: get (None before the first save), save (insert or
+                          update row 1; trims the name, refuses a weight or FTP of 0);
+                          UserProfile (weight in g, FTP in W)
 ```
 
 ### Dependencies between modules
@@ -241,7 +246,7 @@ which the app crate turns on in its dev-dependencies.
 | Domain | `ride`; `velo-workout` (knows only `Target`/`TargetSink`) | the layers below |
 | Platform | `bluetooth::device_context`, `bluetooth::discovery` | btleplug, `velo-ftms` |
 | Protocol | `velo-ftms` (control point, Indoor Bike Data, UUIDs, link) | btleplug |
-| Storage | `velo-store` (`Store`, the worker, migrations, codecs, `WorkoutLibrary`) | rusqlite (SQLite compiled in), `velo-workout`'s types |
+| Storage | `velo-store` (`Store`, the worker, migrations, codecs, `WorkoutLibrary`, `UserProfiles`) | rusqlite (SQLite compiled in), `velo-workout`'s types |
 
 ## App setup
 
@@ -262,7 +267,7 @@ which the app crate turns on in its dev-dependencies.
      `WorkoutState::progress_changes` for the workout status.
    - `open_store` (`lib.rs`) creates the `Store` for `velo.db` (`velo-dev.db` in debug builds)
      in the app data folder (`~/.local/share/dev.ligr/` on Linux), and `manage`s its
-     `WorkoutLibrary`. It
+     repositories, `WorkoutLibrary` and `UserProfiles`. It
      returns at once; the `velo-db` worker opens the file on the first call. Without an app
      data folder the store is unavailable. A one-shot task calls `schema_version`, which opens
      and migrates the file, and sends a failure to the error channel. A damaged file set
@@ -271,7 +276,7 @@ which the app crate turns on in its dev-dependencies.
      adapter's state (task 5b). On failure it sets the Bluetooth status to `unavailable` or
      `unauthorized`, sends an `AppError` to the error channel, and the next Bluetooth command
      retries.
-5. `.invoke_handler(generate_handler![...])` registers 21 commands.
+5. `.invoke_handler(generate_handler![...])` registers 23 commands.
 6. `.build(generate_context!())`. An error is logged and the process exits with code 1.
 7. `app.run(...)` with the exit hook: on `RunEvent::Exit`, `on_exit` blocks the main thread on
    `session::shutdown` for at most 3 s (`EXIT_TIMEOUT`). It stops the running workout, shuts
@@ -300,6 +305,7 @@ of the same type).
 | `DiscoveredDeviceChannel` | fixed | setup | `start_device_discovery` |
 | `AppErrorChannel` | fixed | setup | `connect_to_device` (the trainer's `ErrorSink`) |
 | `WorkoutLibrary` (`velo-store`) | fixed (unavailable instead of missing; a clone of the `Store`'s) | setup (`open_store`) | the library commands |
+| `UserProfiles` (`velo-store`) | fixed, like `WorkoutLibrary` | setup (`open_store`) | `get_user_profile`, `save_user_profile` |
 | `BluetoothStatusChannel` (a `watch`) | fixed | setup; written by `get_or_create_context` and task 5b | `get_bluetooth_status`, `get_usable_context`, `get_or_create_discovery`, task 4b |
 
 ### `Slot<T>` (`app/state.rs`)
@@ -748,6 +754,8 @@ recording sink under paused tokio time.
 | `rename_workout` | library | `id`, `name` (trimmed, not empty) | `WorkoutSummary` | yes |
 | `select_workout` | library | `id` (the workout `start_workout` runs) | `SelectedWorkout` (`{ id, name, blocks: Block[] }`) | yes |
 | `delete_workout` | library | `id` | – | yes |
+| `get_user_profile` | profile | – | `UserProfile \| null` (`{ name, weightKg, ftp }`; null before the first save) | yes |
+| `save_user_profile` | profile | `profile` (`UserProfile`; the weight is stored to the gram, a weight or FTP of 0 is refused) | `UserProfile` as saved (name trimmed) | yes |
 | `start_workout` | workout | `baseFtp` | – | yes |
 | `stop_workout` / `pause_workout` / `resume_workout` | workout | – | – | yes |
 | `set_workout_intensity` | workout | `intensity` (`{ kind: 'offset' \| 'percent', value }`, applied to each power target) | – | yes |

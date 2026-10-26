@@ -27,6 +27,7 @@ use commands::{
         get_devices, start_device_discovery, stop_device_discovery,
     },
     library::{delete_workout, import_workout, list_workouts, rename_workout, select_workout},
+    profile::{get_user_profile, save_user_profile},
     trainer::set_target_power,
     workout::{
         get_workout_status, pause_workout, resume_workout, set_workout_intensity, start_workout,
@@ -100,6 +101,7 @@ pub fn run() {
             // its schema version once, so a problem with it is reported right away.
             let store = open_store(app);
             app.manage(store.library.clone());
+            app.manage(store.profiles.clone());
             let store_errors = app.state::<AppErrorChannel>().sender.clone();
             tauri::async_runtime::spawn(async move {
                 match store.schema_version().await {
@@ -148,6 +150,8 @@ pub fn run() {
             rename_workout,
             select_workout,
             delete_workout,
+            get_user_profile,
+            save_user_profile,
             start_workout,
             stop_workout,
             pause_workout,

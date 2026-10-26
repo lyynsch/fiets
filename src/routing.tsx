@@ -2,6 +2,7 @@ import { Outlet, createBrowserRouter } from 'react-router-dom';
 import { ErrorPage } from './ErrorPage';
 import App from './App';
 import { DevicePage } from './device';
+import { ProfilePage } from './profile';
 import { WorkoutPage } from './workout';
 
 export const router = createBrowserRouter([
@@ -21,6 +22,10 @@ export const router = createBrowserRouter([
           {
             path: '/workout',
             element: <WorkoutPage />,
+          },
+          {
+            path: '/profile',
+            element: <ProfilePage />,
           },
         ],
       },

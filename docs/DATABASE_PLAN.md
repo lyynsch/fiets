@@ -1,9 +1,9 @@
 # Plan: a local SQLite database
 
-Status: steps 1 and 2 of the
+Status: steps 1–3 of the
 [implementation steps](#implementation-steps-one-pr-each-verify_backendsh-passing) (the
-`velo-store` foundation, the codec and the workout library) are implemented; steps 3–8 are not
-(2026-10-26). The requirements come from the "introduce a
+`velo-store` foundation, the codec and the workout library, the user profile) are implemented;
+steps 4–8 are not (2026-10-26). The requirements come from the "introduce a
 local db (sqlite)" section of `backend-todos.md`: store the available workouts, the user data
 (name, weight, FTP) and completed workouts (the workout itself, elapsed and paused time, the
 intensities used, and the heart rate, cadence and power series). Speed, distance and target power
@@ -389,7 +389,7 @@ New commands:
 | `rename_workout` | `id`, `name` | `WorkoutSummary` |
 | `select_workout` | `id` | `SelectedWorkout { id, name, blocks }`, so the page can show the blocks without another call |
 | `delete_workout` | `id` | – |
-| `get_user_profile`, `save_user_profile` | –, `profile` | `UserProfile` |
+| `get_user_profile`, `save_user_profile` | –, `profile` | `UserProfile { name, weightKg, ftp }` (`get`: `null` before the first save) |
 | `list_completed_workouts`, `get_completed_workout`, `delete_completed_workout` | –, `id`, `id` | summaries (from the columns only), full record (IPC DTO, with `workoutMs` on every point) |
 | `get_live_recording` | – | `LiveRecording`, or `null` when no workout is recording |
 
@@ -446,7 +446,8 @@ New commands:
      name in its own column, since it can be renamed. `WorkoutState::select` still takes the
      blocks; `Workout { library_id, name, blocks }` comes with the recorder (steps 4 and 5),
      which is the first to need the id and name.
-3. **User profile:** repository, commands, a form, and the FTP pre-filled from the profile.
+3. **User profile** (done): repository, commands, a form, and the FTP pre-filled from the
+   profile. The IPC type carries the weight in kg; the store keeps grams.
 4. **Recording domain, in `velo-workout` only:** `WorkoutEvent` (including `TargetChanged`),
    `record.rs` (`Recording`, `WorkoutRecord`, `workout_ms`), `recorder.rs`, `MemoryJournal`.
 5. **Recording storage and wiring:**

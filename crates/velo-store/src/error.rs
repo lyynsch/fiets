@@ -55,6 +55,9 @@ pub enum StoreError {
     WorkoutNotFound(i64),
     #[error("A workout needs a name.")]
     EmptyName,
+    /** A profile value the schema doesn't allow. The message says which. */
+    #[error("{0}")]
+    InvalidProfile(&'static str),
 }
 
 /**
@@ -93,7 +96,8 @@ impl StoreError {
             | StoreError::SetAside(_)
             | StoreError::Codec(_)
             | StoreError::WorkoutNotFound(_)
-            | StoreError::EmptyName => false,
+            | StoreError::EmptyName
+            | StoreError::InvalidProfile(_) => false,
         }
     }
 

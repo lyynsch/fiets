@@ -40,6 +40,11 @@ const App = () => {
               <Link to="/workout">Workout</Link>
             </ChakraLink>
           </Center>
+          <Center>
+            <ChakraLink asChild>
+              <Link to="/profile">Profile</Link>
+            </ChakraLink>
+          </Center>
         </Flex>
       </GridItem>
       <GridItem area="main" padding={8}>
