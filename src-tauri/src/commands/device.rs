@@ -4,7 +4,7 @@ use crate::{
     app::{
         channels::{AppErrorChannel, BluetoothStatusChannel, DeviceInfoChannel, RideDataChannel},
         error::{AppError, AppResult},
-        session::{connect_trainer, get_or_create_provider, get_usable_context},
+        session::{connect_trainer, get_or_create_provider, get_usable_context, replace_trainer},
         state::Slot,
     },
     bluetooth::{
@@ -134,4 +134,18 @@ pub async fn connect_to_device(
         &app_errors,
     )
     .await
+}
+
+/**
+ * Stops the workout, takes the trainer out of ERG, gives up control and disconnects it. Does
+ * nothing without a trainer.
+ */
+#[tauri::command(async)]
+pub async fn disconnect_from_device(
+    trainer: State<'_, Slot<Trainer>>,
+    workout_state: State<'_, WorkoutState>,
+) -> AppResult<()> {
+    log::info!(target: &LOGGER_TARGET, "Disconnecting the trainer");
+    replace_trainer(&trainer, &workout_state, None).await;
+    Ok(())
 }

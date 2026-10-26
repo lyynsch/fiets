@@ -21,8 +21,8 @@ use app::{
 use bluetooth::{device_context::DeviceContext, fms_provider::FmsProvider};
 use commands::{
     device::{
-        connect_to_device, get_bluetooth_status, get_connected_fms_device, get_fms_devices,
-        start_fms_device_listener, stop_fms_device_listener,
+        connect_to_device, disconnect_from_device, get_bluetooth_status, get_connected_fms_device,
+        get_fms_devices, start_fms_device_listener, stop_fms_device_listener,
     },
     trainer::{set_target_power, start_emit_ibd, stop_emit_ibd},
     workout::{parse_workout, pause_workout, resume_workout, start_workout, stop_workout},
@@ -46,10 +46,6 @@ fn install_panic_hook() {
     }));
 }
 
-/*
-* TODO:
-- add command to disconnect from device
-*/
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = fix_path_env::fix();
@@ -108,6 +104,7 @@ pub fn run() {
             stop_emit_ibd,
             set_target_power,
             connect_to_device,
+            disconnect_from_device,
             get_connected_fms_device,
             start_fms_device_listener,
             stop_fms_device_listener,
