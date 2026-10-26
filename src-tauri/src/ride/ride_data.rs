@@ -4,19 +4,26 @@ use serde::Serialize;
 use velo_ftms::{
     heart_rate::HeartRateMeasurement,
     indoor_bike_data::IndoorBikeData,
-    units::{Cadence, HeartRate, Incline, Power, Resistance, Speed},
+    units::{Cadence, HeartRate, Power, Resistance, Speed},
 };
+use velo_workout::record::{Measurement, TrainerMeasurement};
 
+/**
+ * One Indoor Bike Data record (IPC payload of RIDE_DATA). A value the trainer didn't send is
+ * None, not 0: a recorded 0 W or 0 rpm would be wrong data.
+ */
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RideData {
-    speed: Speed,
-    power: Power,
-    cadence: Cadence,
-    resistance: Resistance,
-    inclination: Incline,
-    /** m */
-    distance: u32,
+    /** km/h */
+    speed: Option<Speed>,
+    /** W */
+    power: Option<Power>,
+    /** rpm */
+    cadence: Option<Cadence>,
+    resistance: Option<Resistance>,
+    /** m, the trainer's total */
+    distance: Option<u32>,
     /** ms since the Unix epoch, when the record was received */
     timestamp: u64,
 }
@@ -24,14 +31,31 @@ pub struct RideData {
 impl RideData {
     pub fn from_bike_data(bike_data: IndoorBikeData, timestamp: u64) -> RideData {
         RideData {
-            distance: bike_data.distance.unwrap_or_default(),
-            power: bike_data.power.unwrap_or_default(),
-            speed: bike_data.speed.unwrap_or_default(),
-            cadence: bike_data.cadence.unwrap_or_default(),
-            resistance: bike_data.resistance.unwrap_or_default(),
-            inclination: 0,
+            distance: bike_data.distance,
+            power: bike_data.power,
+            speed: bike_data.speed,
+            cadence: bike_data.cadence,
+            resistance: bike_data.resistance,
             timestamp,
         }
+    }
+}
+
+/** What the recorder keeps of a trainer record */
+impl From<&RideData> for Measurement {
+    fn from(data: &RideData) -> Measurement {
+        Measurement::Trainer(TrainerMeasurement {
+            power_w: data.power,
+            cadence_rpm: data.cadence,
+            speed_kmh: data.speed,
+            distance_m: data.distance,
+        })
+    }
+}
+
+impl From<&HeartRateData> for Measurement {
+    fn from(data: &HeartRateData) -> Measurement {
+        Measurement::HeartRate(data.heart_rate)
     }
 }
 
@@ -86,14 +110,14 @@ mod tests {
 
         let ride_data = RideData::from_bike_data(bike_data, 1_700_000_000_000);
 
-        assert_eq!(ride_data.distance, 1234);
+        assert_eq!(ride_data.distance, Some(1234));
         assert_eq!(ride_data.timestamp, 1_700_000_000_000);
-        assert_eq!(ride_data.power, 200);
-        assert_eq!(ride_data.speed, 30.5);
+        assert_eq!(ride_data.power, Some(200));
+        assert_eq!(ride_data.speed, Some(30.5));
     }
 
     #[test]
-    fn serializes_camel_case_with_all_fields() {
+    fn a_value_the_trainer_did_not_send_is_null_not_zero() {
         let ride_data = RideData::from_bike_data(IndoorBikeData::default(), 5);
 
         let json = serde_json::to_value(&ride_data).unwrap();
@@ -101,15 +125,48 @@ mod tests {
         assert_eq!(
             json,
             serde_json::json!({
-                "speed": 0.0,
-                "power": 0,
-                "cadence": 0.0,
-                "resistance": 0,
-                "inclination": 0,
-                "distance": 0,
+                "speed": null,
+                "power": null,
+                "cadence": null,
+                "resistance": null,
+                "distance": null,
                 "timestamp": 5,
             })
         );
+    }
+
+    #[test]
+    fn a_measurement_keeps_what_the_trainer_sent() {
+        let bike_data = IndoorBikeData {
+            power: Some(210),
+            cadence: Some(91.5),
+            ..IndoorBikeData::default()
+        };
+
+        let measurement = Measurement::from(&RideData::from_bike_data(bike_data, 5));
+
+        assert_eq!(
+            measurement,
+            Measurement::Trainer(TrainerMeasurement {
+                power_w: Some(210),
+                cadence_rpm: Some(91.5),
+                speed_kmh: None,
+                distance_m: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_heart_rate_without_contact_is_measured_as_none() {
+        let measurement = HeartRateMeasurement {
+            heart_rate: 72,
+            sensor_contact: Some(false),
+            ..HeartRateMeasurement::default()
+        };
+
+        let data = HeartRateData::from_measurement(&measurement, 5);
+
+        assert_eq!(Measurement::from(&data), Measurement::HeartRate(None));
     }
 
     #[test]

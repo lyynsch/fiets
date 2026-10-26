@@ -6,15 +6,16 @@ mod bluetooth;
 mod commands;
 mod ride;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use log::LevelFilter;
 use tauri::{App, AppHandle, Manager, RunEvent};
 use tauri_plugin_log::{self, Target, TargetKind};
-use velo_store::Store;
+use velo_store::{error::StoreError, Store};
 
 use app::{
-    channels::{manage_channels, AppErrorChannel, BluetoothStatusChannel},
+    channels::{manage_channels, AppErrorChannel, BluetoothStatusChannel, MeasurementChannel},
     emitters::spawn_emitters,
     session::{self, get_or_create_context},
     state::Slot,
@@ -34,7 +35,11 @@ use commands::{
         stop_workout,
     },
 };
-use ride::{heart_rate_monitor::HeartRateMonitor, trainer::Trainer, workout::WorkoutState};
+use ride::{
+    heart_rate_monitor::HeartRateMonitor,
+    trainer::Trainer,
+    workout::{RecorderSetup, WorkoutState},
+};
 
 /**
  * How long the exit hook may take to stop the workout, release the trainer and disconnect it
@@ -98,19 +103,22 @@ pub fn run() {
             spawn_emitters(app.handle(), receivers);
 
             // Opening the database happens on its worker thread and never fails setup. Ask for
-            // its schema version once, so a problem with it is reported right away.
+            // its schema version once, so a problem with it is reported right away, then
+            // recover the recordings an earlier run left behind.
             let store = open_store(app);
             app.manage(store.library.clone());
             app.manage(store.profiles.clone());
+            app.manage(RecorderSetup {
+                journal: Arc::new(store.history.clone()),
+                measurements: app.state::<MeasurementChannel>().sender.clone(),
+                errors: app.state::<AppErrorChannel>().store_errors(),
+            });
             let store_errors = app.state::<AppErrorChannel>().sender.clone();
             tauri::async_runtime::spawn(async move {
-                match store.schema_version().await {
-                    Ok(version) => log::info!("Opened the database, schema version {version}"),
-                    Err(e) => {
-                        log::error!("{e}");
-                        if store_errors.send(e.into()).await.is_err() {
-                            log::warn!("Could not report the error, error channel closed");
-                        }
+                for e in check_and_recover(&store).await {
+                    log::error!("{e}");
+                    if store_errors.send(e.into()).await.is_err() {
+                        log::warn!("Could not report the error, error channel closed");
                     }
                 }
             });
@@ -189,6 +197,26 @@ fn open_store(app: &App) -> Store {
             log::error!("No app data folder for the database: {e}");
             Store::unavailable(e.to_string())
         }
+    }
+}
+
+/**
+ * Opens the database and recovers the workouts an earlier run was recording when it ended.
+ * Returns what went wrong.
+ */
+async fn check_and_recover(store: &Store) -> Vec<StoreError> {
+    match store.schema_version().await {
+        Ok(version) => log::info!("Opened the database, schema version {version}"),
+        Err(e) => return vec![e],
+    }
+    match store.history.recover().await {
+        Ok(recovery) => {
+            if !recovery.recovered.is_empty() {
+                log::info!("Recovered {} workouts", recovery.recovered.len());
+            }
+            recovery.failed
+        }
+        Err(e) => vec![e],
     }
 }
 

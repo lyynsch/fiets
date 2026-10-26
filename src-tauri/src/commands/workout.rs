@@ -1,24 +1,26 @@
 use tauri::State;
+use velo_store::workout_history::WorkoutHistory;
 use velo_workout::{intensity::Intensity, runner::Command};
 
 use crate::{
     app::{error::AppResult, session, state::Slot},
     ride::{
         trainer::Trainer,
-        workout::{WorkoutProgress, WorkoutState},
+        workout::{RecorderSetup, WorkoutProgress, WorkoutState},
     },
 };
 
 /**
- * Starts the selected workout (`select_workout`) with the given FTP
+ * Starts the selected workout (`select_workout`) with the given FTP, and records it
  */
 #[tauri::command(async)]
 pub async fn start_workout(
     base_ftp: u16,
     workout_state: State<'_, WorkoutState>,
     trainer: State<'_, Slot<Trainer>>,
+    recorder: State<'_, RecorderSetup<WorkoutHistory>>,
 ) -> AppResult<()> {
-    session::start_workout(base_ftp, &workout_state, &trainer).await
+    session::start_workout(base_ftp, &workout_state, &trainer, &recorder).await
 }
 
 /**

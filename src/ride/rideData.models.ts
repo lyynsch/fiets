@@ -1,15 +1,14 @@
-/** `RideData` in src-tauri/src/ride/ride_data.rs */
+/** `RideData` in src-tauri/src/ride/ride_data.rs. Null: the trainer didn't send the value. */
 export interface RideData {
   /** km/h */
-  speed: number;
+  speed: number | null;
   /** W */
-  power: number;
+  power: number | null;
   /** rpm */
-  cadence: number;
-  resistance: number;
-  inclination: number;
-  /** m */
-  distance: number;
+  cadence: number | null;
+  resistance: number | null;
+  /** m, the trainer's total */
+  distance: number | null;
   /** ms since the Unix epoch, when the record was received */
   timestamp: number;
 }

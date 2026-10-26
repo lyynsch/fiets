@@ -1,15 +1,22 @@
 //! Test doubles for the workout code. Compiled for tests and the `testing` feature only.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::record::{StampedEvent, WorkoutRecord};
+use crate::intensity::Intensity;
+use crate::record::{
+    Measurement, RecordBuilder, RecordEnd, RecordingEvent, RecordingStart, StampedEvent,
+    TrainerMeasurement, WorkoutRecord,
+};
 use crate::recorder::{JournalHeader, RecordingId, RecordingJournal};
+use crate::runner::{Phase, WorkoutEvent};
 use crate::target::{Target, TargetSink};
+use crate::workout_parser::{Block, Workout};
 
 /**
  * Records each change of the target with its offset from the start.
@@ -123,6 +130,11 @@ impl MemoryJournal {
             .collect()
     }
 
+    /** Every recording it was asked to begin, in id order */
+    pub fn recording_ids(&self) -> Vec<RecordingId> {
+        self.lock().recordings.keys().cloned().collect()
+    }
+
     pub fn header(&self, id: &RecordingId) -> Option<JournalHeader> {
         self.lock()
             .recordings
@@ -213,4 +225,142 @@ impl RecordingJournal for MemoryJournal {
         stored.record = Some(record.clone());
         Ok(())
     }
+}
+
+/**
+ * Reads back what a `RecordingJournal` kept, for `check_recording_journal`.
+ */
+pub trait InspectJournal: RecordingJournal {
+    /** The events of a recording that is still recording, in `seq` order */
+    fn kept_events(&self, id: &RecordingId) -> impl Future<Output = Vec<StampedEvent>> + Send;
+
+    /** The finished record, None while recording */
+    fn kept_record(&self, id: &RecordingId) -> impl Future<Output = Option<WorkoutRecord>> + Send;
+}
+
+impl InspectJournal for MemoryJournal {
+    async fn kept_events(&self, id: &RecordingId) -> Vec<StampedEvent> {
+        self.events(id)
+    }
+
+    async fn kept_record(&self, id: &RecordingId) -> Option<WorkoutRecord> {
+        self.record(id)
+    }
+}
+
+/**
+ * What every `RecordingJournal` must do, so `MemoryJournal` can stand in for the database: every
+ * call can be repeated, appends keep each `seq` once, `finish` replaces the events by the
+ * record, and an append to a recording it never began fails. Asserts; for tests only.
+ */
+pub async fn check_recording_journal<J: InspectJournal>(journal: &J) {
+    let header = suite_header("Sweet spot");
+    let id = &header.recording_id;
+    let events = suite_events();
+
+    let begun = journal.begin(&header).await;
+    assert!(begun.is_ok(), "begin: {begun:?}");
+    let again = journal.begin(&header).await;
+    assert!(again.is_ok(), "begin again: {again:?}");
+    for part in [&events[..3], &events[1..], &events[..]] {
+        let appended = journal.append(id, part).await;
+        assert!(appended.is_ok(), "append: {appended:?}");
+    }
+    assert_eq!(
+        journal.kept_events(id).await,
+        events,
+        "each event once, in order"
+    );
+    assert_eq!(
+        journal.kept_record(id).await,
+        None,
+        "no record while recording"
+    );
+
+    let other = suite_header("Tempo");
+    let begun = journal.begin(&other).await;
+    assert!(begun.is_ok(), "begin another: {begun:?}");
+    assert!(
+        journal.kept_events(&other.recording_id).await.is_empty(),
+        "kept apart"
+    );
+
+    let record = RecordBuilder::from_events(&events)
+        .map(|builder| builder.finish(RecordEnd::Finished, 4_000));
+    if let Some(record) = &record {
+        for _ in 0..2 {
+            let finished = journal.finish(id, record).await;
+            assert!(finished.is_ok(), "finish: {finished:?}");
+        }
+    }
+    assert_eq!(journal.kept_record(id).await, record, "the record");
+    assert!(
+        journal.kept_events(id).await.is_empty(),
+        "the events are replaced"
+    );
+
+    let never_begun = journal.append(&RecordingId::random(), &events).await;
+    assert!(
+        never_begun.is_err(),
+        "an append to a recording never begun fails"
+    );
+}
+
+fn suite_header(name: &str) -> JournalHeader {
+    JournalHeader {
+        recording_id: RecordingId::random(),
+        library_id: None,
+        workout_name: name.into(),
+        started_at: 1_761_475_200_000,
+    }
+}
+
+fn suite_events() -> Vec<StampedEvent> {
+    let start = RecordingStart {
+        workout: Workout {
+            name: "Sweet spot".into(),
+            blocks: vec![Block::Ramp {
+                duration_ms: 60_000,
+                power_low: 0.5,
+                power_high: 0.75,
+            }],
+        },
+        ftp_w: 250,
+        started_at: 1_761_475_200_000,
+    };
+    let trainer = TrainerMeasurement {
+        power_w: Some(180),
+        cadence_rpm: Some(87.5),
+        speed_kmh: Some(29.75),
+        distance_m: None,
+    };
+    [
+        (0, RecordingEvent::Started(start)),
+        (
+            0,
+            RecordingEvent::Workout(WorkoutEvent::TargetChanged(Target::Power(125))),
+        ),
+        (
+            450,
+            RecordingEvent::Measurement(Measurement::Trainer(trainer)),
+        ),
+        (
+            900,
+            RecordingEvent::Measurement(Measurement::HeartRate(Some(131))),
+        ),
+        (1_000, RecordingEvent::Workout(WorkoutEvent::Paused)),
+        (3_000, RecordingEvent::Workout(WorkoutEvent::Resumed)),
+        (
+            3_500,
+            RecordingEvent::Workout(WorkoutEvent::IntensityChanged(Intensity::Percent(95))),
+        ),
+        (
+            4_000,
+            RecordingEvent::Workout(WorkoutEvent::Ended(Phase::Finished)),
+        ),
+    ]
+    .into_iter()
+    .zip(0..)
+    .map(|((t_ms, event), seq)| StampedEvent { seq, t_ms, event })
+    .collect()
 }

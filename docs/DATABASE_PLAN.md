@@ -1,9 +1,9 @@
 # Plan: a local SQLite database
 
-Status: steps 1–4 of the
+Status: steps 1–5 of the
 [implementation steps](#implementation-steps-one-pr-each-verify_backendsh-passing) (the
 `velo-store` foundation, the codec and the workout library, the user profile, the recording
-domain) are implemented; steps 5–8 are not (2026-10-26). The requirements come from the "introduce a
+domain, recording storage and wiring) are implemented; steps 6–8 are not (2026-10-26). The requirements come from the "introduce a
 local db (sqlite)" section of `backend-todos.md`: store the available workouts, the user data
 (name, weight, FTP) and completed workouts (the workout itself, elapsed and paused time, the
 intensities used, and the heart rate, cadence and power series). Speed, distance and target power
@@ -461,11 +461,25 @@ New commands:
    - After the end, a failed `begin` or `finish` is tried again every 5 s
      (`recorder::RETRY_DELAY`) for as long as the app runs; the record is only in memory until
      then. Live updates and `snapshot()` come with step 6.
-5. **Recording storage and wiring:**
+5. **Recording storage and wiring** (done):
    - `WorkoutHistory` with codecs v1.
    - The broadcast fan-out, and `Option` fields in `RideData` (backend and frontend).
    - Session and exit-hook wiring, startup recovery, and the kill test.
    - Remove "The heart rate is only shown, not recorded" from `KNOWN_ISSUES.md`.
+   - As built:
+     - No separate fan-out task: the ride data and heart rate emitters send each message on
+       `MeasurementChannel` (a broadcast of `Measurement`s) as they emit it, and each
+       workout's recorder subscribes when the workout starts.
+     - `WorkoutState` keeps each workout's `WorkoutRecorder` beside the runner until its
+       record is saved, instead of a `RunningWorkout`. A recording ends with its runner (its
+       events channel), so stop, a replaced trainer and exit end it the same way;
+       `session::shutdown` awaits the recorders (`recordings_finished`) within the exit limit.
+     - `RideData` lost `inclination`, which was always 0 and never measured.
+     - Recovery removes a recording without a single event (nothing was recorded), and
+       leaves one whose journal it can't read (a newer format) as it is.
+     - `WorkoutHistory::find` (by recording id) reads a completed workout for the tests; the
+       history commands (step 7) add list, get and delete.
+
 6. **Live recording stream:**
    - Live updates and `snapshot()` in the recorder, `RecordingChannel`, the `recording_update`
      emitter, and `get_live_recording`.

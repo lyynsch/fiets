@@ -7,6 +7,7 @@ pub mod error;
 mod migrations;
 pub mod retry;
 pub mod user_profiles;
+pub mod workout_history;
 pub mod workout_library;
 
 use std::path::PathBuf;
@@ -15,6 +16,7 @@ use database::Database;
 use error::{ErrorSink, StoreError};
 use retry::RetryPolicy;
 use user_profiles::UserProfiles;
+use workout_history::WorkoutHistory;
 use workout_library::WorkoutLibrary;
 
 /**
@@ -26,6 +28,7 @@ pub struct Store {
     database: Database,
     pub library: WorkoutLibrary,
     pub profiles: UserProfiles,
+    pub history: WorkoutHistory,
 }
 
 impl Store {
@@ -62,6 +65,7 @@ impl Store {
         Store {
             library: WorkoutLibrary::new(database.clone()),
             profiles: UserProfiles::new(database.clone()),
+            history: WorkoutHistory::new(database.clone()),
             database,
         }
     }

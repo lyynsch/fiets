@@ -22,7 +22,8 @@ export const RideDataDisplay = () => {
       <Stat.Root>
         <Stat.Label>Cadence</Stat.Label>
         <Stat.ValueText>
-          {rideData ? Math.round(rideData.cadence) : '–'} <Stat.ValueUnit>rpm</Stat.ValueUnit>
+          {rideData?.cadence != null ? Math.round(rideData.cadence) : '–'}{' '}
+          <Stat.ValueUnit>rpm</Stat.ValueUnit>
         </Stat.ValueText>
       </Stat.Root>
       <Stat.Root>
@@ -34,7 +35,8 @@ export const RideDataDisplay = () => {
       <Stat.Root>
         <Stat.Label>Speed</Stat.Label>
         <Stat.ValueText>
-          {rideData ? rideData.speed.toFixed(1) : '–'} <Stat.ValueUnit>km/h</Stat.ValueUnit>
+          {rideData?.speed != null ? rideData.speed.toFixed(1) : '–'}{' '}
+          <Stat.ValueUnit>km/h</Stat.ValueUnit>
         </Stat.ValueText>
       </Stat.Root>
     </Flex>

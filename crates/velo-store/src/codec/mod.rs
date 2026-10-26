@@ -3,6 +3,10 @@
 //! one converts into on read. Rows aren't rewritten in bulk.
 
 pub(crate) mod block;
+pub(crate) mod completed_workout;
+pub(crate) mod intensity;
+pub(crate) mod journal;
+pub(crate) mod workout;
 
 use crate::error::CodecError;
 

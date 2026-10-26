@@ -17,11 +17,15 @@ serde_json = { version = "1.0.2", features = ["float_roundtrip"] }
 sha2 = "0.10.8"
 thiserror = "2.0.12"
 tokio = { version = "1.35.0", features = ["full"] }
+# The id of each app run, which recovery tells apart from the current one.
+uuid = { version = "1.6.1", features = ["v4"] }
 velo-workout = { path = "../velo-workout" }
 
 [dev-dependencies]
 proptest = { version = "1.9.0", default-features = false, features = ["std"] }
 tempfile = "3.19.1"
+# MemoryJournal and the shared RecordingJournal suite.
+velo-workout = { path = "../velo-workout", features = ["testing"] }
 
 [lints]
 workspace = true

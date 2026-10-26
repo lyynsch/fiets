@@ -58,6 +58,12 @@ pub enum StoreError {
     /** A profile value the schema doesn't allow. The message says which. */
     #[error("{0}")]
     InvalidProfile(&'static str),
+    /** The journal has no recording with this id: `begin` never got through. */
+    #[error("The workout recording {0} isn't in the database.")]
+    RecordingNotFound(String),
+    /** A recording's journal that doesn't start with `Started`, so it can't be rebuilt */
+    #[error("The journal of recording {0} has no start, so it can't be recovered.")]
+    JournalWithoutStart(i64),
 }
 
 /**
@@ -73,6 +79,9 @@ pub enum CodecError {
     /** JSON has no NaN or infinity: serde_json would write null, which can't be read back. */
     #[error("The {0} is not a finite number, so it can't be stored.")]
     NotFinite(&'static str),
+    /** Valid JSON that doesn't hold together, such as a series with more times than values */
+    #[error("The stored {0} doesn't hold together.")]
+    Inconsistent(&'static str),
 }
 
 impl StoreError {
@@ -97,7 +106,9 @@ impl StoreError {
             | StoreError::Codec(_)
             | StoreError::WorkoutNotFound(_)
             | StoreError::EmptyName
-            | StoreError::InvalidProfile(_) => false,
+            | StoreError::InvalidProfile(_)
+            | StoreError::RecordingNotFound(_)
+            | StoreError::JournalWithoutStart(_) => false,
         }
     }
 

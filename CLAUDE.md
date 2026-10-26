@@ -41,12 +41,16 @@ src-tauri/src/
   lib.rs           composition root: plugins, manage(), spawn_emitters, opens the Store
                    (app data folder, velo-dev.db in debug builds), generate_handler! list, exit hook (RunEvent::Exit -> session::shutdown, 3 s limit)
   app/             the app layer, with commands/ the only code that uses Tauri:
-                   channels.rs (mpsc channel structs managed as state), emitters.rs (tasks that
-                   emit channel messages as events), session.rs (get_or_create_context/
+                   channels.rs (mpsc channel structs managed as state, and MeasurementChannel:
+                   a broadcast of Measurements for the recorder), emitters.rs (tasks that
+                   emit channel messages as events; the ride data and heart rate ones also
+                   send each as a Measurement), session.rs (get_or_create_context/
                    _provider, get_usable_context (fails fast while Bluetooth is off),
                    connect_trainer, replace_trainer, connect_heart_rate_monitor,
                    replace_heart_rate_monitor, import_workout (reads the file once for the
-                   parser and the library), select_workout, stop_running_workout, shutdown),
+                   parser and the library), select_workout, start_workout (also starts the
+                   recorder), stop_running_workout, shutdown (also waits for the
+                   recordings)),
                    error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>),
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS)
@@ -63,7 +67,8 @@ src-tauri/src/
                    monitors as DiscoveredDevice { kind, info }, on top of a
                    DeviceEventSource: DeviceContext in the app), testing.rs
                    (FakeDeviceEvents, tests only)
-  ride/            RideDataProvider (streams IndoorBikeData -> RideData via mpsc channel),
+  ride/            RideDataProvider (streams IndoorBikeData -> RideData via mpsc channel;
+                   a value the trainer didn't send is None in RideData, not 0),
                    RideController (sets target power through the FMS control point),
                    TargetWriter (target.rs: desired Target, applied, retried and re-applied
                    after reconnects by one task per trainer),
@@ -71,8 +76,11 @@ src-tauri/src/
                    events(): TrainerEvent, pause/resume pressed on the trainer; shutdown
                    awaits its tasks, sends Reset when it disconnects, and closes the FMS,
                    so stale clones can't reconnect),
-                   WorkoutState (workout.rs: selected blocks + running WorkoutHandle,
-                   select/start/stop/send_command, follow_workout forwards trainer pauses),
+                   WorkoutState (workout.rs: the Selection (library id + Workout) + running
+                   WorkoutHandle + each workout's WorkoutRecorder until its record is saved,
+                   select/start/stop/send_command/recordings_finished; RecorderSetup<J>: the
+                   journal (WorkoutHistory in the app), measurements and error sink every
+                   start records with; follow_workout forwards trainer pauses),
                    HeartRateMonitor (heart_rate_monitor.rs: HRS + link supervisor + forwarder
                    to the heart rate channel, independent of the trainer and the workout),
                    ConnectedDevice (connected_devices.rs: is_connected_to/link_up_changes of
@@ -114,7 +122,13 @@ crates/
                    trait; block.rs: BlocksCodec with the frozen `mod v1`, golden file in
                    tests/fixtures/), workout_library.rs (WorkoutLibrary: import by
                    source_hash (SHA-256 of the file), list, get, rename, delete),
-                   user_profiles.rs (UserProfiles: get, save over row 1; weight in g)
+                   user_profiles.rs (UserProfiles: get, save over row 1; weight in g),
+                   workout_history.rs (WorkoutHistory: the RecordingJournal (begin/append/
+                   finish, each repeatable, Background retries), recover (earlier runs'
+                   recordings -> recovered, with RecordBuilder), find), codec/ also has
+                   journal.rs (one journal event) and completed_workout.rs (WorkoutRecord),
+                   each v1 with a golden file; tests/kill.rs: SIGKILL a recording child,
+                   recover, at most ~1 s lost
 src/
   routing.tsx      routes: /device, /workout, /profile (children of App.tsx layout)
   device/          scan + connect UI (trainers and heart rate monitors)
@@ -177,7 +191,9 @@ Tauri, that only `velo-store` uses `rusqlite`, and that `velo-store` doesn't use
   `proptest` property tests (in the modules' own test modules) cover the FTMS and heart rate
   byte parsers (no panics on arbitrary bytes, length rules) and `WorkoutPlan` invariants.
   `velo-store` is tested against real SQLite files in a temp dir, in real time: the worker is a
-  thread, and paused tokio time would jump ahead while a test waits for it. Each stored format
+  thread, and paused tokio time would jump ahead while a test waits for it. One
+  `RecordingJournal` suite (`velo_workout::testing::check_recording_journal`) runs against
+  both `MemoryJournal` and `WorkoutHistory`, so the double behaves like the database. Each stored format
   version has a golden file in `crates/velo-store/tests/fixtures/` that must keep decoding, and
   property tests check that what the parser produces survives encode then decode.
 - **Known bugs and spec deviations are tracked in `KNOWN_ISSUES.md`.** Read the relevant section

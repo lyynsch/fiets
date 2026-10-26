@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use tauri::{App, Manager};
 use tokio::sync::mpsc::{channel, Receiver, Sender};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use velo_store::error::ErrorSink as StoreErrorSink;
+use velo_workout::record::Measurement;
 
 use crate::{
     bluetooth::{discovery::DiscoveredDevice, dto::BluetoothStatus},
@@ -24,6 +25,15 @@ pub struct RideDataChannel {
  */
 pub struct HeartRateChannel {
     pub sender: Sender<HeartRateData>,
+}
+
+/**
+ * The trainer's and the heart rate monitor's measurements, for the workout recorder. The ride
+ * data and heart rate emitters send each one here too; a recorder subscribes when its workout
+ * starts. Nobody listening is fine.
+ */
+pub struct MeasurementChannel {
+    pub sender: broadcast::Sender<Measurement>,
 }
 
 pub struct DiscoveredDeviceChannel {
@@ -93,12 +103,17 @@ pub fn manage_channels(app: &App) -> Receivers {
     let (discovered_sender, discovered) = channel::<DiscoveredDevice>(32);
     let (app_error_sender, app_errors) = channel::<AppError>(32);
     let (bluetooth_status_sender, bluetooth_status) = watch::channel(BluetoothStatus::Unknown);
+    // About two measurements a second: room for half a minute behind.
+    let (measurement_sender, _) = broadcast::channel::<Measurement>(64);
 
     app.manage(RideDataChannel {
         sender: ride_data_sender,
     });
     app.manage(HeartRateChannel {
         sender: heart_rate_sender,
+    });
+    app.manage(MeasurementChannel {
+        sender: measurement_sender,
     });
     app.manage(DiscoveredDeviceChannel {
         sender: discovered_sender,

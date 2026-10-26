@@ -3,7 +3,8 @@ use std::path::Path;
 
 use velo_ftms::gatt::{GattPeripheral, GattService};
 use velo_store::workout_library::{LibraryEntry, LibraryWorkout, WorkoutId, WorkoutLibrary};
-use velo_workout::workout_parser::{WorkoutParser, WorkoutParserError};
+use velo_workout::recorder::RecordingJournal;
+use velo_workout::workout_parser::{Workout, WorkoutParser, WorkoutParserError};
 
 use crate::{
     bluetooth::{
@@ -20,7 +21,7 @@ use crate::{
         connected_devices::ConnectedDevices,
         heart_rate_monitor::HeartRateMonitor,
         trainer::Trainer,
-        workout::{WorkoutState, WorkoutTrainer},
+        workout::{RecorderSetup, Selection, WorkoutState, WorkoutTrainer},
     },
 };
 
@@ -244,18 +245,20 @@ pub async fn connected_devices<P: GattPeripheral>(
 }
 
 /**
- * Starts the selected workout on the current trainer. The trainer slot is held meanwhile, so a
- * `replace_trainer` either happens first (the workout runs on the new trainer, or fails without
- * one) or stops this workout.
+ * Starts the selected workout on the current trainer, recorded by `recorder`. The trainer slot
+ * is held meanwhile, so a `replace_trainer` either happens first (the workout runs on the new
+ * trainer, or fails without one) or stops this workout. The workout starts whether or not the
+ * database works.
  */
-pub async fn start_workout<P: GattPeripheral>(
+pub async fn start_workout<P: GattPeripheral, J: RecordingJournal>(
     ftp: u16,
     workout_state: &WorkoutState,
     trainer: &Slot<Trainer<P>>,
+    recorder: &RecorderSetup<J>,
 ) -> AppResult<()> {
     let trainer = trainer.read().await;
     let trainer = trainer.as_ref().map(WorkoutTrainer::from);
-    workout_state.start(ftp, trainer).await?;
+    workout_state.start(ftp, trainer, recorder).await?;
     Ok(())
 }
 
@@ -289,7 +292,14 @@ pub async fn select_workout(
     workout_state: &WorkoutState,
 ) -> AppResult<LibraryWorkout> {
     let workout = library.get(id).await?;
-    workout_state.select(workout.blocks.clone()).await?;
+    let selection = Selection {
+        library_id: Some(id.0),
+        workout: Workout {
+            name: workout.entry.name.clone(),
+            blocks: workout.blocks.clone(),
+        },
+    };
+    workout_state.select(selection).await?;
     Ok(workout)
 }
 
@@ -308,7 +318,8 @@ pub async fn stop_running_workout(workout_state: &WorkoutState) {
 /**
  * Ends the session when the app exits: stops the workout, shuts the trainer down (which takes
  * it out of ERG, gives up control and disconnects), and meanwhile disconnects the heart rate
- * monitor. Then stops discovery.
+ * monitor and waits for the workout's record to reach the database. Then stops discovery. A
+ * record that doesn't make it in time is recovered from the journal on the next start.
  */
 pub async fn shutdown<P: GattPeripheral, E: DeviceEventSource>(
     workout_state: &WorkoutState,
@@ -320,6 +331,7 @@ pub async fn shutdown<P: GattPeripheral, E: DeviceEventSource>(
     tokio::join!(
         replace_trainer(trainer, workout_state, None),
         replace_heart_rate_monitor(heart_rate_monitor, None),
+        workout_state.recordings_finished(),
     );
     if let Some(discovery) = discovery.get().await {
         discovery.stop().await;
@@ -350,9 +362,10 @@ mod tests {
     };
     use velo_workout::{
         plan::WorkoutPlan,
+        record::RecordEnd,
         runner::{Phase, WorkoutHandle, WorkoutStatus},
         target::TargetSink,
-        testing::RecordingSink,
+        testing::{MemoryJournal, RecordingSink},
         workout_parser::Block,
     };
 
@@ -415,7 +428,7 @@ mod tests {
         assert_eq!(selected.blocks.len(), 9);
         assert!(
             matches!(
-                workout_state.start(200, None).await,
+                workout_state.start(200, None, &recorder()).await,
                 Err(WorkoutError::NoTrainer)
             ),
             "selected, so only the trainer is missing"
@@ -433,7 +446,7 @@ mod tests {
 
         assert_eq!(error.kind(), "storage");
         assert!(matches!(
-            workout_state.start(200, None).await,
+            workout_state.start(200, None, &recorder()).await,
             Err(WorkoutError::NoTrainer)
         ));
     }
@@ -485,7 +498,9 @@ mod tests {
             let slot = slot_with(&peripheral).await;
             let workout_state = selected_workout().await;
 
-            start_workout(200, &workout_state, &slot).await.unwrap();
+            start_workout(200, &workout_state, &slot, &recorder())
+                .await
+                .unwrap();
 
             until(|| peripheral.count(&set_power_200()) == 1).await;
         })
@@ -504,7 +519,10 @@ mod tests {
                 // The replace below is waiting for the slot by now.
                 sleep(Duration::from_millis(10)).await;
                 let trainer = read_trainer.as_ref().map(WorkoutTrainer::from);
-                workout_state.start(200, trainer).await.unwrap();
+                workout_state
+                    .start(200, trainer, &recorder())
+                    .await
+                    .unwrap();
                 drop(read_trainer);
             };
 
@@ -722,6 +740,31 @@ mod tests {
             assert_eq!(status.borrow().phase, Phase::Stopped);
             assert!(workout_state.take_running().await.is_none());
             assert!(slot.get().await.is_none());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_waits_for_the_workout_s_record() {
+        guard(async {
+            let peripheral = FakePeripheral::new().with_control_point_responder();
+            let slot = slot_with(&peripheral).await;
+            let workout_state = selected_workout().await;
+            let journal = MemoryJournal::new();
+            start_workout(200, &workout_state, &slot, &recorder_into(journal.clone()))
+                .await
+                .unwrap();
+            sleep(Duration::from_secs(3)).await;
+
+            shutdown(&workout_state, &slot, &Slot::default(), &no_discovery()).await;
+
+            let ids = journal.recording_ids();
+            assert_eq!(ids.len(), 1);
+            let record = journal
+                .record(&ids[0])
+                .expect("recorded before shutdown returned");
+            assert_eq!(record.end, RecordEnd::Stopped);
+            assert_eq!(record.recording.workout.name, "Ten minutes");
         })
         .await;
     }
@@ -1045,6 +1088,21 @@ mod tests {
     }
 
     /**
+     * Records into a `MemoryJournal`, without measurements.
+     */
+    fn recorder() -> RecorderSetup<MemoryJournal> {
+        recorder_into(MemoryJournal::new())
+    }
+
+    fn recorder_into(journal: Arc<MemoryJournal>) -> RecorderSetup<MemoryJournal> {
+        RecorderSetup {
+            journal,
+            measurements: tokio::sync::broadcast::channel(16).0,
+            errors: Arc::new(|_| {}),
+        }
+    }
+
+    /**
      * A workout state with a 10 minute workout selected at 100 % FTP, not started.
      */
     async fn selected_workout() -> WorkoutState {
@@ -1053,7 +1111,14 @@ mod tests {
             duration_ms: 600_000,
             power: 1.0,
         };
-        workout_state.select(vec![block]).await.unwrap();
+        let selection = Selection {
+            library_id: None,
+            workout: Workout {
+                name: "Ten minutes".into(),
+                blocks: vec![block],
+            },
+        };
+        workout_state.select(selection).await.unwrap();
         workout_state
     }
 

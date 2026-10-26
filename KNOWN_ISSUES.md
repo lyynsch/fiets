@@ -29,9 +29,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   strap yet. Check that discovery lists it (it must advertise `0x180D`, which the Heart Rate
   Profile only recommends), that `heart_rate` arrives about once a second, that it comes back
   after walking out of range, and how a strap without skin contact reports itself.
-- **The heart rate is only shown, not recorded.** It streams to the Workout page during a
-  workout, but no time series is kept: storing completed workouts (`backend-todos.md`, "track/
-  store workout data") doesn't exist yet.
 - **Connecting one device as the other kind can drop its link for a moment.** The connect
   commands don't check the other slot. `connect_to_device` on the heart rate monitor's device
   finds no FMS and disconnects it, and `connect_to_heart_rate_monitor` on the trainer's device
@@ -107,6 +104,17 @@ Plan and the steps still to come: `docs/DATABASE_PLAN.md`.
   the log. The Bluetooth init task has the same problem. Found by reading the code, not
   verified. A fix: keep the errors from before the first listener and replay them, or have the
   frontend ask for them once it has mounted.
+- **Recording is not verified with a trainer.** The recorder, `WorkoutHistory`, recovery and
+  the SIGKILL test (`crates/velo-store/tests/kill.rs`) run against real SQLite, and the session
+  tests against `FakePeripheral`, but no workout has been recorded from a real trainer and
+  heart rate monitor yet. Check that the power, cadence, speed, distance and heart rate series
+  fill as expected, and that a workout ended by closing the app is recovered on the next
+  start.
+- **A recording can miss its first measurements when the measurement broadcast lags.** The
+  recorder reads the trainer's and the heart rate monitor's measurements from a broadcast
+  (`MeasurementChannel`, 64 entries). It keeps receiving while the database is slow, so it
+  only falls behind if its task gets no time for half a minute; then it logs "Missed N
+  measurements" and those are lost.
 - **Damage found while the app runs isn't handled until the next start.** Opening runs
   `PRAGMA quick_check` and sets a damaged file aside. A job that hits `SQLITE_CORRUPT` later
   only fails (not retried), and every later call fails the same way until the app restarts and
