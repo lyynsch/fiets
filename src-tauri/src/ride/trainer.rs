@@ -4,6 +4,7 @@ use std::time::Duration;
 use btleplug::platform::Peripheral;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::Sender;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
@@ -124,6 +125,13 @@ impl<P: GattPeripheral> Trainer<P> {
      */
     pub fn is_connected_to(&self, id: &P::Id) -> bool {
         self.fms.peripheral_id() == *id && self.fms.is_link_up()
+    }
+
+    /**
+     * Whether the trainer's link is up, as `is_connected_to` sees it, and its changes.
+     */
+    pub fn link_up_changes(&self) -> watch::Receiver<bool> {
+        self.fms.link_up_changes()
     }
 
     /**

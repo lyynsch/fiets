@@ -98,6 +98,8 @@ pub struct FitnessMachineService<P: gatt::GattPeripheral = Peripheral> {
     link_state: Arc<StdMutex<LinkState>>,
     // Counts successful connects, so streams know when to subscribe again.
     link: Arc<watch::Sender<u64>>,
+    // `is_link_up`, published while `link_state` is held, so it changes in the same order.
+    link_up: Arc<watch::Sender<bool>>,
     // Set by `close`. Then nothing connects through this service or its clones again.
     closed: Arc<AtomicBool>,
 }
@@ -180,6 +182,7 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
             connecting: Arc::new(Mutex::new(())),
             link_state: Arc::new(StdMutex::new(LinkState::default())),
             link: Arc::new(watch::channel(0).0),
+            link_up: Arc::new(watch::channel(false).0),
             closed: Arc::new(AtomicBool::new(false)),
         })
     }
@@ -263,6 +266,13 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
      */
     pub fn is_link_up(&self) -> bool {
         self.link_state().session.is_some()
+    }
+
+    /**
+     * `is_link_up`, and its changes: when a session starts or ends.
+     */
+    pub fn link_up_changes(&self) -> watch::Receiver<bool> {
+        self.link_up.subscribe()
     }
 
     /**
@@ -608,6 +618,7 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
                 token: token.clone(),
                 indoor_bike_data: None,
             });
+            self.publish_link_up(&state);
             id
         };
         self.control_point.on_disconnect();
@@ -677,6 +688,7 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
             }
             state.session = None;
             state.subscriptions.clear();
+            self.publish_link_up(&state);
         }
         self.control_point.on_disconnect();
     }
@@ -694,7 +706,21 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
 
     fn reset_link_state(&self) {
         self.control_point.on_disconnect();
-        Self::reset(&mut self.link_state());
+        let mut state = self.link_state();
+        Self::reset(&mut state);
+        self.publish_link_up(&state);
+    }
+
+    /**
+     * Publishes whether `state` has a session. The caller holds `link_state`.
+     */
+    fn publish_link_up(&self, state: &LinkState) {
+        let up = state.session.is_some();
+        self.link_up.send_if_modified(|current| {
+            let changed = *current != up;
+            *current = up;
+            changed
+        });
     }
 
     /**
@@ -1115,6 +1141,29 @@ mod tests {
             // Bumped once: the second call found the session.
             assert!(link.has_changed().unwrap());
             assert_eq!(*link.borrow_and_update(), 1);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn link_up_changes_follow_the_session() {
+        guard(async {
+            let (fms, trainer) = service();
+            let mut link_up = fms.link_up_changes();
+            assert!(!*link_up.borrow_and_update());
+
+            fms.connect().await.unwrap();
+            assert!(link_up.has_changed().unwrap());
+            assert!(*link_up.borrow_and_update());
+
+            trainer.drop_link();
+            link_up.changed().await.unwrap();
+            assert!(!*link_up.borrow_and_update());
+
+            fms.connect().await.unwrap();
+            fms.close();
+            assert!(!*link_up.borrow_and_update());
+            assert!(!fms.is_link_up());
         })
         .await;
     }

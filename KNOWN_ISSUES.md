@@ -67,11 +67,10 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   with the same name can't be told apart, BlueZ's list includes cached devices that are out of
   range, and a device listed without a name ("unknown device") can't be connected. The device
   list is already keyed by `PeripheralId` (`DeviceList`), but `BluetoothDevice` doesn't carry it.
-- **The discovered devices' `isConnected` goes stale.** The DEVICE_INFO emitter computes it
-  only when an advertisement arrives, and `device_info` (`bluetooth/device_context.rs`) drops
-  `DeviceConnected`/`DeviceDisconnected`. A connected trainer usually stops advertising, so it
-  stays listed as not connected. Devices are never removed from the list either. The frontend
-  doesn't show `isConnected` yet.
+- **Discovered devices are never removed from the list.** The DEVICE_INFO emitter's
+  `DeviceList` (`follow_devices`, `app/emitters.rs`) only adds and updates devices, also across
+  a stop and restart of discovery. A trainer that was switched off stays listed, and connecting
+  to it runs into the connect timeout.
 
 ## Frontend (PoC)
 

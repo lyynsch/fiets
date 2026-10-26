@@ -226,7 +226,9 @@ so `get()` hands out a clone and releases the lock right away.
 
 `get_or_try_init` checks under the read lock, then takes the write lock and checks again before
 running `init`. Concurrent callers wait for one `init`, and a failed `init` leaves the slot empty
-so the next call retries (covered by tests in `app/state.rs`).
+so the next call retries (covered by tests in `app/state.rs`). `changes()` is a `watch` that
+changes after every set or clear, for a task that follows what the slot holds (task 4 follows
+the trainer).
 
 ### `Trainer` (`ride/trainer.rs`)
 
@@ -347,7 +349,10 @@ Tasks 7, 8 and 10–12 keep their `JoinHandle`s: `Trainer::shutdown` awaits 7 an
 - The DEVICE_INFO emitter (task 4) marks the trainer's device as connected with
   `Trainer::is_connected_to`: the peripheral id (addresses aren't unique on every platform)
   and `FitnessMachineService::is_link_up` (the link has a session), not `is_connected`, so an
-  advertisement costs no D-Bus call.
+  advertisement costs no D-Bus call. It updates the list on each `DeviceInfo`, when
+  `Slot<Trainer>::changes` changes, and when the trainer's `link_up_changes` does: the FMS
+  publishes `is_link_up` to a `watch` while it holds `link_state`, whenever a session starts
+  or ends. The loop is `follow_devices`, tested against `FakePeripheral`.
 - `FitnessMachineService.link` is a `watch` channel counting new links (connects and adopted
   links). Task 7 waits on it to subscribe again, task 11 to apply the target again.
 - The central event loop and the FMS filter forward with `try_send`: a slow consumer drops an
@@ -395,7 +400,7 @@ flowchart LR
 
 | Event (`app/events.rs`) | Name | Payload | Producer |
 |---|---|---|---|
-| `DEVICE_INFO` | `fms_devices_updated` | `Vec<BluetoothDevice>` | task 4: keeps a `DeviceList` and emits it when a `DeviceInfo` changes it |
+| `DEVICE_INFO` | `fms_devices_updated` | `Vec<BluetoothDevice>` | task 4: keeps a `DeviceList` and emits it when a `DeviceInfo` changes it, or the trainer's device connects or disconnects |
 | `RIDE_DATA` | `indoor_bike_data` | `RideData` | task 3 |
 | `APP_ERROR` | `app_error` | `AppError` (`{ kind, message }`) | task 2 |
 | `WORKOUT_FINISHED` | `workout_finished` | none | task 2b, when a workout ran all its blocks |
