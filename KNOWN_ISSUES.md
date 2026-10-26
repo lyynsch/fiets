@@ -67,12 +67,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   with the same name can't be told apart, BlueZ's list includes cached devices that are out of
   range, and a device listed without a name ("unknown device") can't be connected. The device
   list is already keyed by `PeripheralId` (`DeviceList`), but `BluetoothDevice` doesn't carry it.
-- **`get_fms_devices` marks every device connected on macOS.** Its `is_connected`
-  (`commands/device.rs`) compares addresses, and CoreBluetooth reports `00:00:00:00:00:00` for
-  every peripheral, so once a trainer is connected, every listed device is. The DEVICE_INFO
-  emitter compares `PeripheralId`s instead (`is_trainer_device`, `app/emitters.rs`). It also
-  lists every FTMS machine (treadmills, rowers), while discovery keeps only indoor bikes
-  (`advertises_indoor_bike`).
 - **The discovered devices' `isConnected` goes stale.** The DEVICE_INFO emitter computes it
   only when an advertisement arrives, and `device_info` (`bluetooth/device_context.rs`) drops
   `DeviceConnected`/`DeviceDisconnected`. A connected trainer usually stops advertising, so it

@@ -11,11 +11,12 @@ use velo_ftms::{
     control_point::ControlPointCommand, fitness_machine_service::FitnessMachineService,
     gatt::GattPeripheral, link_supervisor::supervise_link, machine_status::FitnessMachineStatus,
 };
+use velo_workout::target::{Target, TargetSink as _};
 
 use super::{
     ride_controller::{RideController, RideControllerError},
     ride_data::RideData,
-    ride_data_provider::RideDataProvider,
+    ride_data_provider::{RideDataProvider, RideDataProviderError},
     target::{ErrorSink, TargetWriter},
 };
 
@@ -31,14 +32,15 @@ const RESET_TIMEOUT: Duration = Duration::from_secs(2);
 
 /**
  * The services for the trainer in use. They are created and replaced together (in a
- * `Slot<Trainer>`), so commands never see a half set up trainer.
+ * `Slot<Trainer>`), so commands never see a half set up trainer. The app layer uses its
+ * methods, not the services themselves.
  */
 #[derive(Debug, Clone)]
 pub struct Trainer<P: GattPeripheral = Peripheral> {
-    pub fms: FitnessMachineService<P>,
-    pub ride_data_provider: RideDataProvider<P>,
+    fms: FitnessMachineService<P>,
+    ride_data_provider: RideDataProvider<P>,
     /** Where targets are set. Its task applies them, and applies them again after a reconnect. */
-    pub targets: Arc<TargetWriter>,
+    pub(super) targets: Arc<TargetWriter>,
     events: broadcast::Sender<TrainerEvent>,
     // Stops this trainer's tasks: the link supervisor, the target writer, the event mapper and
     // the ride data stream.
@@ -109,6 +111,51 @@ impl<P: GattPeripheral> Trainer<P> {
      */
     pub fn events(&self) -> broadcast::Receiver<TrainerEvent> {
         self.events.subscribe()
+    }
+
+    pub fn peripheral_id(&self) -> P::Id {
+        self.fms.peripheral_id()
+    }
+
+    /**
+     * Whether the trainer is on the peripheral `id` and its link is up. Uses the FMS's link
+     * state (`is_link_up`) instead of asking the peripheral, so it's cheap enough to run for
+     * every advertisement.
+     */
+    pub fn is_connected_to(&self, id: &P::Id) -> bool {
+        self.fms.peripheral_id() == *id && self.fms.is_link_up()
+    }
+
+    /**
+     * The trainer's peripheral, None while it isn't connected.
+     */
+    pub async fn connected_peripheral(&self) -> Option<P> {
+        self.fms.get_connected_device().await
+    }
+
+    /**
+     * Sets the target and returns at once. The target writer applies it and reports failures
+     * to the `ErrorSink`.
+     */
+    pub fn set_target(&self, target: Target) {
+        self.targets.set(target);
+    }
+
+    /**
+     * Sends every Indoor Bike Data record to the ride data channel until `stop_ride_data` or
+     * `shutdown`.
+     */
+    pub async fn start_ride_data(&self) -> Result<(), RideDataProviderError> {
+        self.ride_data_provider.start_stream().await
+    }
+
+    pub async fn stop_ride_data(&self) {
+        self.ride_data_provider.stop_stream().await;
+    }
+
+    #[cfg(test)]
+    pub fn has_control(&self) -> bool {
+        self.fms.has_control()
     }
 
     /**
@@ -281,6 +328,23 @@ mod tests {
             .await
             .expect("the task didn't end")
             .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn is_connected_to_its_own_peripheral_while_the_link_is_up() {
+        guard(async {
+            let (trainer, peripheral) = set_up().await;
+            let id = peripheral.id();
+
+            assert!(trainer.is_connected_to(&id));
+            assert!(!trainer.is_connected_to(&"other-trainer"));
+
+            // After the supervisor's first check, which would reconnect right away.
+            sleep(Duration::from_millis(10)).await;
+            peripheral.drop_link();
+            until(|| !trainer.is_connected_to(&id)).await;
+        })
+        .await;
     }
 
     #[tokio::test(start_paused = true)]

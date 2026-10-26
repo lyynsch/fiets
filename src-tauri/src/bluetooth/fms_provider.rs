@@ -70,7 +70,7 @@ impl<E: DeviceEventSource> FmsProvider<E> {
                 };
                 log::debug!(target: &FMS_LOGGER_TARGET, "Got device info {:?}", device_info);
 
-                if advertises_indoor_bike(&device_info.service_data, &device_info.services) {
+                if is_indoor_bike(&device_info) {
                     log::info!(target: &FMS_LOGGER_TARGET, "Found FMS device {:?}", device_info.id);
                     if let Err(e) = device_event_handler.try_send(device_info) {
                         log::warn!(target: &FMS_LOGGER_TARGET, "Dropping device info: {e}");
@@ -96,6 +96,24 @@ impl<E: DeviceEventSource> FmsProvider<E> {
 
         self.events.stop_listening().await;
     }
+}
+
+/**
+ * The indoor bikes among the devices `device_context` finds in a short scan, by the same rule
+ * as discovery.
+ */
+pub async fn find_fms_devices(
+    device_context: &DeviceContext,
+) -> Result<Vec<DeviceInfo>, ConnectionError> {
+    let devices = device_context.find_devices().await?;
+    Ok(devices.into_iter().filter(is_indoor_bike).collect())
+}
+
+/**
+ * Whether a device advertises the FTMS as an indoor bike (see `advertises_indoor_bike`).
+ */
+fn is_indoor_bike<Id>(device_info: &DeviceInfo<Id>) -> bool {
+    advertises_indoor_bike(&device_info.service_data, &device_info.services)
 }
 
 #[cfg(test)]
