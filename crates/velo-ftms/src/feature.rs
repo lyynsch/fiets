@@ -65,6 +65,39 @@ impl SupportedPowerRange {
 }
 
 /**
+ * Supported Resistance Level Range [GSS]: min (s16), max (s16), minimum increment (u16), each
+ * in steps of 0.1.
+ */
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SupportedResistanceRange {
+    pub min: i16,
+    pub max: i16,
+    pub increment: u16,
+}
+
+impl SupportedResistanceRange {
+    /**
+     * The lowest level a Set Target Resistance Level parameter (u8, 0.1) can express that the
+     * range supports: min, or the first step above it that isn't negative. None if no level
+     * between 0 and 25.5 is on the range's steps.
+     */
+    pub fn lowest_settable(&self) -> Option<u8> {
+        let (min, max) = (i32::from(self.min), i32::from(self.max));
+        let increment = i32::from(self.increment.max(1));
+        let steps = if min < 0 {
+            (-min + increment - 1) / increment
+        } else {
+            0
+        };
+        let lowest = min + steps * increment;
+        if lowest > max {
+            return None;
+        }
+        u8::try_from(lowest).ok()
+    }
+}
+
+/**
  * Parses the 8 byte Feature value: machine features (u32), target setting features (u32).
  */
 pub fn parse_features(data: &[u8]) -> Option<FitnessMachineFeatures> {
@@ -88,11 +121,62 @@ pub fn parse_supported_power_range(data: &[u8]) -> Option<SupportedPowerRange> {
     (range.min <= range.max).then_some(range)
 }
 
+/**
+ * Parses the Supported Resistance Level Range. Returns None if it's too short or min is above
+ * max.
+ */
+pub fn parse_supported_resistance_range(data: &[u8]) -> Option<SupportedResistanceRange> {
+    let mut reader = ByteReader::new(data);
+    let range = SupportedResistanceRange {
+        min: reader.i16()?,
+        max: reader.i16()?,
+        increment: reader.u16()?,
+    };
+    (range.min <= range.max).then_some(range)
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn parses_the_supported_resistance_range() {
+        // -10.0 to 100.0, in steps of 0.5
+        let range = parse_supported_resistance_range(&[0x9C, 0xFF, 0xE8, 0x03, 0x05, 0x00]);
+
+        assert_eq!(
+            range,
+            Some(SupportedResistanceRange {
+                min: -100,
+                max: 1000,
+                increment: 5
+            })
+        );
+        assert_eq!(parse_supported_resistance_range(&[0x00, 0x00, 0x01]), None);
+        assert_eq!(
+            parse_supported_resistance_range(&[0x0A, 0x00, 0x05, 0x00, 0x01, 0x00]),
+            None,
+            "min above max"
+        );
+    }
+
+    #[test]
+    fn the_lowest_settable_resistance_is_on_the_range_s_steps() {
+        let range = |min, max, increment| SupportedResistanceRange {
+            min,
+            max,
+            increment,
+        };
+
+        assert_eq!(range(10, 200, 10).lowest_settable(), Some(10));
+        assert_eq!(range(0, 200, 10).lowest_settable(), Some(0));
+        assert_eq!(range(-25, 200, 10).lowest_settable(), Some(5));
+        assert_eq!(range(-25, 200, 0).lowest_settable(), Some(0));
+        assert_eq!(range(-25, -5, 10).lowest_settable(), None, "all negative");
+        assert_eq!(range(300, 400, 1).lowest_settable(), None, "above 25.5");
+    }
 
     #[test]
     fn parses_features() {

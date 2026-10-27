@@ -16,7 +16,8 @@ use crate::control_point::ControlPointError;
 use super::control_point::ControlPointCommand;
 use super::control_point_client::{ControlPointClient, ControlPointTransport};
 use super::feature::{
-    parse_features, parse_supported_power_range, FitnessMachineFeatures, SupportedPowerRange,
+    parse_features, parse_supported_power_range, parse_supported_resistance_range,
+    FitnessMachineFeatures, SupportedPowerRange, SupportedResistanceRange,
 };
 // Bounds name the trait by path, so btleplug's methods on `Peripheral` can't become ambiguous.
 use super::gatt::{self, GattService, ServiceKind};
@@ -27,6 +28,7 @@ use super::machine_status::FitnessMachineStatus;
 use super::uuids::{
     FITNESS_MACHINE_SERVICE_UUID, FMC_CONTROL_POINT_UUID, FMC_FEATURES_UUID,
     FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID, FMC_SUPPORTED_POWER_RANGE_UUID,
+    FMC_SUPPORTED_RESISTANCE_RANGE_UUID,
 };
 
 /**
@@ -73,6 +75,7 @@ struct Characteristics {
     status: Option<Characteristic>,
     features: Option<Characteristic>,
     power_range: Option<Characteristic>,
+    resistance_range: Option<Characteristic>,
 }
 
 /**
@@ -119,6 +122,7 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
             status: find(FMC_STATUS_UUID),
             features: find(FMC_FEATURES_UUID),
             power_range: find(FMC_SUPPORTED_POWER_RANGE_UUID),
+            resistance_range: find(FMC_SUPPORTED_RESISTANCE_RANGE_UUID),
         };
 
         let transport = BleControlPoint {
@@ -237,6 +241,17 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
     pub async fn read_supported_power_range(&self) -> Result<SupportedPowerRange, ReadError> {
         let data = self.read(FMC_SUPPORTED_POWER_RANGE_UUID).await?;
         parse_supported_power_range(&data).ok_or(ReadError::Malformed(data))
+    }
+
+    /**
+     * Reads the Supported Resistance Level Range characteristic. Only present if the trainer
+     * supports resistance targets.
+     */
+    pub async fn read_supported_resistance_range(
+        &self,
+    ) -> Result<SupportedResistanceRange, ReadError> {
+        let data = self.read(FMC_SUPPORTED_RESISTANCE_RANGE_UUID).await?;
+        parse_supported_resistance_range(&data).ok_or(ReadError::Malformed(data))
     }
 
     /**
@@ -433,6 +448,7 @@ impl Characteristics {
             FMC_STATUS_UUID => self.status.as_ref(),
             FMC_FEATURES_UUID => self.features.as_ref(),
             FMC_SUPPORTED_POWER_RANGE_UUID => self.power_range.as_ref(),
+            FMC_SUPPORTED_RESISTANCE_RANGE_UUID => self.resistance_range.as_ref(),
             _ => None,
         }
     }
