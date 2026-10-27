@@ -134,19 +134,6 @@ Why it is built this way, and what it protects against: the Database section of
   `PRAGMA quick_check` and sets a damaged file aside. A job that hits `SQLITE_CORRUPT` later
   only fails (not retried), and every later call fails the same way until the app restarts and
   opening sets the file aside.
-- **A database call has no deadline.** `Database::attempt` (`velo-store/src/database.rs`) waits
-  for the worker's answer without a timeout, and `RetryPolicy` only limits how often a failed
-  call is repeated. A command queued behind a slow job waits as long as that job takes: the
-  first open (`quick_check`, and the `VACUUM INTO` backup before migrating a big file), a 5 s
-  busy wait, a stalled file system. `RetryPolicy::Interactive` promises a quick answer but
-  doesn't enforce it. Found by reading the code. A fix: a timeout on each Interactive attempt,
-  returned as a transient error (the job still completes on the worker).
-- **Recovery reads and removes the fallback files on a runtime thread.**
-  `Recovery::import_unsaved` (`velo-store/src/recovery.rs`) calls `UnsavedRecords::read_all`
-  and `remove` (`std::fs`) inside the async `recover`, which blocks a tokio worker meanwhile. The files are small and it
-  runs once at startup, so it's cheap today. `spawn_blocking`, or a job on the `velo-db` worker,
-  would keep it from turning into a stall. (`keep` at exit runs inside `block_on` on the main
-  thread, which is fine.)
 
 ## Async / lifecycle
 
