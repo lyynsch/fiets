@@ -88,13 +88,18 @@ impl Recovery {
     /**
      * Imports each fallback file and removes it once the database has its record. A file
      * that can't be read stays. One that can't be removed is imported again next time, which
-     * changes nothing.
+     * changes nothing. The files are read and removed on a blocking thread, not the runtime's.
      */
     async fn import_unsaved(&self, report: &mut RecoveryReport) {
         let Some(unsaved) = &self.unsaved else {
             return;
         };
-        let files = match unsaved.read_all() {
+        let files = match blocking({
+            let unsaved = unsaved.clone();
+            move || unsaved.read_all()
+        })
+        .await
+        {
             Ok(files) => files,
             Err(e) => {
                 log::error!(target: LOGGER_TARGET, "Could not read the fallback files: {e}");
@@ -111,7 +116,12 @@ impl Recovery {
                 Ok(id) => {
                     log::info!(target: LOGGER_TARGET, "Imported {}", path.display());
                     report.recovered.push(id);
-                    if let Err(e) = unsaved.remove(&path) {
+                    let removed = blocking({
+                        let (unsaved, path) = (unsaved.clone(), path.clone());
+                        move || unsaved.remove(&path)
+                    })
+                    .await;
+                    if let Err(e) = removed {
                         log::warn!(target: LOGGER_TARGET, "Could not remove {}: {e}", path.display());
                     }
                 }
@@ -189,6 +199,17 @@ impl RecordFallback for Recovery {
         );
         Ok(())
     }
+}
+
+/**
+ * Runs file work on tokio's blocking threads, so it never stalls a runtime thread.
+ */
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, StoreError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| StoreError::Panicked(e.to_string()))?
 }
 
 #[cfg(test)]

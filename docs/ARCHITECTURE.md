@@ -218,7 +218,7 @@ repeated.
 |---|---|---|
 | Driver | `rusqlite` with SQLite compiled in | Every platform, mobile included, runs the same SQLite. An async driver would run SQLite on a thread anyway and costs many more dependencies; SQL from the frontend would spread database access through the code. |
 | Connections | One, owned by a worker thread; each call is one transaction | SQLite has a single writer anyway, and every access goes through one place. |
-| Retries | Transient errors retried by policy (short for commands, long for the recorder); write jobs are idempotent | A commit that failed may still have gone through. |
+| Retries | Transient errors retried by policy (short for commands, long for the recorder); a command waits a bounded time for each attempt; write jobs are idempotent | A commit that failed may still have gone through, and a command must answer even while a slow job runs. |
 | Migrations | Hand-written, tracked with `user_version`, one transaction each, a backup copy first | Small, with no dependency that dictates the Rust or rusqlite version. |
 | Stored format | Versioned JSON beside a format version; each version frozen, with a golden file | Readable data, and old rows keep decoding. |
 | Three representations | A domain type, a storage DTO and an IPC DTO | Neither the code nor the IPC contract can change a stored format by accident. |

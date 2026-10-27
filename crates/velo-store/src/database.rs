@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use tokio::sync::oneshot;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use crate::error::{ErrorSink, StoreError};
 use crate::migrations::{self, Migration};
@@ -137,7 +137,9 @@ impl Database {
 
     /**
      * Sends `op` to the worker until it succeeds, fails with an error that isn't transient, or
-     * the policy gives up. Waits with tokio's clock in between.
+     * the policy gives up. Waits with tokio's clock in between. An attempt that misses the
+     * policy's deadline isn't repeated: the worker is busy, and another job would only queue
+     * behind the first.
      */
     async fn run<T, F>(
         &self,
@@ -152,7 +154,11 @@ impl Database {
         let op = Arc::new(op);
         let mut attempt = 1;
         loop {
-            match self.attempt(behavior, &op).await {
+            match self.attempt(policy, behavior, &op).await {
+                Err(error @ StoreError::Timeout(_)) => {
+                    log::warn!(target: LOGGER_TARGET, "{error}");
+                    return Err(error);
+                }
                 Err(error) if error.is_transient() => {
                     let Some(delay) = policy.delay_after(attempt) else {
                         return Err(error);
@@ -168,6 +174,7 @@ impl Database {
 
     async fn attempt<T, F>(
         &self,
+        policy: RetryPolicy,
         behavior: TransactionBehavior,
         op: &Arc<F>,
     ) -> Result<T, StoreError>
@@ -181,7 +188,13 @@ impl Database {
             // The caller may have stopped waiting. The transaction is done either way.
             let _ = reply.send(worker.run(behavior, &*op));
         }))?;
-        answer.await.map_err(|_| StoreError::WorkerGone)?
+        let answer = match policy.attempt_deadline() {
+            Some(deadline) => timeout(deadline, answer)
+                .await
+                .map_err(|_| StoreError::Timeout(deadline))?,
+            None => answer.await,
+        };
+        answer.map_err(|_| StoreError::WorkerGone)?
     }
 
     /**
@@ -485,6 +498,35 @@ mod tests {
             1,
             "the failed attempt was rolled back"
         );
+    }
+
+    #[tokio::test]
+    async fn an_interactive_call_behind_a_slow_job_times_out_once_and_the_job_finishes() {
+        let (_dir, database, _) = database();
+        profile_count(&database).await; // opened
+        let slow = tokio::spawn({
+            let database = database.clone();
+            async move {
+                database
+                    .write(RetryPolicy::Background, |tx| {
+                        thread::sleep(Duration::from_millis(3_500));
+                        insert_profile(tx)
+                    })
+                    .await
+            }
+        });
+        sleep(Duration::from_millis(100)).await;
+        let asked = tokio::time::Instant::now();
+
+        let result = profile_count_result(&database).await;
+
+        assert!(matches!(result, Err(StoreError::Timeout(_))), "{result:?}");
+        assert!(
+            asked.elapsed() < Duration::from_millis(3_300),
+            "not repeated"
+        );
+        slow.await.unwrap().unwrap();
+        assert_eq!(profile_count(&database).await, 1);
     }
 
     #[tokio::test]
