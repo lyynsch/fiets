@@ -1,4 +1,3 @@
-use serde::Serialize;
 use thiserror::Error;
 
 use crate::byte_utility::ByteReader;
@@ -9,7 +8,7 @@ use crate::connectivity::ConnectionError;
  */
 pub const RESPONSE_CODE_OP_CODE: u8 = 0x80;
 
-#[derive(Clone, Serialize, Debug, Error, PartialEq)]
+#[derive(Clone, Debug, Error, PartialEq)]
 pub enum ControlPointError {
     #[error("Trainer control failed: {0}")]
     Unknown(String),
@@ -34,7 +33,7 @@ pub enum ControlPointError {
 }
 
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FMControlPointOpCode {
     RequestControl = 0x00,
     Reset = 0x01,

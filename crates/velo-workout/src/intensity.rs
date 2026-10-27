@@ -1,13 +1,9 @@
-use serde::{Deserialize, Serialize};
-
 use crate::target::Target;
 
 /**
  * Makes a workout harder or easier by adjusting each power target. Free rides stay free.
- * Serialized as `{ kind: "offset" | "percent", value }`.
  */
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", tag = "kind", content = "value")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intensity {
     /** W added to each power target, negative makes the workout easier */
     Offset(i16),

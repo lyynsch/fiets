@@ -26,9 +26,9 @@ paths:
 
 ## Layers
 
-- Only `lib.rs`, `app/` and `commands/` use `tauri`, `AppError`, `Slot` and the channel
-  structs. `bluetooth/` and `ride/` never import from `app/` or `commands/`; they return their
-  own `{Thing}Error` and take callbacks such as `ErrorSink`. The "layering" step of
+- Only `lib.rs`, `app/` and `commands/` use `tauri`, `AppError`, `Slot`, the channel
+  structs and `ipc/`. `bluetooth/` and `ride/` never import from `app/`, `commands/` or
+  `ipc/`; they return their own `{Thing}Error` and take callbacks such as `ErrorSink`. The "layering" step of
   `devtools/verify_backend.sh` checks this.
 - `crates/velo-ftms` (FTMS protocol), `crates/velo-workout` (workout and `Target`) and
   `crates/velo-store` (the SQLite database) are libraries the app crate depends on. They don't
@@ -106,9 +106,15 @@ paths:
 
 ## IPC types
 
-- Structs sent to the frontend derive `Serialize` with `#[serde(rename_all = "camelCase")]`
-  (see `bluetooth/dto.rs`). Command arguments arrive camelCase from JS and Tauri maps them to
-  snake_case parameter names automatically.
+- Every type sent to or received from the frontend lives in `src-tauri/src/ipc/`, the only
+  code besides `AppError` that uses serde (`verify_backend.sh` checks it). A domain type never
+  goes over the wire as it is: the wire type mirrors it (`IntensityDto` for `Intensity`) and
+  converts from it with an explicit `From` (or into it, for a command argument), so renaming a
+  domain type or variant breaks the build instead of the frontend. `velo-ftms` and
+  `velo-workout` have no serde at all.
+- Wire structs derive `Serialize` with `#[serde(rename_all = "camelCase")]` (see
+  `ipc/device.rs`). Command arguments arrive camelCase from JS and Tauri maps them to
+  snake_case parameter names automatically. A test pins each type's JSON.
 - Event names live as constants in `app/events.rs`. Never inline event-name strings.
 
 ## BLE / FMS

@@ -1,4 +1,4 @@
-/** `UserProfile` in src-tauri/src/commands/profile.rs */
+/** `UserProfile` in src-tauri/src/ipc/profile.rs */
 export interface UserProfile {
   /** May be empty */
   name: string;

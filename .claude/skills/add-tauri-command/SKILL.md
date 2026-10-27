@@ -28,7 +28,10 @@ compile error.
      the trainer) are `Slot<T>`s (`app/state.rs`): `slot.get().await.ok_or(AppError::NoTrainer)?`.
    - Keep it thin. Logic that combines several services (setting up or replacing the trainer)
      goes in `app/session.rs`.
-2. **Return types** derive `Serialize` with `#[serde(rename_all = "camelCase")]`.
+2. **Argument and return types** go in `src-tauri/src/ipc/<area>.rs`, the only code that uses
+   serde: derive `Serialize` (or `Deserialize`, for an argument) with
+   `#[serde(rename_all = "camelCase")]`, and convert from the domain type with an explicit
+   `From` instead of serializing it as it is. Add a test that pins the JSON.
 3. **Register it** in `generate_handler![...]` in `src-tauri/src/lib.rs`.
 4. **Manage any new state** in `.setup(...)` in `lib.rs` (`app.manage(...)`), never from a
    command: a second `manage` for the same type is silently ignored. Use a `Slot<T>` if it can

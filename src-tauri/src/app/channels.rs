@@ -7,7 +7,7 @@ use velo_store::error::ErrorSink as StoreErrorSink;
 use velo_workout::{record::Measurement, recorder::LiveUpdate};
 
 use crate::{
-    bluetooth::{discovery::DiscoveredDevice, dto::BluetoothStatus},
+    bluetooth::{adapter_state::BluetoothStatus, discovery::DiscoveredDevice},
     ride::{measurement::Measurements, target::ErrorSink},
 };
 

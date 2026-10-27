@@ -1,11 +1,12 @@
 use serde::Serialize;
 use velo_workout::{
-    intensity::Intensity,
     record::{Measurement, Recording, RecordingEvent, TimeSeries},
     recorder::{LiveUpdate, RecordingSnapshot},
-    runner::{Phase, WorkoutEvent},
+    runner::WorkoutEvent,
     target::Target,
 };
+
+use super::workout::{IntensityDto, PhaseDto};
 
 /**
  * The recording so far, for the live chart (`get_live_recording`). `lastSeq` is the last event
@@ -62,14 +63,14 @@ pub enum RecordingUpdateEvent {
     Paused,
     Resumed,
     IntensityChanged {
-        intensity: Intensity,
+        intensity: IntensityDto,
     },
     /** null while the target is free */
     TargetChanged {
         power: Option<u16>,
     },
     Ended {
-        phase: Phase,
+        phase: PhaseDto,
     },
 }
 
@@ -88,7 +89,7 @@ pub struct PauseDto {
 pub struct IntensityChangeDto {
     pub at_ms: u64,
     pub workout_ms: u64,
-    pub intensity: Intensity,
+    pub intensity: IntensityDto,
 }
 
 /**
@@ -160,7 +161,7 @@ impl IntensityChangeDto {
             .map(|change| IntensityChangeDto {
                 at_ms: change.at_ms,
                 workout_ms: recording.workout_ms(change.at_ms),
-                intensity: change.intensity,
+                intensity: change.intensity.into(),
             })
             .collect()
     }
@@ -211,7 +212,9 @@ impl From<RecordingEvent> for RecordingUpdateEvent {
                 WorkoutEvent::Paused => RecordingUpdateEvent::Paused,
                 WorkoutEvent::Resumed => RecordingUpdateEvent::Resumed,
                 WorkoutEvent::IntensityChanged(intensity) => {
-                    RecordingUpdateEvent::IntensityChanged { intensity }
+                    RecordingUpdateEvent::IntensityChanged {
+                        intensity: intensity.into(),
+                    }
                 }
                 WorkoutEvent::TargetChanged(target) => RecordingUpdateEvent::TargetChanged {
                     power: match target {
@@ -219,7 +222,9 @@ impl From<RecordingEvent> for RecordingUpdateEvent {
                         Target::Free => None,
                     },
                 },
-                WorkoutEvent::Ended(phase) => RecordingUpdateEvent::Ended { phase },
+                WorkoutEvent::Ended(phase) => RecordingUpdateEvent::Ended {
+                    phase: phase.into(),
+                },
             },
         }
     }
@@ -242,6 +247,7 @@ mod tests {
     use velo_workout::{
         record::{RecordBuilder, RecordingStart, TrainerMeasurement},
         recorder::RecordingId,
+        runner::Phase,
         workout_parser::{Block, Workout},
     };
 

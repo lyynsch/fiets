@@ -7,7 +7,6 @@ use tokio_util::sync::CancellationToken;
 use velo_ftms::advertisement::{advertises_heart_rate_service, advertises_indoor_bike};
 
 use crate::bluetooth::device_context::{DeviceContext, DeviceEventSource, DeviceInfo};
-use crate::bluetooth::dto::DeviceKind;
 use crate::bluetooth::error::BluetoothError;
 
 static LOGGER_TARGET: &str = "Discovery";
@@ -22,6 +21,17 @@ pub struct DeviceDiscovery<E: DeviceEventSource = DeviceContext> {
     // Set while discovery runs. Held for the whole start and stop, so a stop waits for a start
     // in progress instead of finding no token and leaving the scan on.
     token: Arc<Mutex<Option<CancellationToken>>>,
+}
+
+/**
+ * What Velo can use a discovered device as, by what it advertises.
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceKind {
+    /** An FTMS indoor bike */
+    Trainer,
+    /** A device with the Heart Rate Service */
+    HeartRateMonitor,
 }
 
 /**

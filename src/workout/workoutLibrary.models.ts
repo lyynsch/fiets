@@ -1,4 +1,4 @@
-/** `WorkoutSummary` in src-tauri/src/commands/library.rs: a workout in the library */
+/** `WorkoutSummary` in src-tauri/src/ipc/library.rs: a workout in the library */
 export interface WorkoutSummary {
   id: number;
   name: string;
@@ -6,7 +6,7 @@ export interface WorkoutSummary {
   importedAt: number;
 }
 
-/** `SelectedWorkout` in src-tauri/src/commands/library.rs: the workout the next start runs */
+/** `SelectedWorkout` in src-tauri/src/ipc/library.rs: the workout the next start runs */
 export interface SelectedWorkout {
   id: number;
   name: string;

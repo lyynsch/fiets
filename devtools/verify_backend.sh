@@ -31,8 +31,14 @@ echo "ok"
 # `(app|commands)::` also catches grouped imports such as `use crate::{\n    app::...}`.
 # The crates under crates/ can't import the app crate at all; they must not depend on Tauri.
 step "layering"
-if grep -rnE '\btauri\b|\b(app|commands)::' src-tauri/src/{bluetooth,ride}; then
-    fail "bluetooth/ and ride/ must not use tauri or import from app/ or commands/."
+if grep -rnE '\btauri\b|\b(app|commands|ipc)::' src-tauri/src/{bluetooth,ride}; then
+    fail "bluetooth/ and ride/ must not use tauri or import from app/, commands/ or ipc/."
+fi
+# The wire types live in ipc/ alone (AppError serializes itself), so a domain type never goes
+# over the wire as it is. velo-store's serde is for its stored formats, not the wire.
+if grep -rnwE 'serde|Serialize|Deserialize' src-tauri/src crates/velo-ftms crates/velo-workout \
+        | grep -vE '^src-tauri/src/(ipc/|app/error\.rs)' | grep -v 'serde_json'; then
+    fail "Only src-tauri/src/ipc/ may use serde; velo-ftms and velo-workout must not."
 fi
 if grep -rnE '\btauri\b' crates/; then
     fail "crates/ (velo-ftms, velo-store, velo-workout) must not use or depend on tauri."

@@ -1,4 +1,3 @@
-use serde::Serialize;
 use thiserror::Error;
 
 use crate::byte_utility::{is_flag_set_u16, ByteReader};
@@ -14,8 +13,7 @@ const ENERGY_NOT_AVAILABLE_U8: u8 = 0xFF;
 /**
  * One Indoor Bike Data record (§4.9). A field is None when the trainer didn't send it.
  */
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct IndoorBikeData {
     pub speed: Option<Speed>,
     pub average_speed: Option<Speed>,
