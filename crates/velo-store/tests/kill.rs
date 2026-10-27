@@ -57,7 +57,7 @@ mod kill {
         child.wait().unwrap();
 
         let store = Store::open(path, Arc::new(|_| {}));
-        let recovery = store.history.recover().await.unwrap();
+        let recovery = store.recovery.recover().await.unwrap();
         assert_eq!(recovery.recovered.len(), 1, "failed: {:?}", recovery.failed);
         let found = store
             .history
@@ -90,7 +90,7 @@ mod kill {
             started_at: unix_ms(),
         };
         let recorder = WorkoutRecorder::start(
-            Arc::new(store.history.clone()),
+            Arc::new(store.journal.clone()),
             start,
             None,
             RecorderInputs {

@@ -53,7 +53,7 @@ src-tauri/src/
                    parser and the library), select_workout, start_workout (also starts the
                    recording), stop_running_workout, shutdown (also waits up to 2 s
                    for the recordings, then hands the records still unsaved to a
-                   RecordFallback: WorkoutHistory in the app)),
+                   RecordFallback: Recovery in the app)),
                    error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>),
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECORDING_UPDATE)
@@ -90,7 +90,7 @@ src-tauri/src/
                    WorkoutHandle, select/start/stop/send_command, WorkoutProgress;
                    follow_workout forwards trainer pauses), Recordings<J> (recordings.rs:
                    starts each workout's WorkoutRecorder from its RecorderSetup<J> (the
-                   journal, WorkoutHistory in the app, the measurements and error sink) and
+                   journal, WorkoutJournal in the app, the measurements and error sink) and
                    keeps it until its record is saved; live_recording: the latest one's
                    snapshot; finished: what didn't reach the journal in time, at exit),
                    recording_dto.rs (IPC types of the live stream: LiveRecording,
@@ -145,12 +145,14 @@ crates/
                    tests/fixtures/), workout_library.rs (WorkoutLibrary: import by
                    source_hash (SHA-256 of the file), list, get, rename, delete),
                    user_profiles.rs (UserProfiles: get, save over row 1; weight in g),
-                   workout_history.rs (WorkoutHistory: the RecordingJournal (begin/append/
-                   finish, each repeatable, Background retries), recover (earlier runs'
-                   recordings -> recovered, with RecordBuilder), find, and for the history
-                   list (from the columns, latest first), get, delete (never a recording
-                   one); as the RecordFallback, keep: a file in `<db file>.unsaved/`,
-                   which recover imports first), unsaved_records.rs (those files: written
+                   workout_history.rs (WorkoutHistory: the history's read model: list (from
+                   the columns, latest first), get, find, delete (never a recording one)),
+                   recording_journal.rs (WorkoutJournal: the RecordingJournal, begin/append/
+                   finish, each repeatable, Background retries), recovery.rs (Recovery:
+                   recover (earlier runs' recordings -> recovered, with RecordBuilder); as
+                   the RecordFallback, keep: a file in `<db file>.unsaved/`, which recover
+                   imports first), completed_workouts.rs (the rows' SQL the three share),
+                   unsaved_records.rs (those files: written
                    atomically, read, removed), codec/ also has
                    journal.rs (one journal event), completed_workout.rs (WorkoutRecord)
                    and unsaved_record.rs (a fallback file, its version inside), each v1
@@ -180,7 +182,8 @@ and leaves orchestration across services (connecting, setting up or replacing th
 `DeviceContext` and `DeviceDiscovery` (created on first use, retried if Bluetooth is unavailable),
 `Trainer` (set by `connect_to_device`, the only record of the connected trainer) and
 `HeartRateMonitor` (set by `connect_to_heart_rate_monitor`, the same for the monitor).
-The store's repositories (`WorkoutLibrary`, `UserProfiles`, `WorkoutHistory`) need no slot: they are always managed, and while
+The store's repositories (`WorkoutLibrary`, `UserProfiles`, `WorkoutHistory`, `Recovery`; the
+`WorkoutJournal` is `Recordings`') need no slot: they are always managed, and while
 the database can't be opened their calls fail with `StoreError::Unavailable`
 (`AppError::Storage`, kind `storage`) and try again.
 Streaming data goes through tokio `mpsc` channels (the Bluetooth status through a `watch`,
@@ -226,7 +229,7 @@ Tauri, that only `velo-store` uses `rusqlite`, and that `velo-store` doesn't use
   `velo-store` is tested against real SQLite files in a temp dir, in real time: the worker is a
   thread, and paused tokio time would jump ahead while a test waits for it. One
   `RecordingJournal` suite (`velo_workout::testing::check_recording_journal`) runs against
-  both `MemoryJournal` and `WorkoutHistory`, so the double behaves like the database. Each stored format
+  both `MemoryJournal` and `WorkoutJournal`, so the double behaves like the database. Each stored format
   version has a golden file in `crates/velo-store/tests/fixtures/` that must keep decoding, and
   property tests check that what the parser produces survives encode then decode.
 - **Known bugs and spec deviations are tracked in `KNOWN_ISSUES.md`.** Read the relevant section
