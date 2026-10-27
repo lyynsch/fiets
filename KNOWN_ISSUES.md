@@ -106,13 +106,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 Why it is built this way, and what it protects against: the Database section of
 `docs/ARCHITECTURE.md`.
 
-- **An error reported during setup can be lost.** The database check task (`lib.rs`) usually
-  finishes within milliseconds of setup, which is likely before the webview has registered its
-  `app_error` listener (`App.tsx`), and Tauri drops events nobody listens to yet. So a damaged
-  file that was set aside, a foreign file or a database from a newer Velo may only show up in
-  the log. The Bluetooth init task has the same problem. Found by reading the code, not
-  verified. A fix: keep the errors from before the first listener and replay them, or have the
-  frontend ask for them once it has mounted.
 - **Recording is not verified with a trainer.** The recorder, `WorkoutJournal`, `Recovery` and
   the SIGKILL test (`crates/velo-store/tests/kill.rs`) run against real SQLite, and the session
   tests against `FakePeripheral`, but no workout has been recorded from a real trainer and

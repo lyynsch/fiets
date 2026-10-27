@@ -11,7 +11,7 @@ use crate::{
     ride::{measurement::Measurements, target::ErrorSink},
 };
 
-use super::error::AppError;
+use super::{error::AppError, pending_errors::PendingAppErrors};
 
 /**
  * The trainer's and the heart rate monitor's measurements, which they publish themselves. The
@@ -35,7 +35,8 @@ pub struct DiscoveredDeviceChannel {
 }
 
 /**
- * Errors from background tasks, emitted to the frontend as APP_ERROR
+ * Errors from background tasks, emitted to the frontend as APP_ERROR once it listens (see
+ * `PendingAppErrors`)
  */
 pub struct AppErrorChannel {
     pub sender: Sender<AppError>,
@@ -111,6 +112,7 @@ pub fn manage_channels(app: &App) -> Receivers {
     app.manage(AppErrorChannel {
         sender: app_error_sender,
     });
+    app.manage(PendingAppErrors::new());
     app.manage(BluetoothStatusChannel {
         sender: bluetooth_status_sender,
     });
