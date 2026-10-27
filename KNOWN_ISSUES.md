@@ -208,11 +208,6 @@ area changes anyway.
   and `finish`, which they must never do, and `std::fs` code sits in the SQL repository. A fix:
   a read/delete `WorkoutHistory`, a journal type, and a `Recovery` that owns `UnsavedRecords`,
   all sharing the `Database`.
-- **`WorkoutState` also keeps the recorders for shutdown.** Besides the selection, the runner,
-  the progress and following the trainer's pauses, it holds every recorder until its record is
-  saved (`recorders`, `recordings_finished` in `ride/workout.rs`). That is the records'
-  lifecycle, not running a workout. A small `Recordings` type beside it would keep
-  `WorkoutState` about the workout.
 - **`app/session.rs` holds every flow that spans services:** the Bluetooth context and
   discovery, connecting and replacing the trainer and the heart rate monitor, importing and
   selecting workouts, starting a workout, and shutting down, about 365 lines before its tests.

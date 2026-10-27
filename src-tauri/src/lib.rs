@@ -42,8 +42,9 @@ use commands::{
 };
 use ride::{
     heart_rate_monitor::HeartRateMonitor,
+    recordings::{RecorderSetup, Recordings},
     trainer::Trainer,
-    workout::{RecorderSetup, WorkoutState},
+    workout::WorkoutState,
 };
 
 /**
@@ -121,12 +122,12 @@ pub fn run() {
             app.manage(store.library.clone());
             app.manage(store.profiles.clone());
             app.manage(store.history.clone());
-            app.manage(RecorderSetup {
+            app.manage(Recordings::new(RecorderSetup {
                 journal: Arc::new(store.history.clone()),
                 measurements: app.state::<MeasurementChannel>().sender.clone(),
                 errors: app.state::<AppErrorChannel>().store_errors(),
                 live_updates: app.state::<RecordingChannel>().sender.clone(),
-            });
+            }));
             let store_errors = app.state::<AppErrorChannel>().sender.clone();
             tauri::async_runtime::spawn(async move {
                 for e in check_and_recover(&store).await {
@@ -266,12 +267,14 @@ async fn check_and_recover(store: &Store) -> Vec<StoreError> {
 fn on_exit(handle: &AppHandle) {
     log::info!("Exiting, shutting the session down.");
     let workout_state = handle.state::<WorkoutState>();
+    let recordings = handle.state::<Recordings<WorkoutHistory>>();
     let trainer = handle.state::<Slot<Trainer>>();
     let heart_rate_monitor = handle.state::<Slot<HeartRateMonitor>>();
     let discovery = handle.state::<Slot<DeviceDiscovery>>();
     let history = handle.state::<WorkoutHistory>();
     let shutdown = session::shutdown(
         &workout_state,
+        &recordings,
         &trainer,
         &heart_rate_monitor,
         &discovery,

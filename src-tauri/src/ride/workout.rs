@@ -7,22 +7,17 @@ use thiserror::Error;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::{watch, Mutex};
-use tokio::time::{timeout_at, Instant};
 use velo_ftms::gatt::GattPeripheral;
 use velo_workout::{
     intensity::Intensity,
     plan::WorkoutPlan,
-    record::{Measurement, RecordingStart},
-    recorder::{
-        JournalErrors, LiveUpdate, RecorderInputs, RecordingJournal, RecordingSnapshot,
-        UnsavedRecord, WorkoutRecorder,
-    },
-    runner::{Command, Phase, WorkoutEvent, WorkoutHandle, WorkoutStatus},
+    recorder::RecordingJournal,
+    runner::{Command, Phase, WorkoutHandle, WorkoutStatus},
     target::{Target, TargetSink},
     workout_parser::Workout,
 };
 
-use super::measurement::unix_time_ms;
+use super::recordings::Recordings;
 use super::trainer::{Trainer, TrainerEvent};
 
 const LOGGER_TARGET: &str = "Workout";
@@ -60,18 +55,6 @@ pub struct Selection {
     /** The library workout's id, linked from its completed workouts */
     pub library_id: Option<i64>,
     pub workout: Workout,
-}
-
-/**
- * How each workout is recorded: where the recording goes (the database's `WorkoutHistory` in
- * the app), the measurements to record, and where the journal's failures are reported.
- */
-pub struct RecorderSetup<J: RecordingJournal> {
-    pub journal: Arc<J>,
-    pub measurements: broadcast::Sender<Measurement>,
-    pub errors: JournalErrors<J::Error>,
-    /** Where each recorder sends its live updates (`RecordingChannel` in the app) */
-    pub live_updates: mpsc::Sender<LiveUpdate>,
 }
 
 /**
@@ -113,8 +96,6 @@ pub struct WorkoutProgress {
 struct WorkoutStateInner {
     selected: Option<Selection>,
     running: Option<WorkoutHandle>,
-    /** Every workout's recorder until its record is in the journal, for `recordings_finished` */
-    recorders: Vec<WorkoutRecorder>,
 }
 
 /**
@@ -153,16 +134,16 @@ impl WorkoutState {
     }
 
     /**
-     * Starts the runner on the trainer (None if there is none), its recorder, and the
-     * per-workout task that publishes its progress and follows the trainer's pauses. The
-     * recorder listens before the runner starts, so it misses nothing; it never holds the
-     * workout up.
+     * Starts the runner on the trainer (None if there is none), its recording in
+     * `recordings`, and the per-workout task that publishes its progress and follows the
+     * trainer's pauses. The recorder listens before the runner starts, so it misses nothing;
+     * it never holds the workout up.
      */
     pub async fn start<J: RecordingJournal>(
         &self,
         ftp: u16,
         trainer: Option<WorkoutTrainer>,
-        recorder: &RecorderSetup<J>,
+        recordings: &Recordings<J>,
     ) -> Result<(), WorkoutError> {
         if ftp == 0 {
             return Err(WorkoutError::InvalidFtp);
@@ -184,9 +165,7 @@ impl WorkoutState {
         log::debug!(target: &LOGGER_TARGET, "Starting workout with an FTP of {ftp} W.");
         let plan = WorkoutPlan::new(&selection.workout.blocks, ftp);
         let (events, workout_events) = mpsc::unbounded_channel();
-        let recording = recorder.start(selection, ftp, workout_events);
-        state.recorders.retain(|recorder| !recorder.is_finished());
-        state.recorders.push(recording);
+        recordings.start(selection, ftp, workout_events).await;
         let handle = WorkoutHandle::start_observed(plan, trainer.sink, events);
         tokio::spawn(follow_workout(
             handle.status(),
@@ -264,34 +243,6 @@ impl WorkoutState {
     }
 
     /**
-     * The latest workout's recording so far, None once it has ended or before the first one.
-     */
-    pub async fn live_recording(&self) -> Option<RecordingSnapshot> {
-        let snapshots = self.inner.lock().await.recorders.last()?.snapshots();
-        snapshots.get().await
-    }
-
-    /**
-     * Waits up to `limit` until every workout's record is in the journal. A workout that is
-     * still running is recorded until it ends, so stop it first. Returns the records that
-     * didn't make it in time (the recorder tries for as long as the journal fails), for a
-     * `RecordFallback`. A recording that hasn't even ended has no record yet; the next start
-     * recovers it from the journal.
-     */
-    pub async fn recordings_finished(&self, limit: Duration) -> Vec<UnsavedRecord> {
-        let recorders = std::mem::take(&mut self.inner.lock().await.recorders);
-        let deadline = Instant::now() + limit;
-        let mut unsaved = vec![];
-        for recorder in recorders {
-            let record = recorder.unsaved();
-            if timeout_at(deadline, recorder.finished()).await.is_err() {
-                unsaved.extend(record.borrow().clone());
-            }
-        }
-        unsaved
-    }
-
-    /**
      * Takes the workout out, whether it is still active or not.
      */
     pub async fn take_running(&self) -> Option<WorkoutHandle> {
@@ -304,36 +255,6 @@ impl WorkoutState {
     #[cfg(test)]
     pub async fn set_running(&self, handle: WorkoutHandle) {
         self.inner.lock().await.running = Some(handle);
-    }
-}
-
-impl<J: RecordingJournal> RecorderSetup<J> {
-    /**
-     * Starts recording `selection` at `ftp` from now on, with the runner's events.
-     */
-    fn start(
-        &self,
-        selection: Selection,
-        ftp: u16,
-        workout_events: mpsc::UnboundedReceiver<WorkoutEvent>,
-    ) -> WorkoutRecorder {
-        let start = RecordingStart {
-            workout: selection.workout,
-            ftp_w: ftp,
-            started_at: i64::try_from(unix_time_ms()).unwrap_or(i64::MAX),
-        };
-        let inputs = RecorderInputs {
-            workout_events,
-            measurements: self.measurements.subscribe(),
-            live_updates: Some(self.live_updates.clone()),
-        };
-        WorkoutRecorder::start(
-            Arc::clone(&self.journal),
-            start,
-            selection.library_id,
-            inputs,
-            Arc::clone(&self.errors),
-        )
     }
 }
 
@@ -480,7 +401,7 @@ mod tests {
 
     use tokio::time::{sleep, timeout};
     use velo_workout::{
-        record::{RecordEnd, TrainerMeasurement},
+        record::{Measurement, RecordEnd, TrainerMeasurement},
         runner::PAUSE_TARGET,
         target::Target,
         testing::{MemoryJournal, RecordingSink},
@@ -488,6 +409,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::ride::recordings::RecorderSetup;
 
     #[tokio::test(start_paused = true)]
     async fn progress_is_published_while_running_and_the_end_after_the_workout_ended() {
@@ -655,7 +577,7 @@ mod tests {
             sleep(Duration::from_secs(5)).await;
 
             state.stop().await.unwrap();
-            assert_eq!(state.recordings_finished(Duration::from_secs(60)).await, []);
+            assert_eq!(recorder.finished(Duration::from_secs(60)).await, []);
 
             let id = state_recording_id(&journal);
             let header = journal.header(&id).unwrap();
@@ -678,21 +600,22 @@ mod tests {
         guard(async {
             let state = selected(vec![steady(2)]).await;
             let mut progress = state.progress_changes();
+            let recorder = recorder();
             assert_eq!(
-                state.live_recording().await,
+                recorder.live_recording().await,
                 None,
                 "before the first workout"
             );
 
-            state.start(200, trainer(), &recorder()).await.unwrap();
+            state.start(200, trainer(), &recorder).await.unwrap();
             sleep(Duration::from_millis(500)).await;
-            let live = state.live_recording().await.unwrap();
+            let live = recorder.live_recording().await.unwrap();
             assert_eq!(live.recording.workout.name, "Steady");
             assert_eq!(live.recording.series.target_power_w.values(), [Some(100)]);
 
             wait_for_phase(&mut progress, Phase::Finished).await;
             sleep(Duration::from_millis(1)).await;
-            assert_eq!(state.live_recording().await, None, "after the end");
+            assert_eq!(recorder.live_recording().await, None, "after the end");
         })
         .await;
     }
@@ -707,7 +630,7 @@ mod tests {
             state.start(200, trainer(), &recorder).await.unwrap();
 
             wait_for_phase(&mut progress, Phase::Finished).await;
-            assert_eq!(state.recordings_finished(Duration::from_secs(60)).await, []);
+            assert_eq!(recorder.finished(Duration::from_secs(60)).await, []);
 
             let record = journal.record(&state_recording_id(&journal)).unwrap();
             assert_eq!(record.end, RecordEnd::Finished);
@@ -727,7 +650,7 @@ mod tests {
             sleep(Duration::from_secs(5)).await;
             state.stop().await.unwrap();
 
-            let unsaved = state.recordings_finished(Duration::from_secs(2)).await;
+            let unsaved = recorder.finished(Duration::from_secs(2)).await;
 
             assert_eq!(unsaved.len(), 1);
             assert_eq!(unsaved[0].header.workout_name, "Steady");
@@ -952,20 +875,20 @@ mod tests {
     }
 
     /// Records into a `MemoryJournal`, without measurements.
-    fn recorder() -> RecorderSetup<MemoryJournal> {
+    fn recorder() -> Recordings<MemoryJournal> {
         recorder_on(MemoryJournal::new(), broadcast::channel(16).0)
     }
 
     fn recorder_on(
         journal: Arc<MemoryJournal>,
         measurements: broadcast::Sender<Measurement>,
-    ) -> RecorderSetup<MemoryJournal> {
-        RecorderSetup {
+    ) -> Recordings<MemoryJournal> {
+        Recordings::new(RecorderSetup {
             journal,
             measurements,
             errors: Arc::new(|_| {}),
             live_updates: mpsc::channel(64).0,
-        }
+        })
     }
 
     fn steady(duration_secs: u64) -> Block {

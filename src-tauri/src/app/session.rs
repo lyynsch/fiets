@@ -21,8 +21,9 @@ use crate::{
     ride::{
         connected_devices::ConnectedDevices,
         heart_rate_monitor::HeartRateMonitor,
+        recordings::Recordings,
         trainer::Trainer,
-        workout::{RecorderSetup, Selection, WorkoutState, WorkoutTrainer},
+        workout::{Selection, WorkoutState, WorkoutTrainer},
     },
 };
 
@@ -255,7 +256,7 @@ pub async fn connected_devices<P: GattPeripheral>(
 }
 
 /**
- * Starts the selected workout on the current trainer, recorded by `recorder`. The trainer slot
+ * Starts the selected workout on the current trainer, recorded in `recordings`. The trainer slot
  * is held meanwhile, so a `replace_trainer` either happens first (the workout runs on the new
  * trainer, or fails without one) or stops this workout. The workout starts whether or not the
  * database works.
@@ -264,11 +265,11 @@ pub async fn start_workout<P: GattPeripheral, J: RecordingJournal>(
     ftp: u16,
     workout_state: &WorkoutState,
     trainer: &Slot<Trainer<P>>,
-    recorder: &RecorderSetup<J>,
+    recordings: &Recordings<J>,
 ) -> AppResult<()> {
     let trainer = trainer.read().await;
     let trainer = trainer.as_ref().map(WorkoutTrainer::from);
-    workout_state.start(ftp, trainer, recorder).await?;
+    workout_state.start(ftp, trainer, recordings).await?;
     Ok(())
 }
 
@@ -332,8 +333,14 @@ pub async fn stop_running_workout(workout_state: &WorkoutState) {
  * record that doesn't make it within `RECORDINGS_LIMIT` goes to `fallback` (a file beside the
  * database in the app), which the next start imports.
  */
-pub async fn shutdown<P: GattPeripheral, E: DeviceEventSource, F: RecordFallback>(
+pub async fn shutdown<
+    P: GattPeripheral,
+    E: DeviceEventSource,
+    J: RecordingJournal,
+    F: RecordFallback,
+>(
     workout_state: &WorkoutState,
+    recordings: &Recordings<J>,
     trainer: &Slot<Trainer<P>>,
     heart_rate_monitor: &Slot<HeartRateMonitor<P>>,
     discovery: &Slot<DeviceDiscovery<E>>,
@@ -343,7 +350,7 @@ pub async fn shutdown<P: GattPeripheral, E: DeviceEventSource, F: RecordFallback
     tokio::join!(
         replace_trainer(trainer, workout_state, None),
         replace_heart_rate_monitor(heart_rate_monitor, None),
-        keep_recordings(workout_state, fallback),
+        keep_recordings(recordings, fallback),
     );
     if let Some(discovery) = discovery.get().await {
         discovery.stop().await;
@@ -354,8 +361,11 @@ pub async fn shutdown<P: GattPeripheral, E: DeviceEventSource, F: RecordFallback
 /**
  * Waits for the workouts' records, and keeps the ones the database didn't take in time.
  */
-async fn keep_recordings<F: RecordFallback>(workout_state: &WorkoutState, fallback: &F) {
-    for unsaved in workout_state.recordings_finished(RECORDINGS_LIMIT).await {
+async fn keep_recordings<J: RecordingJournal, F: RecordFallback>(
+    recordings: &Recordings<J>,
+    fallback: &F,
+) {
+    for unsaved in recordings.finished(RECORDINGS_LIMIT).await {
         if let Err(e) = fallback.keep(&unsaved) {
             log::error!(
                 target: &LOGGER_TARGET,
@@ -389,7 +399,7 @@ mod tests {
     };
     use velo_workout::{
         plan::WorkoutPlan,
-        record::RecordEnd,
+        record::{Measurement, RecordEnd},
         runner::{Phase, WorkoutHandle, WorkoutStatus},
         target::TargetSink,
         testing::{MemoryJournal, RecordingSink},
@@ -399,6 +409,7 @@ mod tests {
     use super::*;
     use crate::bluetooth::testing::FakeDeviceEvents;
     use crate::ride::connected_devices::ConnectedDevice;
+    use crate::ride::recordings::RecorderSetup;
     use crate::ride::workout::WorkoutError;
 
     #[tokio::test]
@@ -644,8 +655,7 @@ mod tests {
             .await
             .unwrap();
             let journal = MemoryJournal::new();
-            let mut recorder = recorder_into(journal.clone());
-            recorder.measurements = measurements.sender.clone();
+            let recorder = recorder_of(journal.clone(), measurements.sender.clone());
             start_workout(200, &workout_state, &slot, &recorder)
                 .await
                 .unwrap();
@@ -657,9 +667,7 @@ mod tests {
             );
             sleep(Duration::from_secs(1)).await;
             workout_state.stop().await.unwrap();
-            workout_state
-                .recordings_finished(Duration::from_secs(5))
-                .await;
+            recorder.finished(Duration::from_secs(5)).await;
 
             let ids = journal.recording_ids();
             let record = journal.record(&ids[0]).unwrap();
@@ -804,6 +812,7 @@ mod tests {
 
             shutdown(
                 &workout_state,
+                &recorder(),
                 &slot,
                 &Slot::default(),
                 &no_discovery(),
@@ -833,13 +842,15 @@ mod tests {
             let slot = slot_with(&peripheral).await;
             let workout_state = selected_workout().await;
             let journal = MemoryJournal::new();
-            start_workout(200, &workout_state, &slot, &recorder_into(journal.clone()))
+            let recordings = recorder_into(journal.clone());
+            start_workout(200, &workout_state, &slot, &recordings)
                 .await
                 .unwrap();
             sleep(Duration::from_secs(3)).await;
 
             shutdown(
                 &workout_state,
+                &recordings,
                 &slot,
                 &Slot::default(),
                 &no_discovery(),
@@ -866,7 +877,8 @@ mod tests {
             let workout_state = selected_workout().await;
             let journal = MemoryJournal::new();
             journal.fail(true);
-            start_workout(200, &workout_state, &slot, &recorder_into(journal.clone()))
+            let recordings = recorder_into(journal.clone());
+            start_workout(200, &workout_state, &slot, &recordings)
                 .await
                 .unwrap();
             sleep(Duration::from_secs(3)).await;
@@ -874,6 +886,7 @@ mod tests {
 
             shutdown(
                 &workout_state,
+                &recordings,
                 &slot,
                 &Slot::default(),
                 &no_discovery(),
@@ -905,6 +918,7 @@ mod tests {
 
             shutdown(
                 &WorkoutState::default(),
+                &recorder(),
                 &no_trainer,
                 &Slot::default(),
                 &discovery,
@@ -1023,6 +1037,7 @@ mod tests {
 
             shutdown(
                 &WorkoutState::default(),
+                &recorder(),
                 &no_trainer,
                 &monitors,
                 &no_discovery(),
@@ -1049,6 +1064,7 @@ mod tests {
                 until(|| peripheral.count(&Call::Connect) == 1).await;
                 shutdown(
                     &workout_state,
+                    &recorder(),
                     &slot,
                     &Slot::default(),
                     &no_discovery(),
@@ -1223,17 +1239,24 @@ mod tests {
     /**
      * Records into a `MemoryJournal`, without measurements.
      */
-    fn recorder() -> RecorderSetup<MemoryJournal> {
+    fn recorder() -> Recordings<MemoryJournal> {
         recorder_into(MemoryJournal::new())
     }
 
-    fn recorder_into(journal: Arc<MemoryJournal>) -> RecorderSetup<MemoryJournal> {
-        RecorderSetup {
+    fn recorder_into(journal: Arc<MemoryJournal>) -> Recordings<MemoryJournal> {
+        recorder_of(journal, broadcast::channel(16).0)
+    }
+
+    fn recorder_of(
+        journal: Arc<MemoryJournal>,
+        measurements: broadcast::Sender<Measurement>,
+    ) -> Recordings<MemoryJournal> {
+        Recordings::new(RecorderSetup {
             journal,
-            measurements: tokio::sync::broadcast::channel(16).0,
+            measurements,
             errors: Arc::new(|_| {}),
             live_updates: mpsc::channel(64).0,
-        }
+        })
     }
 
     /**

@@ -6,8 +6,9 @@ use crate::{
     app::{error::AppResult, session, state::Slot},
     ride::{
         recording_dto::LiveRecording,
+        recordings::Recordings,
         trainer::Trainer,
-        workout::{RecorderSetup, WorkoutProgress, WorkoutState},
+        workout::{WorkoutProgress, WorkoutState},
     },
 };
 
@@ -19,9 +20,9 @@ pub async fn start_workout(
     base_ftp: u16,
     workout_state: State<'_, WorkoutState>,
     trainer: State<'_, Slot<Trainer>>,
-    recorder: State<'_, RecorderSetup<WorkoutHistory>>,
+    recordings: State<'_, Recordings<WorkoutHistory>>,
 ) -> AppResult<()> {
-    session::start_workout(base_ftp, &workout_state, &trainer, &recorder).await
+    session::start_workout(base_ftp, &workout_state, &trainer, &recordings).await
 }
 
 /**
@@ -74,8 +75,8 @@ pub async fn get_workout_status(
  */
 #[tauri::command(async)]
 pub async fn get_live_recording(
-    workout_state: State<'_, WorkoutState>,
+    recordings: State<'_, Recordings<WorkoutHistory>>,
 ) -> AppResult<Option<LiveRecording>> {
-    let snapshot = workout_state.live_recording().await;
+    let snapshot = recordings.live_recording().await;
     Ok(snapshot.map(LiveRecording::from))
 }
