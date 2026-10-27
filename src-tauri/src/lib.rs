@@ -26,6 +26,7 @@ use app::{
 };
 use bluetooth::{device_context::DeviceContext, discovery::DeviceDiscovery};
 use commands::{
+    app_errors::take_pending_app_errors,
     device::{
         connect_to_device, connect_to_heart_rate_monitor, disconnect_from_device,
         disconnect_from_heart_rate_monitor, get_bluetooth_status, get_connected_fms_device,
@@ -185,7 +186,8 @@ pub fn run() {
             get_live_recording,
             list_completed_workouts,
             get_completed_workout,
-            delete_completed_workout
+            delete_completed_workout,
+            take_pending_app_errors
         ])
         .build(tauri::generate_context!());
 

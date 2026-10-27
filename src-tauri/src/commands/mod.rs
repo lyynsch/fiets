@@ -1,3 +1,4 @@
+pub mod app_errors;
 pub mod device;
 pub mod history;
 pub mod library;

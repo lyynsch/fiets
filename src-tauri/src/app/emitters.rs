@@ -24,6 +24,7 @@ use super::{
         APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, RECORDING_UPDATE, RIDE_DATA,
         WORKOUT_STATUS,
     },
+    pending_errors::PendingAppErrors,
     session::connected_devices,
     state::Slot,
 };
@@ -42,9 +43,14 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
         mut recording_updates,
     } = receivers;
 
+    // Held until the frontend listens and takes them (`PendingAppErrors`), emitted after that.
     let app_error_handle = handle.clone();
     tauri::async_runtime::spawn(async move {
         while let Some(app_error) = app_errors.recv().await {
+            let pending = app_error_handle.state::<PendingAppErrors>();
+            let Some(app_error) = pending.hold_or_pass(app_error) else {
+                continue;
+            };
             if let Err(e) = app_error_handle.emit(APP_ERROR, &app_error) {
                 log::error!("Failed to emit app error '{app_error}': {e}");
             }
