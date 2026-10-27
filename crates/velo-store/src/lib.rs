@@ -2,19 +2,29 @@
 //! built this way: the Database section of `docs/ARCHITECTURE.md`.
 
 mod codec;
+mod completed_workouts;
 mod database;
 pub mod error;
 mod migrations;
+pub mod recording_journal;
+pub mod recovery;
 pub mod retry;
+#[cfg(test)]
+mod test_support;
 mod unsaved_records;
 pub mod user_profiles;
 pub mod workout_history;
 pub mod workout_library;
 
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use uuid::Uuid;
 
 use database::Database;
 use error::{ErrorSink, StoreError};
+use recording_journal::WorkoutJournal;
+use recovery::Recovery;
 use retry::RetryPolicy;
 use user_profiles::UserProfiles;
 use workout_history::WorkoutHistory;
@@ -29,7 +39,12 @@ pub struct Store {
     database: Database,
     pub library: WorkoutLibrary,
     pub profiles: UserProfiles,
+    /** The completed workouts, for the history */
     pub history: WorkoutHistory,
+    /** Where the recorder records each workout */
+    pub journal: WorkoutJournal,
+    /** Brings back what an earlier run was recording when it ended, and keeps a record at exit */
+    pub recovery: Recovery,
 }
 
 impl Store {
@@ -63,10 +78,14 @@ impl Store {
     }
 
     fn new(database: Database) -> Store {
+        // On every recording this run begins, so recovery leaves them alone.
+        let run_id: Arc<str> = Uuid::new_v4().to_string().into();
         Store {
             library: WorkoutLibrary::new(database.clone()),
             profiles: UserProfiles::new(database.clone()),
             history: WorkoutHistory::new(database.clone()),
+            journal: WorkoutJournal::new(database.clone(), run_id.clone()),
+            recovery: Recovery::new(database.clone(), run_id),
             database,
         }
     }
@@ -74,8 +93,6 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     #[tokio::test]

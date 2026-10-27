@@ -248,22 +248,26 @@ crates/velo-store/src/    the local SQLite database, Tauri-free and BLE-free; th
                           bytes; a file imported before returns its entry), list (from the
                           columns), get (decodes the blocks), rename, delete; WorkoutId,
                           LibraryEntry, LibraryWorkout
-  workout_history.rs      WorkoutHistory: the RecordingJournal (begin: a 'recording' row,
-                          linking the library workout if it still exists; append: journal
-                          rows by seq, ON CONFLICT DO NOTHING, nothing once finished; finish:
-                          the record and its summary columns in place of the journal, one
-                          transaction), all with RetryPolicy::Background; recover: the
-                          'recording' rows of other runs (run_id) -> RecordBuilder ->
-                          'recovered', a recording without events removed, one in a newer
-                          format left alone; find (by recording id); for the history: list
-                          (HistoryEntry from the columns, latest first, no 'recording' rows),
-                          get (decodes the record), delete (repeatable, never a 'recording'
-                          row); CompletedWorkoutId, CompletedWorkout. RecordFallback::keep:
+  workout_history.rs      WorkoutHistory, the history's read model: list (HistoryEntry from the
+                          columns, latest first, no 'recording' rows), get (decodes the
+                          record), find (by recording id), delete (repeatable, never a
+                          'recording' row); CompletedWorkoutId, CompletedWorkout
+  recording_journal.rs    WorkoutJournal, the recorder's RecordingJournal (begin: a
+                          'recording' row with this run's run_id, linking the library workout
+                          if it still exists; append: journal rows by seq, ON CONFLICT DO
+                          NOTHING, nothing once finished; finish: the record and its summary
+                          columns in place of the journal, one transaction), all with
+                          RetryPolicy::Background. StoreError is the recorder's JournalError
+                          (is_transient)
+  recovery.rs             Recovery: recover: the 'recording' rows of other runs (run_id) ->
+                          RecordBuilder -> 'recovered', a recording without events removed,
+                          one in a newer format left alone; RecoveryReport. RecordFallback::keep:
                           the record as a file beside the database; recover imports those
                           files first (in place of their journal, or of what an earlier start
                           recovered from it while the file couldn't be read; one the recorder
-                          finished stays) and removes them. StoreError is the recorder's
-                          JournalError (is_transient)
+                          finished stays) and removes them
+  completed_workouts.rs   the `completed_workouts` rows' SQL the three above share
+                          (insert_recording, recording_row, read_journal, write_record)
   unsaved_records.rs      UnsavedRecords: the folder `<db file>.unsaved/` (so velo-dev.db and
                           velo.db keep theirs apart); write (temp file, fsync, rename),
                           read_all (skips .tmp), remove
@@ -351,15 +355,15 @@ which the app crate turns on in its dev-dependencies.
    - `spawn_emitters` (`app/emitters.rs`) spawns the emitter tasks (app error, workout
      status, measurements, recording updates, device info, Bluetooth status) on the
      receivers, and on `WorkoutState::progress_changes` for the workout status.
-   - The `Recordings<WorkoutHistory>` every workout start records in, with its
-     `RecorderSetup`: the store's `WorkoutHistory`, `MeasurementChannel`'s sender,
+   - The `Recordings<WorkoutJournal>` every workout start records in, with its
+     `RecorderSetup`: the store's `WorkoutJournal`, `MeasurementChannel`'s sender,
      `AppErrorChannel::store_errors` and `RecordingChannel`'s sender.
    - `open_store` (`lib.rs`) creates the `Store` for `velo.db` (`velo-dev.db` in debug builds)
      in the app data folder (`~/.local/share/dev.ligr/` on Linux), and `manage`s its
-     repositories, `WorkoutLibrary`, `UserProfiles` and `WorkoutHistory`. It
+     repositories, `WorkoutLibrary`, `UserProfiles`, `WorkoutHistory` and `Recovery`. It
      returns at once; the `velo-db` worker opens the file on the first call. Without an app
      data folder the store is unavailable. A one-shot task (`check_and_recover`) calls
-     `schema_version`, which opens and migrates the file, then `WorkoutHistory::recover`, and
+     `schema_version`, which opens and migrates the file, then `Recovery::recover`, and
      sends each failure to the error channel. A damaged file set
      aside while opening is reported through `AppErrorChannel::store_errors`.
    - Spawns a one-shot task that creates the `DeviceContext`, which starts following the
@@ -372,7 +376,7 @@ which the app crate turns on in its dev-dependencies.
    `session::shutdown` for at most 3 s (`EXIT_TIMEOUT`). It stops the running workout, shuts
    the trainer down with `disconnect = true` (which sends Reset, see below), meanwhile
    disconnects the heart rate monitor and waits up to 2 s for the records (a record the
-   database didn't take by then goes to a file beside it, `WorkoutHistory`'s `RecordFallback`,
+   database didn't take by then goes to a file beside it, `Recovery`'s `RecordFallback`,
    imported by the next start's `recover`), and then stops discovery. The main thread is outside the runtime there, so `block_on` is allowed.
 
 Tasks spawned in `setup`, including `spawn_emitters`, use `tauri::async_runtime::spawn`. `setup` runs on the main thread
@@ -394,12 +398,13 @@ of the same type).
 | `WorkoutState` (`ride/workout.rs`, a `Mutex` inside, and a `watch` of the latest `WorkoutProgress`) | fixed | `select_workout`, `start_workout`, `stop_workout`; the progress by task 8b | workout commands, `stop_running_workout`, task 2b |
 | `MeasurementChannel` (a `broadcast` of 64) | fixed | setup; published to by tasks 7 and 15 | task 3 and each workout's recorder subscribe; `connect_to_device` and `connect_to_heart_rate_monitor` hand its sender to the device |
 | `RecordingChannel` | fixed | setup; sent to by each recorder (`try_send`) | task 4c |
-| `Recordings<WorkoutHistory>` (`ride/recordings.rs`, its `RecorderSetup` and a `Mutex` of the recorders) | fixed | setup; a recorder added by each `start_workout` | `start_workout`, `get_live_recording`, `shutdown` |
+| `Recordings<WorkoutJournal>` (`ride/recordings.rs`, its `RecorderSetup` and a `Mutex` of the recorders) | fixed | setup; a recorder added by each `start_workout` | `start_workout`, `get_live_recording`, `shutdown` |
 | `DiscoveredDeviceChannel` | fixed | setup | `start_device_discovery` |
 | `AppErrorChannel` | fixed | setup | `connect_to_device` (the trainer's `ErrorSink`) |
 | `WorkoutLibrary` (`velo-store`) | fixed (unavailable instead of missing; a clone of the `Store`'s) | setup (`open_store`) | the library commands |
 | `UserProfiles` (`velo-store`) | fixed, like `WorkoutLibrary` | setup (`open_store`) | `get_user_profile`, `save_user_profile` |
-| `WorkoutHistory` (`velo-store`) | fixed, like `WorkoutLibrary` (the same one is the `Recordings`' journal) | setup (`open_store`) | the history commands, the exit hook (its `RecordFallback`) |
+| `WorkoutHistory` (`velo-store`) | fixed, like `WorkoutLibrary`; reads and deletes only | setup (`open_store`) | the history commands |
+| `Recovery` (`velo-store`) | fixed, like `WorkoutLibrary` | setup (`open_store`) | the exit hook (its `RecordFallback`) |
 | `BluetoothStatusChannel` (a `watch`) | fixed | setup; written by `get_or_create_context` and task 5b | `get_bluetooth_status`, `get_usable_context`, `get_or_create_discovery`, task 4b |
 
 ### `Slot<T>` (`app/state.rs`)
@@ -784,13 +789,13 @@ stop_workout          take the handle out under the lock, then WorkoutHandle::st
 
 Recording (task 8c): each measurement and runner event gets the next `seq` and its ms since
 the start, goes into the recorder's `RecordBuilder` and a pending list, and the pending list
-goes to `WorkoutHistory::append` every second and right after a pause, resume or intensity
+goes to `WorkoutJournal::append` every second and right after a pause, resume or intensity
 change, beside the collecting. While the database fails, the events stay pending (same `seq`s),
 the first failure of a streak is an `APP_ERROR` (`storage`), and the recorder calls less often:
 1 s after a failure, doubling up to 60 s, and 60 s right away for an error retrying can't fix
 (a database from a newer Velo, no app data folder). On the end the recorder writes
 the `WorkoutRecord` with `finish`. If the app dies first, the journal holds everything up to the
-last flush, and the next start's `WorkoutHistory::recover` rebuilds it with the same
+last flush, and the next start's `Recovery::recover` rebuilds it with the same
 `RecordBuilder`. A workout never waits for the database and starts while it is unavailable.
 
 The recorder also sends each event as a `LiveUpdate` (with its workout time) to

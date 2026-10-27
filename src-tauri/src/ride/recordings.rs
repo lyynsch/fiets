@@ -27,7 +27,7 @@ pub struct Recordings<J: RecordingJournal> {
 }
 
 /**
- * How each workout is recorded: where the recording goes (the database's `WorkoutHistory` in
+ * How each workout is recorded: where the recording goes (the database's `WorkoutJournal` in
  * the app), the measurements to record, and where the journal's failures are reported.
  */
 pub struct RecorderSetup<J: RecordingJournal> {
