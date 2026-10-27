@@ -310,6 +310,7 @@ impl DeviceContext {
         }
 
         let central = self.central.clone();
+        let subs = self.service_data_subs.clone();
         tokio::spawn(async move {
             loop {
                 let event = tokio::select! {
@@ -317,6 +318,10 @@ impl DeviceContext {
                     event = events.next() => event,
                 };
                 let Some(event) = event else {
+                    // The adapter's stream ended (bluetoothd restarted, say). Its listeners
+                    // get nothing more, so their channels close, and discovery stops.
+                    log::warn!(target: &CONTEXT_LOGGER_TARGET, "The adapter's events ended");
+                    remove_listeners(&mut *subs.lock().await, &consumers);
                     break;
                 };
 
@@ -468,6 +473,14 @@ impl DeviceConnector for DeviceContext {
 }
 
 /**
+ * Removes the listeners in `served` from `subs`, so their channels close once `served` is
+ * dropped too. A listener added since (a new channel for the same source) stays.
+ */
+fn remove_listeners<T>(subs: &mut HashMap<String, Sender<T>>, served: &[Sender<T>]) {
+    subs.retain(|_, sub| !served.iter().any(|s| s.same_channel(sub)));
+}
+
+/**
  * The adapter's discovery events, for `DeviceDiscovery`: `DeviceContext` in the app, a fake in
  * tests.
  */
@@ -609,9 +622,27 @@ where
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use tokio::sync::mpsc;
     use tokio::time::Instant;
 
     use super::*;
+
+    #[test]
+    fn ended_events_remove_the_listeners_they_served_and_close_their_channels() {
+        let (served, served_rx) = mpsc::channel::<u8>(1);
+        let (newer, newer_rx) = mpsc::channel::<u8>(1);
+        let mut subs = HashMap::from([
+            ("discovery".to_string(), served.clone()),
+            ("other".to_string(), newer),
+        ]);
+
+        remove_listeners(&mut subs, std::slice::from_ref(&served));
+        drop(served);
+
+        assert_eq!(subs.keys().collect::<Vec<_>>(), ["other"]);
+        assert!(served_rx.is_closed());
+        assert!(!newer_rx.is_closed());
+    }
 
     #[tokio::test]
     async fn the_scan_runs_from_the_first_start_to_the_last_stop() {
