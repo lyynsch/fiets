@@ -1,7 +1,7 @@
 //! Records a workout while it runs: collects the trainer's and the heart rate monitor's
 //! measurements and the runner's events, and hands them to a `RecordingJournal` (the database
 //! in the app) about once a second. A workout never waits for the journal: while it fails,
-//! the recorder keeps everything in memory and tries again.
+//! the recorder keeps everything in memory and tries again, less often the longer it fails.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use tokio::time::{interval, sleep, Instant, MissedTickBehavior};
+use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::record::{
@@ -25,8 +25,13 @@ const LOGGER_TARGET: &str = "Recorder";
 pub const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 /** Snapshot requests waiting for the recorder; more wait for room */
 const SNAPSHOT_REQUESTS: usize = 4;
-/** How long the recorder waits after a failed `begin` or `finish` once the workout has ended */
-pub const RETRY_DELAY: Duration = Duration::from_secs(5);
+/** The wait after a failed journal call. It doubles with each failure in a row. */
+const RETRY_DELAY: Duration = Duration::from_secs(1);
+/**
+ * The longest wait between journal calls that keep failing, and the wait after a failure that
+ * calling again soon can't fix (`JournalError::is_transient`)
+ */
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 
 /**
  * Where a recording is kept while it grows, and its record once it is finished. Every call may
@@ -34,7 +39,7 @@ pub const RETRY_DELAY: Duration = Duration::from_secs(5);
  * anything: a call that failed may still have gone through.
  */
 pub trait RecordingJournal: Send + Sync + 'static {
-    type Error: std::error::Error + Send + 'static;
+    type Error: JournalError;
 
     /** Files a new recording, before its first events. */
     fn begin(&self, header: &JournalHeader)
@@ -53,6 +58,18 @@ pub trait RecordingJournal: Send + Sync + 'static {
         recording_id: &RecordingId,
         record: &WorkoutRecord,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+}
+
+/**
+ * Why a `RecordingJournal` call failed, and whether calling again soon may help.
+ */
+pub trait JournalError: std::error::Error + Send + 'static {
+    /**
+     * Whether the same call may succeed soon without anyone stepping in, as on a busy or
+     * failing disk. The recorder waits the longest before it repeats a call that failed for
+     * another reason (a database from a newer Velo, say), in case someone fixes the cause.
+     */
+    fn is_transient(&self) -> bool;
 }
 
 /**
@@ -201,7 +218,8 @@ impl WorkoutRecorder {
             pending: vec![],
             next_seq: 0,
             begun: false,
-            failing: false,
+            failures: 0,
+            next_call_at: Instant::now(),
             live_updates: inputs.live_updates.clone(),
             unsaved: unsaved_tx,
         };
@@ -277,8 +295,10 @@ struct Recorder<J: RecordingJournal> {
     pending: Vec<StampedEvent>,
     next_seq: u64,
     begun: bool,
-    /** The last journal call failed; the next failure isn't reported again */
-    failing: bool,
+    /** Journal calls that failed in a row. Only the first of them is reported. */
+    failures: u32,
+    /** When the journal may be called next: after a failure, once the wait is over */
+    next_call_at: Instant,
     live_updates: Option<mpsc::Sender<LiveUpdate>>,
     /** The record while `finish` hands it to the journal */
     unsaved: watch::Sender<Option<UnsavedRecord>>,
@@ -308,7 +328,8 @@ impl<J: RecordingJournal> Recorder<J> {
         let mut measurements_open = true;
 
         let (end, elapsed_ms) = loop {
-            if in_flight.is_none() && flush_now {
+            // After a failure, a later tick sends what waits once `next_call_at` has passed.
+            if in_flight.is_none() && flush_now && Instant::now() >= self.next_call_at {
                 in_flight = self.next_sync();
                 flush_now = false;
             }
@@ -352,14 +373,16 @@ impl<J: RecordingJournal> Recorder<J> {
 
         // Asking now, and asking while the record is saved, gets None: the workout is over.
         drop(snapshot_requests);
-        if let Some(sync) = in_flight {
-            self.synced(sync.await);
-        }
+        // Unsaved before anything waits for the journal: a call still running may take as long
+        // as the database keeps failing, and the app may exit meanwhile.
         let record = self.builder.clone().finish(end, elapsed_ms);
         self.unsaved.send_replace(Some(UnsavedRecord {
             header: self.header.clone(),
             record: record.clone(),
         }));
+        if let Some(sync) = in_flight {
+            self.synced(sync.await);
+        }
         self.finish(&record).await;
         self.unsaved.send_replace(None);
     }
@@ -447,7 +470,8 @@ impl<J: RecordingJournal> Recorder<J> {
 
     /**
      * Hands the record to the journal, filing the recording first if `begin` never got
-     * through. Tries until it succeeds: the record exists only here until then.
+     * through. Tries right away, then until it succeeds, waiting longer after each failure in
+     * a row: the record exists only here until then.
      */
     async fn finish(&mut self, record: &WorkoutRecord) {
         loop {
@@ -462,29 +486,40 @@ impl<J: RecordingJournal> Recorder<J> {
                     return;
                 }
             }
-            sleep(RETRY_DELAY).await;
+            sleep_until(self.next_call_at).await;
         }
     }
 
     /**
-     * Whether the journal call succeeded. Reports the first failure of a streak; the data
-     * stays here and the next call tries again.
+     * Whether the journal call succeeded. After a failure the next call waits (`retry_delay`).
+     * Only the first failure of a streak is reported, and logged above debug level; the data
+     * stays here either way.
      */
     fn succeeded(&mut self, result: Result<(), J::Error>) -> bool {
         match result {
             Ok(()) => {
-                if self.failing {
+                if self.failures > 0 {
                     log::info!(target: LOGGER_TARGET, "The journal works again");
                 }
-                self.failing = false;
+                self.failures = 0;
+                self.next_call_at = Instant::now();
                 true
             }
             Err(e) => {
-                log::warn!(target: LOGGER_TARGET, "The journal failed, trying again: {e}");
-                if !self.failing {
-                    (self.errors)(e);
+                let transient = e.is_transient();
+                let delay = retry_delay(self.failures, transient);
+                self.next_call_at = Instant::now() + delay;
+                self.failures = self.failures.saturating_add(1);
+                if self.failures > 1 {
+                    log::debug!(target: LOGGER_TARGET, "The journal failed again, next try in {delay:?}: {e}");
+                    return false;
                 }
-                self.failing = true;
+                if transient {
+                    log::warn!(target: LOGGER_TARGET, "The journal failed, next try in {delay:?}: {e}");
+                } else {
+                    log::error!(target: LOGGER_TARGET, "The journal failed, and trying again soon can't fix it. Keeping the recording, next try in {delay:?}: {e}");
+                }
+                (self.errors)(e);
                 false
             }
         }
@@ -503,11 +538,25 @@ async fn poll<E>(in_flight: &mut Option<InFlight<E>>) -> Synced<E> {
     }
 }
 
+/**
+ * The wait after a failed journal call that had `earlier` failures in a row before it:
+ * `RETRY_DELAY`, doubled for each earlier one, at most `MAX_RETRY_DELAY`. A failure that
+ * calling again soon can't fix waits the longest right away; someone may still fix its cause.
+ */
+fn retry_delay(earlier: u32, transient: bool) -> Duration {
+    if !transient {
+        return MAX_RETRY_DELAY;
+    }
+    RETRY_DELAY
+        .saturating_mul(2_u32.saturating_pow(earlier))
+        .min(MAX_RETRY_DELAY)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 
-    use tokio::time::timeout;
+    use tokio::time::{sleep, timeout};
 
     use super::*;
     use crate::intensity::Intensity;
@@ -648,7 +697,8 @@ mod tests {
             test.measure(power(110)).await;
             test.wait(1_000).await;
             journal.fail(false);
-            test.wait(1_000).await;
+            // The failures at 1 and 2 s put the next try at 4 s.
+            test.wait(2_000).await;
 
             let appends = journal.appends();
             assert_eq!(
@@ -659,6 +709,70 @@ mod tests {
             assert_eq!(seqs(&journal.events(&test.id)), [0, 1, 2]);
         })
         .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_journal_that_keeps_failing_is_called_less_and_less_often() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            journal.fail(true);
+            let mut test = TestRecorder::start(journal.clone());
+
+            // Tried at 0, 1, 3, 7, 15, 31 and 63 s, then once a minute.
+            test.wait(120_000).await;
+            assert_eq!(journal.calls().len(), 7, "{:?}", journal.calls());
+            test.wait(60_000).await;
+            assert_eq!(journal.calls().len(), 8);
+
+            // At the end once more, then a minute later again.
+            test.event(WorkoutEvent::Ended(Phase::Stopped)).await;
+            assert_eq!(journal.calls().len(), 9);
+            test.wait(59_000).await;
+            assert_eq!(journal.calls().len(), 9);
+            test.wait(2_000).await;
+            assert_eq!(journal.calls().len(), 10);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_journal_that_fails_for_good_is_tried_once_a_minute_and_reported_once() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            journal.fail_for_good(true);
+            let reported = Arc::new(Mutex::new(0));
+            let mut test = TestRecorder::start_reporting(journal.clone(), reported.clone());
+            test.measure(power(100)).await;
+
+            test.wait(59_500).await;
+            assert_eq!(journal.calls(), [JournalCall::Begin]);
+            test.wait(61_000).await;
+            assert_eq!(journal.calls().len(), 3, "at 0, 60 and 120 s");
+            assert_eq!(*reported.lock().unwrap(), 1);
+
+            // Someone fixed the cause (moved a foreign file away, say).
+            journal.fail_for_good(false);
+            test.event(WorkoutEvent::Ended(Phase::Stopped)).await;
+            let (journal, id) = test.finished().await;
+            let record = journal.record(&id).unwrap();
+            assert_eq!(record.recording.series.power_w.values(), [100]);
+        })
+        .await;
+    }
+
+    #[test]
+    fn the_wait_after_a_failure_doubles_up_to_a_minute() {
+        let waits: Vec<u64> = (0..8)
+            .map(|earlier| retry_delay(earlier, true).as_secs())
+            .collect();
+
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60]);
+        assert_eq!(
+            retry_delay(0, false),
+            MAX_RETRY_DELAY,
+            "for good: the longest"
+        );
+        assert_eq!(retry_delay(u32::MAX, true), MAX_RETRY_DELAY);
     }
 
     #[tokio::test(start_paused = true)]
@@ -781,6 +895,32 @@ mod tests {
             assert_eq!(kept.record.recording.series.power_w.values(), [120]);
 
             journal.fail(false);
+            let (journal, id) = test.finished().await;
+            assert_eq!(*unsaved.borrow(), None, "saved");
+            assert_eq!(journal.record(&id), Some(kept.record));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_record_is_unsaved_also_while_a_slow_journal_call_still_runs() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            let mut test = TestRecorder::start(journal.clone());
+            let unsaved = test.recorder.unsaved();
+            test.wait(1_100).await;
+            test.measure(power(120)).await;
+            // A database that keeps failing: one call retries for about a minute.
+            journal.stall(true);
+            test.wait(1_000).await;
+            assert_eq!(journal.appends().last(), Some(&vec![1]), "in flight");
+
+            test.event(WorkoutEvent::Ended(Phase::Stopped)).await;
+
+            let kept = unsaved.borrow().clone().expect("ready for the fallback");
+            assert_eq!(kept.record.end, RecordEnd::Stopped);
+            assert_eq!(kept.record.recording.series.power_w.values(), [120]);
+            journal.stall(false);
             let (journal, id) = test.finished().await;
             assert_eq!(*unsaved.borrow(), None, "saved");
             assert_eq!(journal.record(&id), Some(kept.record));

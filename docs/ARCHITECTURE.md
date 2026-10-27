@@ -192,19 +192,25 @@ crates/velo-workout/src/  workouts, Tauri-free and BLE-free
                           intensities, Series of TimeSeries: one array of times and one of
                           values each), workout_ms; WorkoutRecord + RecordEnd; RecordBuilder
                           (new/from_events, apply, finish)
-  recorder.rs             RecordingJournal (begin/append/finish, each repeatable), RecordingId
-                          (UUID), JournalHeader; WorkoutRecorder: a task that stamps each
+  recorder.rs             RecordingJournal (begin/append/finish, each repeatable; its
+                          JournalError: is_transient), RecordingId (UUID), JournalHeader;
+                          WorkoutRecorder: a task that stamps each
                           event (seq, ms on a tokio Instant), keeps it in the RecordBuilder
                           and a pending list, and runs one journal call at a time beside the
                           collecting: begin, then append every FLUSH_INTERVAL (1 s) and after
                           a pause/resume/intensity change. A failed call keeps the events for
-                          the next one (reported once per streak). On the runner's end, or
-                          its channel closing (Stopped), it finishes the record, trying every
-                          RETRY_DELAY (5 s) until the journal takes it; meanwhile unsaved()
-                          (a watch) holds the UnsavedRecord (header + record). RecordFallback:
-                          a synchronous keep(&UnsavedRecord) for the exit
+                          the next one (reported and logged as a warning once per streak),
+                          which waits RETRY_DELAY (1 s), doubling with each failure in a row
+                          up to MAX_RETRY_DELAY (60 s), or 60 s at once when the error isn't
+                          transient. On the runner's end, or its channel closing (Stopped),
+                          unsaved() (a watch) holds the UnsavedRecord (header + record) at
+                          once, also while a call is still running, and the recorder finishes
+                          the record: right away, then with the same waits until the journal
+                          takes it. RecordFallback: a synchronous keep(&UnsavedRecord) for the
+                          exit
   testing.rs              (tests and feature `testing`) RecordingSink; MemoryJournal (keeps
-                          events by seq like the database, can fail or stall, logs calls;
+                          events by seq like the database, can fail (fail: transient,
+                          fail_for_good: not) or stall, logs calls;
                           as a RecordFallback it keeps what it gets, also while failing)
 
 crates/velo-store/src/    the local SQLite database, Tauri-free and BLE-free; the only code that
@@ -242,8 +248,10 @@ crates/velo-store/src/    the local SQLite database, Tauri-free and BLE-free; th
                           get (decodes the record), delete (repeatable, never a 'recording'
                           row); CompletedWorkoutId, CompletedWorkout. RecordFallback::keep:
                           the record as a file beside the database; recover imports those
-                          files first (in place of their journal; one the database has
-                          finished stays) and removes them
+                          files first (in place of their journal, or of what an earlier start
+                          recovered from it while the file couldn't be read; one the recorder
+                          finished stays) and removes them. StoreError is the recorder's
+                          JournalError (is_transient)
   unsaved_records.rs      UnsavedRecords: the folder `<db file>.unsaved/` (so velo-dev.db and
                           velo.db keep theirs apart); write (temp file, fsync, rename),
                           read_all (skips .tmp), remove
@@ -475,7 +483,7 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 7 | Indoor Bike Data stream | `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | `stop_stream` or `Trainer::shutdown`. Survives link loss: takes the next session's channel and subscribes again after every new link | `CancellationToken` (child of the trainer token, `select!`); the provider keeps the `JoinHandle` |
 | 8 | Workout runner | `WorkoutHandle::start` (`velo-workout/src/runner.rs`) | `tokio::spawn` | all segments done, or Stop | `Command::Stop`, then `JoinHandle::abort` after 1 s (`WorkoutHandle::stop`); abort on drop |
 | 8b | Per-workout task | `WorkoutState::start` → `follow_workout` (`ride/workout.rs`) | `tokio::spawn` | a terminal phase, or the runner is gone | ends by itself |
-| 8c | Workout recorder | `WorkoutState::start` → `WorkoutRecorder::start` (`velo-workout/src/recorder.rs`) | `tokio::spawn` | the record is in the journal (the runner's end, or its events channel closing, ends the recording; after that it retries every 5 s) | ends by itself; `WorkoutState` keeps the handle until then and `session::shutdown` awaits it (`recordings_finished`) |
+| 8c | Workout recorder | `WorkoutState::start` → `WorkoutRecorder::start` (`velo-workout/src/recorder.rs`) | `tokio::spawn` | the record is in the journal (the runner's end, or its events channel closing, ends the recording; after that it retries, waiting 1 s doubling to 60 s) | ends by itself; `WorkoutState` keeps the handle until then and `session::shutdown` awaits it (`recordings_finished`) |
 | 9 | Notification session (one per link) | `GattLink::adopt_link` (the FMS's) (on connect, or when a link without a session is found) | `tokio::spawn` | reset (connect, disconnect, link down, close), or stream end | `CancellationToken` in `LinkState` (`select!`) |
 | 10 | Link supervisor | `Trainer::setup` → `link_supervisor::supervise_link` | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
 | 11 | Target writer | `Trainer::setup` → `TargetWriter::start` (`ride/target.rs`) | `tokio::spawn` | `Trainer::shutdown`, or the `TargetWriter` is dropped | `CancellationToken` (`select!`, also during a write); `shutdown` awaits it, aborts after 2 s |
@@ -760,8 +768,10 @@ stop_workout          take the handle out under the lock, then WorkoutHandle::st
 Recording (task 8c): each measurement and runner event gets the next `seq` and its ms since
 the start, goes into the recorder's `RecordBuilder` and a pending list, and the pending list
 goes to `WorkoutHistory::append` every second and right after a pause, resume or intensity
-change, beside the collecting. While the database fails, the events stay pending (same `seq`s)
-and the first failure of a streak is an `APP_ERROR` (`storage`). On the end the recorder writes
+change, beside the collecting. While the database fails, the events stay pending (same `seq`s),
+the first failure of a streak is an `APP_ERROR` (`storage`), and the recorder calls less often:
+1 s after a failure, doubling up to 60 s, and 60 s right away for an error retrying can't fix
+(a database from a newer Velo, no app data folder). On the end the recorder writes
 the `WorkoutRecord` with `finish`. If the app dies first, the journal holds everything up to the
 last flush, and the next start's `WorkoutHistory::recover` rebuilds it with the same
 `RecordBuilder`. A workout never waits for the database and starts while it is unavailable.

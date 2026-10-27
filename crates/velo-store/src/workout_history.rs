@@ -4,7 +4,7 @@ use rusqlite::{params, OptionalExtension, Row, Transaction};
 use uuid::Uuid;
 use velo_workout::record::{RecordBuilder, RecordEnd, StampedEvent, WorkoutRecord};
 use velo_workout::recorder::{
-    JournalHeader, RecordFallback, RecordingId, RecordingJournal, UnsavedRecord,
+    JournalError, JournalHeader, RecordFallback, RecordingId, RecordingJournal, UnsavedRecord,
 };
 
 use crate::codec::completed_workout::CompletedWorkoutCodec;
@@ -86,8 +86,9 @@ impl WorkoutHistory {
      * Imports the records earlier app runs kept in fallback files, then turns the recordings
      * they left in the journal into completed workouts (`RecordEnd::Recovered`), with the same
      * `RecordBuilder` the recorder uses. A file comes first: its record is whole, and it takes
-     * the place of its recording's journal. A recording without a single event has nothing to
-     * keep and is removed.
+     * the place of its recording's journal, or of what an earlier start recovered from that
+     * journal while the file couldn't be read. A recording without a single event has nothing
+     * to keep and is removed.
      */
     pub async fn recover(&self) -> Result<Recovery, StoreError> {
         let mut recovery = Recovery::default();
@@ -252,8 +253,9 @@ impl WorkoutHistory {
     }
 
     /**
-     * Files the record, in place of its recording's journal if `begin` got through. One the
-     * database already has finished stays as it is.
+     * Files the record, in place of its recording's journal if `begin` got through, or of the
+     * record recovered from that journal: the file has every event the journal had, and the
+     * end. One the recorder finished in the database stays as it is.
      */
     async fn import_one(&self, unsaved: UnsavedRecord) -> Result<CompletedWorkoutId, StoreError> {
         let data = CompletedWorkoutCodec::encode(&unsaved.record)?;
@@ -264,7 +266,7 @@ impl WorkoutHistory {
                 let recording_id = unsaved.header.recording_id.as_str();
                 let (id, status) = recording_row(tx, recording_id)?
                     .ok_or_else(|| StoreError::RecordingNotFound(recording_id.to_owned()))?;
-                if status == "recording" {
+                if status == "recording" || status == "recovered" {
                     write_record(tx, id, &unsaved.record, &data)?;
                 }
                 Ok(CompletedWorkoutId(id))
@@ -369,6 +371,13 @@ impl RecordingJournal for WorkoutHistory {
                 write_record(tx, id, &record, &data)
             })
             .await
+    }
+}
+
+impl JournalError for StoreError {
+    /** What `Database::run` repeats, the recorder repeats soon too. */
+    fn is_transient(&self) -> bool {
+        StoreError::is_transient(self)
     }
 }
 
@@ -951,6 +960,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_kept_record_replaces_the_one_recovered_while_its_file_could_not_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let header = header(None);
+        let unsaved = unsaved(header.clone(), RecordEnd::Finished);
+        {
+            let earlier = Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
+            earlier.history.begin(&header).await.unwrap();
+            earlier
+                .history
+                .append(&header.recording_id, &events()[..2])
+                .await
+                .unwrap();
+            earlier.history.keep(&unsaved).unwrap();
+        }
+        // The next start can't read the file (from a newer Velo, say), so it recovers the
+        // journal, which has only the first two events.
+        let file = fallback_files(&dir).remove(0);
+        let readable = std::fs::read_to_string(&file).unwrap();
+        let mut newer: serde_json::Value = serde_json::from_str(&readable).unwrap();
+        newer["format_version"] = serde_json::json!(2);
+        std::fs::write(&file, newer.to_string()).unwrap();
+        let id = {
+            let next = Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
+            let recovery = next.history.recover().await.unwrap();
+            assert_eq!(recovery.failed.len(), 1, "the file");
+            let id = recovery.recovered[0];
+            let recovered = next.history.get(id).await.unwrap().record;
+            assert_eq!(recovered.end, RecordEnd::Recovered);
+            id
+        };
+
+        std::fs::write(&file, readable).unwrap();
+        let later = Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
+        let recovery = later.history.recover().await.unwrap();
+
+        assert_eq!(recovery.recovered, [id]);
+        assert_eq!(later.history.get(id).await.unwrap().record, unsaved.record);
+        assert!(fallback_files(&dir).is_empty());
+    }
+
+    #[tokio::test]
     async fn an_unavailable_store_has_nowhere_to_keep_a_record() {
         let store = Store::unavailable("no app data folder");
 
@@ -960,6 +1010,15 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(error, StoreError::NoLocation(_)), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_store_without_a_folder_fails_the_journal_for_good() {
+        let store = Store::unavailable("no app data folder");
+
+        let error = store.history.begin(&header(None)).await.unwrap_err();
+
+        assert!(!JournalError::is_transient(&error), "{error}");
     }
 
     impl InspectJournal for WorkoutHistory {

@@ -14,7 +14,7 @@ use crate::record::{
     TrainerMeasurement, WorkoutRecord,
 };
 use crate::recorder::{
-    JournalHeader, RecordFallback, RecordingId, RecordingJournal, UnsavedRecord,
+    JournalError, JournalHeader, RecordFallback, RecordingId, RecordingJournal, UnsavedRecord,
 };
 use crate::runner::{Phase, WorkoutEvent};
 use crate::target::{Target, TargetSink};
@@ -63,8 +63,9 @@ impl TargetSink for RecordingSink {
 /**
  * A `RecordingJournal` in memory that keeps what it got the way the database does: events by
  * `seq` (a repeated one is skipped), replaced by the record on `finish`. It can be told to
- * fail every call, or to stall them until told otherwise, and it logs each call it gets. As a
- * `RecordFallback` it keeps what it is given, also while failing: it is another place.
+ * fail every call (with an error calling again may fix, or one it can't), or to stall them
+ * until told otherwise, and it logs each call it gets. As a `RecordFallback` it keeps what it
+ * is given, also while failing: it is another place.
  */
 #[derive(Debug)]
 pub struct MemoryJournal {
@@ -82,15 +83,21 @@ pub enum JournalCall {
 }
 
 /** What a failing `MemoryJournal` returns */
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("The journal failed, as the test told it to.")]
-pub struct JournalFailure;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum JournalFailure {
+    /** `fail`: calling again may help */
+    #[error("The journal failed, as the test told it to.")]
+    Transient,
+    /** `fail_for_good`, or a recording it never began: calling again can't help */
+    #[error("The journal failed for good.")]
+    Permanent,
+}
 
 #[derive(Debug, Default)]
 struct JournalState {
     recordings: BTreeMap<RecordingId, StoredRecording>,
     calls: Vec<JournalCall>,
-    failing: bool,
+    failing: Option<JournalFailure>,
     kept: Vec<UnsavedRecord>,
 }
 
@@ -109,9 +116,17 @@ impl MemoryJournal {
         })
     }
 
-    /** Every call fails while `failing`. */
+    /** Every call fails while `failing`, as on a busy disk: calling again may help. */
     pub fn fail(&self, failing: bool) {
-        self.lock().failing = failing;
+        self.lock().failing = failing.then_some(JournalFailure::Transient);
+    }
+
+    /**
+     * Every call fails while `failing`, as on a database from a newer Velo: calling again
+     * can't help until someone steps in.
+     */
+    pub fn fail_for_good(&self, failing: bool) {
+        self.lock().failing = failing.then_some(JournalFailure::Permanent);
     }
 
     /** Every call waits while `stalled`, as on a slow database. */
@@ -172,10 +187,10 @@ impl MemoryJournal {
         let mut stalled = self.stalled.subscribe();
         // The sender lives in `self`, so this only ends once it isn't stalled.
         let _ = stalled.wait_for(|stalled| !stalled).await;
-        if self.lock().failing {
-            return Err(JournalFailure);
+        match self.lock().failing {
+            Some(failure) => Err(failure),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     fn lock(&self) -> MutexGuard<'_, JournalState> {
@@ -218,7 +233,7 @@ impl RecordingJournal for MemoryJournal {
         let mut state = self.lock();
         let Some(stored) = state.recordings.get_mut(recording_id) else {
             // As the database's foreign key would.
-            return Err(JournalFailure);
+            return Err(JournalFailure::Permanent);
         };
         for event in events {
             stored
@@ -237,11 +252,17 @@ impl RecordingJournal for MemoryJournal {
         self.call(JournalCall::Finish).await?;
         let mut state = self.lock();
         let Some(stored) = state.recordings.get_mut(recording_id) else {
-            return Err(JournalFailure);
+            return Err(JournalFailure::Permanent);
         };
         stored.events.clear();
         stored.record = Some(record.clone());
         Ok(())
+    }
+}
+
+impl JournalError for JournalFailure {
+    fn is_transient(&self) -> bool {
+        *self == JournalFailure::Transient
     }
 }
 
@@ -269,7 +290,8 @@ impl InspectJournal for MemoryJournal {
 /**
  * What every `RecordingJournal` must do, so `MemoryJournal` can stand in for the database: every
  * call can be repeated, appends keep each `seq` once, `finish` replaces the events by the
- * record, and an append to a recording it never began fails. Asserts; for tests only.
+ * record, and an append to a recording it never began fails, for good. Asserts; for tests
+ * only.
  */
 pub async fn check_recording_journal<J: InspectJournal>(journal: &J) {
     let header = suite_header("Sweet spot");
@@ -319,8 +341,8 @@ pub async fn check_recording_journal<J: InspectJournal>(journal: &J) {
 
     let never_begun = journal.append(&RecordingId::random(), &events).await;
     assert!(
-        never_begun.is_err(),
-        "an append to a recording never begun fails"
+        never_begun.is_err_and(|e| !e.is_transient()),
+        "an append to a recording never begun fails, and calling again can't help"
     );
 }
 

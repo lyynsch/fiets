@@ -114,9 +114,12 @@ crates/
                    RecordingEvent (Started first), StampedEvent { seq, t_ms }, Recording with
                    workout_ms, WorkoutRecord, RecordBuilder: the same code during the ride
                    and on recovery), recorder.rs (RecordingJournal trait: begin/append/
-                   finish, all repeatable; WorkoutRecorder task: stamps and collects, flushes
+                   finish, all repeatable, its JournalError says whether calling again soon
+                   may help; WorkoutRecorder task: stamps and collects, flushes
                    every second and after pause/resume/intensity beside the collecting,
-                   keeps everything while the journal fails, finishes the record; sends
+                   keeps everything while the journal fails and calls it less often (1 s
+                   doubling to 60 s, 60 s at once when calling again soon can't help),
+                   finishes the record; sends
                    each event as a LiveUpdate (try_send) and answers Snapshots::get with
                    the Recording so far and its last seq; unsaved(): the UnsavedRecord from
                    the end until the journal has it; RecordFallback trait: where it goes

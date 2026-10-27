@@ -459,9 +459,11 @@ New commands:
    - The first journal event is `RecordingEvent::Started` (workout, FTP, start time), so
      recovery rebuilds a recording from the journal alone; `begin` files only the columns
      (`JournalHeader`: recording id, library id, name, start time). `run_id` is the store's.
-   - After the end, a failed `begin` or `finish` is tried again every 5 s
-     (`recorder::RETRY_DELAY`) for as long as the app runs; the record is only in memory until
-     then. Live updates and `snapshot()` come with step 6.
+   - A failed call is tried again after 1 s, doubling with each failure in a row up to 60 s
+     (`RETRY_DELAY`, `MAX_RETRY_DELAY` in `recorder.rs`), and after 60 s right away when the
+     `JournalError` isn't transient. After the end, `begin` and `finish` are tried that way for
+     as long as the app runs; the record is only in memory until then. Live updates and
+     `snapshot()` come with step 6.
 5. **Recording storage and wiring** (done):
    - `WorkoutHistory` with codecs v1.
    - The broadcast fan-out, and `Option` fields in `RideData` (backend and frontend).
@@ -518,8 +520,10 @@ New commands:
      - The file embeds the completed workout v1 and carries its own `format_version`
        (`codec/unsaved_record.rs`, golden file), since no column holds it.
      - `recover` imports the files before the journals: a file's record is whole, so it takes
-       the place of its recording's journal; one the database has already finished stays, and
-       the file is removed either way. A file it can't read (a newer format) stays.
+       the place of its recording's journal, or of the record an earlier start recovered from
+       that journal; one the recorder already finished stays, and the file is removed either
+       way. A file it can't read (a newer format) stays, and its journal is recovered
+       meanwhile.
      - A record that hasn't ended by the deadline has no file; its journal is recovered as
        before.
      - The single-instance plugin is a desktop-only dependency (pinned to 2.2, which works with

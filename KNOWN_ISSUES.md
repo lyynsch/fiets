@@ -92,6 +92,12 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   `create_fms_for_connected_device` is gone: `connect_to_device` sets up the trainer itself, so the
   button isn't needed and shows a "Failed to set up the trainer" toast. Delete it and `initFms`
   in `DevicePage.tsx` when the frontend is reworked.
+- **The live chart can keep cancelling its own snapshot fetch.** Until `get_live_recording` has
+  answered, every `recording_update` makes `useLiveRecording` (`src/workout/useLiveRecording.ts`)
+  call `invalidateQueries`, which by default cancels the running fetch and starts a new one.
+  With a long recording (a large snapshot) and several updates a second, the snapshot may never
+  arrive. Found by reading the code. A fix: keep the updates that come in while the fetch runs
+  and apply those after its `lastSeq`, or pass `cancelRefetch: false`.
 
 ## Database
 
@@ -125,10 +131,32 @@ Plan and the steps still to come: `docs/DATABASE_PLAN.md`.
   `PRAGMA quick_check` and sets a damaged file aside. A job that hits `SQLITE_CORRUPT` later
   only fails (not retried), and every later call fails the same way until the app restarts and
   opening sets the file aside.
+- **A database call has no deadline.** `Database::attempt` (`velo-store/src/database.rs`) waits
+  for the worker's answer without a timeout, and `RetryPolicy` only limits how often a failed
+  call is repeated. A command queued behind a slow job waits as long as that job takes: the
+  first open (`quick_check`, and the `VACUUM INTO` backup before migrating a big file), a 5 s
+  busy wait, a stalled file system. `RetryPolicy::Interactive` promises a quick answer but
+  doesn't enforce it. Found by reading the code. A fix: a timeout on each Interactive attempt,
+  returned as a transient error (the job still completes on the worker).
+- **Recovery reads and removes the fallback files on a runtime thread.**
+  `WorkoutHistory::import_unsaved` calls `UnsavedRecords::read_all` and `remove` (`std::fs`)
+  inside the async `recover`, which blocks a tokio worker meanwhile. The files are small and it
+  runs once at startup, so it's cheap today. `spawn_blocking`, or a job on the `velo-db` worker,
+  would keep it from turning into a stall. (`keep` at exit runs inside `block_on` on the main
+  thread, which is fine.)
 
 ## Async / lifecycle
 
 
+- **Stopping and starting a workout within about a second can briefly set the new one free.**
+  `WorkoutState::stop` (`ride/workout.rs`) takes the handle out under the lock but awaits
+  `WorkoutHandle::stop` after releasing it, so a `start_workout` in between starts a new runner
+  on the same `TargetWriter`. The old runner's end and `WorkoutHandle::stop` then both set
+  `Target::Free`, which overrides the new workout's target until its runner sets it again, at
+  most 1 s later. The new recording's target series doesn't show the gap. `replace_trainer`
+  doesn't have this problem: it holds the trainer slot while it stops the workout. Found by
+  reading the code. A fix: a stopping state in `WorkoutStateInner` that `start` rejects or
+  waits for.
 - **A connect that `shutdown` cancels may still complete in the OS.** `Trainer::shutdown`
   cancels the link supervisor, which drops a running `connect`. Dropping btleplug's connect
   future doesn't cancel the OS connect on every platform, and `disconnect()` returns early
@@ -155,3 +183,41 @@ Plan and the steps still to come: `docs/DATABASE_PLAN.md`.
   (task 6) never sees its channel close. `DeviceDiscovery`'s token stays set, and
   `start_device_discovery` returns `Ok` without scanning until
   `stop_device_discovery` runs.
+
+## Structure
+
+Separation-of-concerns debt found in a review. Nothing is broken by it; fix an entry when its
+area changes anyway.
+
+- **Recording depends on the UI's event path.** The recorder's measurements come from the
+  RIDE_DATA and HEART_RATE emitter tasks (`spawn_emitters`, `app/emitters.rs`), which convert
+  the IPC payloads (`Measurement::from(&RideData)`, `ride/ride_data.rs`) and send them to
+  `MeasurementChannel`. So the wire type's shape is tied to what recording needs, the path from
+  the trainer to the recorder can't be tested without Tauri, and a panic in an emitter task
+  stops recording too. A fix: the trainer's and the heart rate monitor's streams publish
+  `Measurement`s to the broadcast themselves, the emitters and the recorder subscribe side by
+  side, and `RideData` is made from the domain value instead of the other way round.
+- **IPC types live in three places, and some are domain types.** `WorkoutProgress`
+  (`ride/workout.rs`) and `ride/recording_dto.rs` are wire types in `ride/`, the library,
+  history and profile ones are in `commands/`, and `commands/history.rs` borrows from
+  `ride::recording_dto`. `Intensity`, `Phase` and `Block` derive serde in `velo-workout` and go
+  over the wire as they are, so renaming a variant there changes the IPC contract without a
+  compile error on either side. The store already keeps its formats apart (frozen `v1` DTOs per
+  codec). A fix: one module that owns every wire type, explicit conversions, and no serde in
+  `velo-workout`. `WorkoutError`'s `Serialize` derive is unused: `AppError` serializes itself.
+- **`WorkoutHistory` has four jobs.** It is the history's read model (list, get, delete), the
+  recorder's `RecordingJournal`, crash recovery, and the file-based `RecordFallback`
+  (`velo-store/src/workout_history.rs`). The commands that hold it can call `begin`, `append`
+  and `finish`, which they must never do, and `std::fs` code sits in the SQL repository. A fix:
+  a read/delete `WorkoutHistory`, a journal type, and a `Recovery` that owns `UnsavedRecords`,
+  all sharing the `Database`.
+- **`WorkoutState` also keeps the recorders for shutdown.** Besides the selection, the runner,
+  the progress and following the trainer's pauses, it holds every recorder until its record is
+  saved (`recorders`, `recordings_finished` in `ride/workout.rs`). That is the records'
+  lifecycle, not running a workout. A small `Recordings` type beside it would keep
+  `WorkoutState` about the workout.
+- **`app/session.rs` holds every flow that spans services:** the Bluetooth context and
+  discovery, connecting and replacing the trainer and the heart rate monitor, importing and
+  selecting workouts, starting a workout, and shutting down, about 365 lines before its tests.
+  Splitting it by area (`session/devices.rs`, `session/workouts.rs`, `session/shutdown.rs`)
+  keeps the commands thin without one large module.
