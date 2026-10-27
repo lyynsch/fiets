@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::Arc;
 
 use btleplug::platform::PeripheralId;
@@ -32,6 +33,16 @@ pub enum DeviceKind {
     Trainer,
     /** A device with the Heart Rate Service */
     HeartRateMonitor,
+}
+
+/** For messages: "trainer", "heart rate monitor". */
+impl fmt::Display for DeviceKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            DeviceKind::Trainer => "trainer",
+            DeviceKind::HeartRateMonitor => "heart rate monitor",
+        })
+    }
 }
 
 /**

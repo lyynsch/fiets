@@ -52,10 +52,11 @@ src-tauri/src/
                    replace_trainer, connect_heart_rate_monitor, replace_heart_rate_monitor),
                    workouts.rs (import_workout (reads the file once for the parser and the
                    library), select_workout, start_workout (also starts the recording),
-                   stop_running_workout), shutdown.rs (shutdown: also waits up to 2 s for the
-                   recordings, then hands the records still unsaved to a RecordFallback:
-                   Recovery in the app), testing.rs (the tests' FakeConnector and helpers)),
-                   error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>),
+                   stop_running_workout), shutdown.rs (shutdown: closes the device slots, waits up
+                   to 2 s for a connect in progress and for the recordings, then hands the
+                   records still unsaved to a RecordFallback: Recovery in the app), testing.rs (the tests' FakeConnector and helpers)),
+                   error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>;
+                   begin_change/close: what the exit waits for),
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECORDING_UPDATE)
   commands/        #[tauri::command]s: library.rs (import/list/rename/select/delete_workout),

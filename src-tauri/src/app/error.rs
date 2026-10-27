@@ -9,7 +9,7 @@ use velo_store::error::StoreError;
 use velo_workout::workout_parser::WorkoutParserError;
 
 use crate::{
-    bluetooth::error::BluetoothError,
+    bluetooth::{discovery::DeviceKind, error::BluetoothError},
     ride::{ride_controller::RideControllerError, workout::WorkoutError},
 };
 
@@ -32,6 +32,11 @@ pub enum AppError {
     /** The service the device lacks */
     #[error("The connected device does not support the {0}.")]
     UnsupportedDevice(ServiceKind),
+    /** What the device is connected as already */
+    #[error("This device is already connected as the {0}. Disconnect it first.")]
+    DeviceInUse(DeviceKind),
+    #[error("Velo is shutting down.")]
+    ShuttingDown,
     #[error(transparent)]
     Bluetooth(#[from] BluetoothError),
     #[error(transparent)]
@@ -62,6 +67,8 @@ impl AppError {
             AppError::NotConnected => "notConnected",
             AppError::NoTrainer => "noTrainer",
             AppError::UnsupportedDevice(_) => "unsupportedDevice",
+            AppError::DeviceInUse(_) => "deviceInUse",
+            AppError::ShuttingDown => "shuttingDown",
             AppError::Bluetooth(_) => "bluetooth",
             AppError::Connection(_) => "connection",
             AppError::Subscription(_) => "subscription",
@@ -156,6 +163,8 @@ mod tests {
             | AppError::NotConnected
             | AppError::NoTrainer
             | AppError::UnsupportedDevice(_)
+            | AppError::DeviceInUse(_)
+            | AppError::ShuttingDown
             | AppError::Bluetooth(_)
             | AppError::Connection(_)
             | AppError::Subscription(_)
@@ -171,6 +180,8 @@ mod tests {
             AppError::NotConnected,
             AppError::NoTrainer,
             AppError::UnsupportedDevice(ServiceKind::FitnessMachine),
+            AppError::DeviceInUse(DeviceKind::HeartRateMonitor),
+            AppError::ShuttingDown,
             AppError::Bluetooth(BluetoothError::DeviceNotFound),
             AppError::Connection(ConnectionError::Timeout),
             AppError::Subscription(SubscriptionError::NotifyPropMissing),

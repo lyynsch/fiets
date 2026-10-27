@@ -145,9 +145,11 @@ once; the file is opened on first use), and starts two one-shot tasks: one that 
 migrates the database and recovers recordings an earlier run didn't finish, and one that sets
 up Bluetooth. Their failures become error events; neither holds up the window.
 
-On exit, the exit hook waits a bounded time for an orderly shutdown: stop the workout, release
-and disconnect the trainer, disconnect the heart rate monitor, wait briefly for the recordings
-to reach the database (handing what didn't to a fallback file), and stop discovery.
+On exit, the exit hook waits a bounded time for an orderly shutdown: close the device slots to
+new connects (waiting briefly for one in progress, which then shuts its device down instead of
+storing it), stop the workout, release and disconnect the trainer, disconnect the heart rate
+monitor, wait briefly for the recordings to reach the database (handing what didn't to a
+fallback file), and stop discovery.
 
 ### Discovering and connecting devices
 
@@ -158,7 +160,9 @@ right away while it is off or not allowed, instead of running into a timeout; wh
 back on, scanning resumes by itself.
 
 Connecting replaces what the slot holds: shut down the old device, connect, find the service,
-set it up, put it into the slot. Any failure along the way disconnects the device again.
+set it up, put it into the slot. Any failure along the way disconnects the device again. A
+device already in use as the other kind is refused before anything changes, so its link stays
+up.
 
 ### Ride data and heart rate
 

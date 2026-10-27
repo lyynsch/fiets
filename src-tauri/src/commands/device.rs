@@ -116,11 +116,16 @@ pub async fn get_connected_fms_device(
  * the old one
  */
 #[tauri::command(async)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri passes each managed state as its own argument"
+)]
 pub async fn connect_to_device(
     device_id: String,
     device_context: State<'_, Slot<DeviceContext>>,
     bluetooth_status: State<'_, BluetoothStatusChannel>,
     trainer: State<'_, Slot<Trainer>>,
+    heart_rate_monitor: State<'_, Slot<HeartRateMonitor>>,
     workout_state: State<'_, WorkoutState>,
     measurements: State<'_, MeasurementChannel>,
     app_errors: State<'_, AppErrorChannel>,
@@ -130,6 +135,7 @@ pub async fn connect_to_device(
         &device_id,
         &device_context,
         &trainer,
+        &heart_rate_monitor,
         &workout_state,
         &measurements,
         &app_errors,
@@ -163,6 +169,7 @@ pub async fn connect_to_heart_rate_monitor(
     device_context: State<'_, Slot<DeviceContext>>,
     bluetooth_status: State<'_, BluetoothStatusChannel>,
     heart_rate_monitor: State<'_, Slot<HeartRateMonitor>>,
+    trainer: State<'_, Slot<Trainer>>,
     measurements: State<'_, MeasurementChannel>,
 ) -> AppResult<()> {
     let device_context = get_usable_context(&device_context, &bluetooth_status).await?;
@@ -170,6 +177,7 @@ pub async fn connect_to_heart_rate_monitor(
         &device_id,
         &device_context,
         &heart_rate_monitor,
+        &trainer,
         &measurements,
     )
     .await
