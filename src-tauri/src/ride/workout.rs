@@ -94,6 +94,8 @@ pub struct WorkoutProgress {
 struct WorkoutStateInner {
     selected: Option<Selection>,
     running: Option<WorkoutHandle>,
+    // Set by `stop` while its runner stops; closes when it has (see `stopping`).
+    stopping: Option<watch::Receiver<()>>,
 }
 
 /**
@@ -135,7 +137,8 @@ impl WorkoutState {
      * Starts the runner on the trainer (None if there is none), its recording in
      * `recordings`, and the per-workout task that publishes its progress and follows the
      * trainer's pauses. The recorder listens before the runner starts, so it misses nothing;
-     * it never holds the workout up.
+     * it never holds the workout up. Waits for a `stop` in progress first: the old runner
+     * sets the free target when it ends, which would override the new workout's target.
      */
     pub async fn start<J: RecordingJournal>(
         &self,
@@ -147,7 +150,16 @@ impl WorkoutState {
             return Err(WorkoutError::InvalidFtp);
         }
 
-        let mut state = self.inner.lock().await;
+        let mut state = loop {
+            let mut state = self.inner.lock().await;
+            let Some(mut stopping) = state.stopping() else {
+                break state;
+            };
+            drop(state);
+            log::debug!(target: &LOGGER_TARGET, "Waiting for the previous workout to stop.");
+            // Fails once the stop has ended, which is what this waits for.
+            let _ = stopping.changed().await;
+        };
         if state.active().is_some() {
             return Err(WorkoutError::AlreadyRunning);
         }
@@ -211,12 +223,16 @@ impl WorkoutState {
     }
 
     /**
-     * Stops the active workout and waits for its runner to end.
+     * Stops the active workout and waits for its runner to end. A `start` meanwhile waits for
+     * it.
      */
     pub async fn stop(&self) -> Result<(), WorkoutError> {
+        // Dropped when this ends, also if it is cancelled, which ends the stopping.
+        let (_stopped, stopping) = watch::channel(());
         let handle = {
             let mut state = self.inner.lock().await;
             state.active().ok_or(WorkoutError::NotRunning)?;
+            state.stopping = Some(stopping);
             state.running.take()
         };
         if let Some(handle) = handle {
@@ -267,6 +283,20 @@ impl WorkoutStateInner {
             self.running = None;
         }
         self.running.as_mut()
+    }
+
+    /**
+     * The stop in progress, if any. One that has ended is cleared here.
+     */
+    fn stopping(&mut self) -> Option<watch::Receiver<()>> {
+        if self
+            .stopping
+            .as_ref()
+            .is_some_and(|s| s.has_changed().is_err())
+        {
+            self.stopping = None;
+        }
+        self.stopping.clone()
     }
 }
 
@@ -628,6 +658,53 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_start_during_a_stop_waits_for_it_and_keeps_the_new_target() {
+        guard(async {
+            let state = selected(vec![steady(60)]).await;
+            let sink = RecordingSink::new();
+            state
+                .start(200, trainer_on(&sink), &recorder())
+                .await
+                .unwrap();
+            sleep(Duration::from_secs(5)).await;
+
+            let recordings = recorder();
+            // The stop takes the workout out first, then the start comes while it waits.
+            let (stopped, started) = tokio::join!(
+                state.stop(),
+                state.start(200, trainer_on(&sink), &recordings)
+            );
+            stopped.unwrap();
+            started.unwrap();
+            sleep(Duration::from_secs(1)).await;
+
+            assert_eq!(sink.last(), Some(Target::Power(100)));
+            assert!(state.inner.lock().await.active().is_some());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_stop_does_not_hold_up_the_next_start() {
+        guard(async {
+            let state = selected(vec![steady(60)]).await;
+            state.start(200, trainer(), &recorder()).await.unwrap();
+            let mut stop = Box::pin(state.stop());
+            assert!(futures::poll!(stop.as_mut()).is_pending());
+            drop(stop);
+
+            let started = timeout(
+                Duration::from_secs(1),
+                state.start(200, trainer(), &recorder()),
+            )
+            .await;
+
+            assert!(matches!(started, Ok(Ok(()))), "{started:?}");
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn starting_while_active_is_rejected() {
         guard(async {
             let state = selected(vec![steady(60)]).await;
@@ -766,8 +843,12 @@ mod tests {
     }
 
     fn trainer() -> Option<WorkoutTrainer> {
+        trainer_on(&RecordingSink::new())
+    }
+
+    fn trainer_on(sink: &Arc<RecordingSink>) -> Option<WorkoutTrainer> {
         Some(WorkoutTrainer {
-            sink: RecordingSink::new(),
+            sink: sink.clone(),
             events: broadcast::channel(4).1,
         })
     }

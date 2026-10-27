@@ -150,16 +150,6 @@ Why it is built this way, and what it protects against: the Database section of
 
 ## Async / lifecycle
 
-
-- **Stopping and starting a workout within about a second can briefly set the new one free.**
-  `WorkoutState::stop` (`ride/workout.rs`) takes the handle out under the lock but awaits
-  `WorkoutHandle::stop` after releasing it, so a `start_workout` in between starts a new runner
-  on the same `TargetWriter`. The old runner's end and `WorkoutHandle::stop` then both set
-  `Target::Free`, which overrides the new workout's target until its runner sets it again, at
-  most 1 s later. The new recording's target series doesn't show the gap. `replace_trainer`
-  doesn't have this problem: it holds the trainer slot while it stops the workout. Found by
-  reading the code. A fix: a stopping state in `WorkoutStateInner` that `start` rejects or
-  waits for.
 - **A connect that `shutdown` cancels may still complete in the OS.** `Trainer::shutdown`
   cancels the link supervisor, which drops a running `connect`. Dropping btleplug's connect
   future doesn't cancel the OS connect on every platform, and `disconnect()` returns early
