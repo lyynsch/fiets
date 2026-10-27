@@ -56,7 +56,7 @@ fn is_connected_to<D: ConnectedDevice>(device: Option<&D>, id: &D::Id) -> bool {
 mod tests {
     use std::time::Duration;
 
-    use tokio::sync::mpsc;
+    use tokio::sync::broadcast;
     use tokio::time::timeout;
     use velo_ftms::heart_rate_service::HeartRateService;
     use velo_ftms::testing::{heart_rate_service, FakePeripheral};
@@ -68,7 +68,7 @@ mod tests {
         guard(async {
             let peripheral = FakePeripheral::new().with_id("fake-hrm");
             let hrs = HeartRateService::new(peripheral.clone(), heart_rate_service()).unwrap();
-            let monitor = HeartRateMonitor::setup(hrs, mpsc::channel(8).0)
+            let monitor = HeartRateMonitor::setup(hrs, broadcast::channel(8).0)
                 .await
                 .unwrap();
             let connected = ConnectedDevices {

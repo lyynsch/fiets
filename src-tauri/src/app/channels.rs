@@ -8,32 +8,18 @@ use velo_workout::{record::Measurement, recorder::LiveUpdate};
 
 use crate::{
     bluetooth::{discovery::DiscoveredDevice, dto::BluetoothStatus},
-    ride::{
-        ride_data::{HeartRateData, RideData},
-        target::ErrorSink,
-    },
+    ride::{measurement::Measurements, target::ErrorSink},
 };
 
 use super::error::AppError;
 
-pub struct RideDataChannel {
-    pub sender: Sender<RideData>,
-}
-
 /**
- * The heart rate monitor's measurements, emitted to the frontend as HEART_RATE
- */
-pub struct HeartRateChannel {
-    pub sender: Sender<HeartRateData>,
-}
-
-/**
- * The trainer's and the heart rate monitor's measurements, for the workout recorder. The ride
- * data and heart rate emitters send each one here too; a recorder subscribes when its workout
- * starts. Nobody listening is fine.
+ * The trainer's and the heart rate monitor's measurements, which they publish themselves. The
+ * emitter subscribes once (RIDE_DATA, HEART_RATE), each workout's recorder when it starts.
+ * Nobody listening is fine.
  */
 pub struct MeasurementChannel {
-    pub sender: broadcast::Sender<Measurement>,
+    pub sender: Measurements,
 }
 
 /**
@@ -68,8 +54,7 @@ pub struct BluetoothStatusChannel {
  * The receiving ends, one per emitter task (`spawn_emitters`).
  */
 pub struct Receivers {
-    pub ride_data: Receiver<RideData>,
-    pub heart_rate: Receiver<HeartRateData>,
+    pub measurements: broadcast::Receiver<Measurement>,
     pub discovered: Receiver<DiscoveredDevice>,
     pub app_errors: Receiver<AppError>,
     pub bluetooth_status: watch::Receiver<BluetoothStatus>,
@@ -107,21 +92,13 @@ impl AppErrorChannel {
  * ends for the emitters.
  */
 pub fn manage_channels(app: &App) -> Receivers {
-    let (ride_data_sender, ride_data) = channel::<RideData>(32);
-    let (heart_rate_sender, heart_rate) = channel::<HeartRateData>(32);
     let (discovered_sender, discovered) = channel::<DiscoveredDevice>(32);
     let (app_error_sender, app_errors) = channel::<AppError>(32);
     let (bluetooth_status_sender, bluetooth_status) = watch::channel(BluetoothStatus::Unknown);
     // About two measurements a second: room for half a minute behind.
-    let (measurement_sender, _) = broadcast::channel::<Measurement>(64);
+    let (measurement_sender, measurements) = broadcast::channel::<Measurement>(64);
     let (recording_sender, recording_updates) = channel::<LiveUpdate>(64);
 
-    app.manage(RideDataChannel {
-        sender: ride_data_sender,
-    });
-    app.manage(HeartRateChannel {
-        sender: heart_rate_sender,
-    });
     app.manage(MeasurementChannel {
         sender: measurement_sender,
     });
@@ -139,8 +116,7 @@ pub fn manage_channels(app: &App) -> Receivers {
     });
 
     Receivers {
-        ride_data,
-        heart_rate,
+        measurements,
         discovered,
         app_errors,
         bluetooth_status,

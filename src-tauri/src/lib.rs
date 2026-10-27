@@ -4,6 +4,7 @@
 mod app;
 mod bluetooth;
 mod commands;
+mod ipc;
 mod ride;
 
 use std::sync::Arc;

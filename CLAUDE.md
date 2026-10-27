@@ -42,15 +42,16 @@ src-tauri/src/
                    (app data folder, velo-dev.db in debug builds), generate_handler! list, exit hook (RunEvent::Exit -> session::shutdown, 3 s limit)
   app/             the app layer, with commands/ the only code that uses Tauri:
                    channels.rs (mpsc channel structs managed as state, and MeasurementChannel:
-                   a broadcast of Measurements for the recorder; RecordingChannel: the
-                   recorders' live updates), emitters.rs (tasks that
-                   emit channel messages as events; the ride data and heart rate ones also
-                   send each as a Measurement), session.rs (get_or_create_context/
-                   _provider, get_usable_context (fails fast while Bluetooth is off),
+                   the broadcast the trainer and the heart rate monitor publish their
+                   Measurements to; RecordingChannel: the recorders' live updates),
+                   emitters.rs (tasks that emit channel messages as events; the measurement
+                   one subscribes to the broadcast beside the recorders), session.rs
+                   (get_or_create_context/_discovery, get_usable_context (fails fast while
+                   Bluetooth is off),
                    connect_trainer, replace_trainer, connect_heart_rate_monitor,
                    replace_heart_rate_monitor, import_workout (reads the file once for the
                    parser and the library), select_workout, start_workout (also starts the
-                   recorder), stop_running_workout, shutdown (also waits up to 2 s
+                   recording), stop_running_workout, shutdown (also waits up to 2 s
                    for the recordings, then hands the records still unsaved to a
                    RecordFallback: WorkoutHistory in the app)),
                    error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>),
@@ -65,6 +66,8 @@ src-tauri/src/
                    sets up the trainer, connect/disconnect the heart rate monitor), trainer.rs (POC set_target_power), workout.rs
                    (start/stop/pause/resume, set_workout_intensity, get_workout_status,
                    get_live_recording)
+  ipc/             wire types made from the domain values: ride.rs (RideData and
+                   HeartRateData, the payloads of RIDE_DATA and HEART_RATE, from a Measurement)
   bluetooth/       BLE discovery/connection (DeviceContext), adapter_state.rs (BluetoothStatus
                    on/off/unknown/unavailable/unauthorized, followed by a DeviceContext task
                    that also restarts the scan when Bluetooth comes back on),
@@ -72,8 +75,10 @@ src-tauri/src/
                    monitors as DiscoveredDevice { kind, info }, on top of a
                    DeviceEventSource: DeviceContext in the app), testing.rs
                    (FakeDeviceEvents, tests only)
-  ride/            RideDataProvider (streams IndoorBikeData -> RideData via mpsc channel;
-                   a value the trainer didn't send is None in RideData, not 0),
+  ride/            measurement.rs (Measurements: the broadcast both devices publish to;
+                   IndoorBikeData and heart rate -> Measurement, a value the trainer didn't
+                   send is None, not 0), RideDataProvider (publishes each Indoor Bike Data
+                   record as a Measurement),
                    RideController (sets target power through the FMS control point),
                    TargetWriter (target.rs: desired Target, applied, retried and re-applied
                    after reconnects by one task per trainer),
@@ -90,7 +95,7 @@ src-tauri/src/
                    the live stream: LiveRecording, RecordingUpdate, SeriesDto with tMs and
                    workoutMs on every point),
                    HeartRateMonitor (heart_rate_monitor.rs: HRS + link supervisor + forwarder
-                   to the heart rate channel, independent of the trainer and the workout),
+                   that publishes each measurement, independent of the trainer and the workout),
                    ConnectedDevice (connected_devices.rs: is_connected_to/link_up_changes of
                    either) and ConnectedDevices (both at one moment, is_connected(kind, id):
                    the one rule for marking a discovered device as connected)
@@ -178,7 +183,8 @@ The store's repositories (`WorkoutLibrary`, `UserProfiles`, `WorkoutHistory`) ne
 the database can't be opened their calls fail with `StoreError::Unavailable`
 (`AppError::Storage`, kind `storage`) and try again.
 Streaming data goes through tokio `mpsc` channels (the Bluetooth status through a `watch`,
-which `get_bluetooth_status` also reads) to an
+which `get_bluetooth_status` also reads; the measurements through the `MeasurementChannel`
+broadcast, which the recorders read too) to an
 emitter task (`app/emitters.rs`), which calls `handle.emit(EVENT, payload)`. The frontend
 `listen`s. Only `lib.rs`, `app/` and `commands/` may use Tauri or `AppError`;
 `devtools/verify_backend.sh` checks that `bluetooth/` and `ride/` don't. The crates in

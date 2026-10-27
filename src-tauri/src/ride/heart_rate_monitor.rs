@@ -2,7 +2,6 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 
 use btleplug::platform::Peripheral;
 use tokio::sync::broadcast::{self, error::RecvError};
-use tokio::sync::mpsc::Sender;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -13,7 +12,7 @@ use velo_ftms::{
 
 use super::{
     connected_devices::ConnectedDevice,
-    ride_data::{unix_time_ms, HeartRateData},
+    measurement::{heart_rate_measurement, Measurements},
     tasks::stop_tasks,
 };
 
@@ -40,23 +39,24 @@ pub struct HeartRateMonitor<P: GattPeripheral = Peripheral> {
 struct MonitorTasks {
     /** Reconnects whenever the link drops */
     supervisor: JoinHandle<()>,
-    /** Sends each measurement to the heart rate channel */
+    /** Publishes each measurement */
     forwarder: JoinHandle<()>,
 }
 
 impl<P: GattPeripheral> HeartRateMonitor<P> {
     /**
-     * Connects if needed, subscribes to the heart rate, sends every measurement to `sender`,
+     * Connects if needed, subscribes to the heart rate, publishes every measurement to
+     * `measurements`,
      * and starts reconnecting automatically whenever the link drops (until `shutdown`). If the
      * first connect or subscribe fails, the HRS is closed and the error returned.
      * Disconnecting is the caller's job then.
      */
     pub async fn setup(
         hrs: HeartRateService<P>,
-        sender: Sender<HeartRateData>,
+        measurements: Measurements,
     ) -> Result<HeartRateMonitor<P>, SubscriptionError> {
         // Taken before subscribing, so the first measurement isn't missed.
-        let measurements = hrs.measurements();
+        let received = hrs.measurements();
         let subscribed = async {
             hrs.connect().await?;
             hrs.ensure_session().await
@@ -70,8 +70,8 @@ impl<P: GattPeripheral> HeartRateMonitor<P> {
         let token = CancellationToken::new();
         let supervisor = tokio::spawn(supervise_link(hrs.clone(), token.child_token()));
         let forwarder = tokio::spawn(forward_measurements(
+            received,
             measurements,
-            sender,
             token.child_token(),
         ));
 
@@ -134,30 +134,22 @@ impl MonitorTasks {
 }
 
 /**
- * Sends every measurement, stamped with the receive time, to `sender` until `token` is
- * cancelled.
+ * Publishes every measurement to `measurements` until `token` is cancelled.
  */
 async fn forward_measurements(
-    mut measurements: broadcast::Receiver<HeartRateMeasurement>,
-    sender: Sender<HeartRateData>,
+    mut received: broadcast::Receiver<HeartRateMeasurement>,
+    measurements: Measurements,
     token: CancellationToken,
 ) {
     loop {
         let measurement = tokio::select! {
             _ = token.cancelled() => break,
-            measurement = measurements.recv() => measurement,
+            measurement = received.recv() => measurement,
         };
         match measurement {
+            // Nobody listening is fine.
             Ok(measurement) => {
-                let data = HeartRateData::from_measurement(&measurement, unix_time_ms());
-                let sent = tokio::select! {
-                    _ = token.cancelled() => break,
-                    sent = sender.send(data) => sent,
-                };
-                if sent.is_err() {
-                    log::error!(target: &LOGGER_TARGET, "Could not send the heart rate, channel closed");
-                    break;
-                }
+                let _ = measurements.send(heart_rate_measurement(&measurement));
             }
             Err(RecvError::Lagged(missed)) => {
                 log::warn!(target: &LOGGER_TARGET, "Missed {missed} heart rate measurements");
@@ -172,11 +164,11 @@ async fn forward_measurements(
 mod tests {
     use std::time::Duration;
 
-    use tokio::sync::mpsc;
     use tokio::time::{sleep, timeout};
     use velo_ftms::connectivity::ConnectionError;
     use velo_ftms::testing::{heart_rate_service, Call, ConnectBehaviour, FakePeripheral};
     use velo_ftms::uuids::HRC_MEASUREMENT_UUID;
+    use velo_workout::record::Measurement;
 
     use super::*;
 
@@ -184,14 +176,17 @@ mod tests {
     const HEART_RATE_72: [u8; 2] = [0x00, 0x48];
 
     #[tokio::test(start_paused = true)]
-    async fn measurements_reach_the_sender_also_after_a_link_loss() {
+    async fn measurements_are_published_also_after_a_link_loss() {
         guard(async {
             let peripheral = FakePeripheral::new().with_id("fake-hrm");
-            let (sender, mut received) = mpsc::channel(8);
-            let monitor = monitor_on(&peripheral, sender).await.unwrap();
+            let (measurements, mut received) = broadcast::channel(8);
+            let monitor = monitor_on(&peripheral, measurements).await.unwrap();
 
             peripheral.notify(HRC_MEASUREMENT_UUID, &HEART_RATE_72);
-            assert_eq!(received.recv().await.unwrap().heart_rate(), Some(72));
+            assert_eq!(
+                received.recv().await.unwrap(),
+                Measurement::HeartRate(Some(72))
+            );
 
             // After the supervisor's first check, which would reconnect right away.
             sleep(Duration::from_millis(10)).await;
@@ -200,7 +195,10 @@ mod tests {
             until(|| monitor.is_connected_to(&"fake-hrm")).await;
             peripheral.notify(HRC_MEASUREMENT_UUID, &HEART_RATE_72);
 
-            assert_eq!(received.recv().await.unwrap().heart_rate(), Some(72));
+            assert_eq!(
+                received.recv().await.unwrap(),
+                Measurement::HeartRate(Some(72))
+            );
             assert_eq!(peripheral.count(&Call::Connect), 2);
         })
         .await;
@@ -212,7 +210,7 @@ mod tests {
             let peripheral = FakePeripheral::new().with_id("fake-hrm");
             peripheral.set_connect(ConnectBehaviour::Fail);
 
-            let result = monitor_on(&peripheral, mpsc::channel(8).0).await;
+            let result = monitor_on(&peripheral, broadcast::channel(8).0).await;
 
             assert!(
                 matches!(
@@ -232,7 +230,9 @@ mod tests {
     async fn shutdown_disconnects_and_stops_reconnecting() {
         guard(async {
             let peripheral = FakePeripheral::new().with_id("fake-hrm");
-            let monitor = monitor_on(&peripheral, mpsc::channel(8).0).await.unwrap();
+            let monitor = monitor_on(&peripheral, broadcast::channel(8).0)
+                .await
+                .unwrap();
 
             monitor.shutdown(true).await;
             sleep(Duration::from_secs(10)).await;
@@ -249,7 +249,9 @@ mod tests {
     async fn shutdown_without_disconnect_keeps_the_link() {
         guard(async {
             let peripheral = FakePeripheral::new().with_id("fake-hrm");
-            let monitor = monitor_on(&peripheral, mpsc::channel(8).0).await.unwrap();
+            let monitor = monitor_on(&peripheral, broadcast::channel(8).0)
+                .await
+                .unwrap();
 
             monitor.shutdown(false).await;
 
@@ -261,10 +263,10 @@ mod tests {
 
     async fn monitor_on(
         peripheral: &FakePeripheral,
-        sender: Sender<HeartRateData>,
+        measurements: Measurements,
     ) -> Result<HeartRateMonitor<FakePeripheral>, SubscriptionError> {
         let hrs = HeartRateService::new(peripheral.clone(), heart_rate_service()).unwrap();
-        HeartRateMonitor::setup(hrs, sender).await
+        HeartRateMonitor::setup(hrs, measurements).await
     }
 
     async fn until(condition: impl Fn() -> bool) {

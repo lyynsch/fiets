@@ -22,7 +22,7 @@ use velo_workout::{
     workout_parser::Workout,
 };
 
-use super::ride_data::unix_time_ms;
+use super::measurement::unix_time_ms;
 use super::trainer::{Trainer, TrainerEvent};
 
 const LOGGER_TARGET: &str = "Workout";
