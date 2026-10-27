@@ -436,7 +436,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
         assert!(dir.path().join("data").join("velo.db").exists());
     }
 

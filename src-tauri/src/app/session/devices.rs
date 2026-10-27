@@ -171,6 +171,89 @@ pub async fn connect_trainer<C: DeviceConnector>(
     measurements: &MeasurementChannel,
     app_errors: &AppErrorChannel,
 ) -> AppResult<()> {
+    let devices = TrainerSlots {
+        trainer,
+        heart_rate_monitor,
+        workout_state,
+    };
+    connect_trainer_as(
+        ConnectMode::Replace,
+        device_id,
+        connector,
+        devices,
+        measurements,
+        app_errors,
+    )
+    .await?;
+    Ok(())
+}
+
+/**
+ * Like `connect_trainer`, but only while there is no trainer: connects again to the trainer
+ * remembered from the last run. Returns false, and leaves the slot alone, if it has a trainer
+ * already or got one (or lost one) while connecting, which the rider chose meanwhile.
+ */
+pub async fn reconnect_trainer<C: DeviceConnector>(
+    device_id: &str,
+    connector: &C,
+    devices: TrainerSlots<'_, C::Peripheral>,
+    measurements: &MeasurementChannel,
+    app_errors: &AppErrorChannel,
+) -> AppResult<bool> {
+    connect_trainer_as(
+        ConnectMode::IfEmpty,
+        device_id,
+        connector,
+        devices,
+        measurements,
+        app_errors,
+    )
+    .await
+}
+
+/**
+ * What connecting the trainer needs besides the connector and the channels.
+ */
+pub struct TrainerSlots<'a, P: GattPeripheral> {
+    pub trainer: &'a Slot<Trainer<P>>,
+    pub heart_rate_monitor: &'a Slot<HeartRateMonitor<P>>,
+    pub workout_state: &'a WorkoutState,
+}
+
+impl<P: GattPeripheral> Clone for TrainerSlots<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P: GattPeripheral> Copy for TrainerSlots<'_, P> {}
+
+/**
+ * Whether a connect replaces the device in the slot (the rider asked for it) or leaves a slot
+ * alone that has a device or changed while connecting (a reconnect at startup).
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectMode {
+    Replace,
+    IfEmpty,
+}
+
+/**
+ * `connect_trainer` or `reconnect_trainer`. True if the new trainer is in the slot.
+ */
+async fn connect_trainer_as<C: DeviceConnector>(
+    mode: ConnectMode,
+    device_id: &str,
+    connector: &C,
+    devices: TrainerSlots<'_, C::Peripheral>,
+    measurements: &MeasurementChannel,
+    app_errors: &AppErrorChannel,
+) -> AppResult<bool> {
+    let TrainerSlots {
+        trainer,
+        heart_rate_monitor,
+        workout_state,
+    } = devices;
     let change = trainer
         .begin_change(device_id)
         .await
@@ -181,8 +264,16 @@ pub async fn connect_trainer<C: DeviceConnector>(
         heart_rate_monitor.is_changing_to(device_id),
         DeviceKind::HeartRateMonitor,
     )?;
-    // It may be the same peripheral, so shut down before connecting.
-    replace_trainer(trainer, workout_state, None).await;
+    let changes = trainer.changes();
+    match mode {
+        // It may be the same peripheral, so shut down before connecting.
+        ConnectMode::Replace => replace_trainer(trainer, workout_state, None).await,
+        ConnectMode::IfEmpty => {
+            if trainer.get().await.is_some() {
+                return Ok(false);
+            }
+        }
+    }
 
     let new_trainer = connect_and_set_up(device_id, connector, |fms| {
         Trainer::setup(
@@ -197,9 +288,17 @@ pub async fn connect_trainer<C: DeviceConnector>(
         new_trainer.shutdown(true).await;
         return Err(AppError::ShuttingDown);
     }
+    if mode == ConnectMode::IfEmpty && changes.has_changed().unwrap_or(true) {
+        log::info!(target: &LOGGER_TARGET, "Another trainer was chosen meanwhile, shutting {device_id} down.");
+        let in_use = trainer.get().await.map(|t| t.peripheral_id());
+        new_trainer
+            .shutdown(in_use != Some(new_trainer.peripheral_id()))
+            .await;
+        return Ok(false);
+    }
     replace_trainer(trainer, workout_state, Some(new_trainer)).await;
     log::debug!(target: &LOGGER_TARGET, "Trainer added to app state.");
-    Ok(())
+    Ok(true)
 }
 
 /**
@@ -240,6 +339,53 @@ pub async fn connect_heart_rate_monitor<C: DeviceConnector>(
     trainer: &Slot<Trainer<C::Peripheral>>,
     measurements: &MeasurementChannel,
 ) -> AppResult<()> {
+    connect_heart_rate_monitor_as(
+        ConnectMode::Replace,
+        device_id,
+        connector,
+        monitor,
+        trainer,
+        measurements,
+    )
+    .await?;
+    Ok(())
+}
+
+/**
+ * Like `connect_heart_rate_monitor`, but only while there is no monitor: connects again to the
+ * monitor remembered from the last run. Returns false, and leaves the slot alone, if it has a
+ * monitor already or got one (or lost one) while connecting.
+ */
+pub async fn reconnect_heart_rate_monitor<C: DeviceConnector>(
+    device_id: &str,
+    connector: &C,
+    monitor: &Slot<HeartRateMonitor<C::Peripheral>>,
+    trainer: &Slot<Trainer<C::Peripheral>>,
+    measurements: &MeasurementChannel,
+) -> AppResult<bool> {
+    connect_heart_rate_monitor_as(
+        ConnectMode::IfEmpty,
+        device_id,
+        connector,
+        monitor,
+        trainer,
+        measurements,
+    )
+    .await
+}
+
+/**
+ * `connect_heart_rate_monitor` or `reconnect_heart_rate_monitor`. True if the new monitor is
+ * in the slot.
+ */
+async fn connect_heart_rate_monitor_as<C: DeviceConnector>(
+    mode: ConnectMode,
+    device_id: &str,
+    connector: &C,
+    monitor: &Slot<HeartRateMonitor<C::Peripheral>>,
+    trainer: &Slot<Trainer<C::Peripheral>>,
+    measurements: &MeasurementChannel,
+) -> AppResult<bool> {
     let change = monitor
         .begin_change(device_id)
         .await
@@ -250,8 +396,16 @@ pub async fn connect_heart_rate_monitor<C: DeviceConnector>(
         trainer.is_changing_to(device_id),
         DeviceKind::Trainer,
     )?;
-    // It may be the same peripheral, so shut down before connecting.
-    replace_heart_rate_monitor(monitor, None).await;
+    let changes = monitor.changes();
+    match mode {
+        // It may be the same peripheral, so shut down before connecting.
+        ConnectMode::Replace => replace_heart_rate_monitor(monitor, None).await,
+        ConnectMode::IfEmpty => {
+            if monitor.get().await.is_some() {
+                return Ok(false);
+            }
+        }
+    }
 
     let new_monitor = connect_and_set_up(device_id, connector, |hrs| {
         HeartRateMonitor::setup(hrs, measurements.sender.clone())
@@ -262,9 +416,17 @@ pub async fn connect_heart_rate_monitor<C: DeviceConnector>(
         new_monitor.shutdown(true).await;
         return Err(AppError::ShuttingDown);
     }
+    if mode == ConnectMode::IfEmpty && changes.has_changed().unwrap_or(true) {
+        log::info!(target: &LOGGER_TARGET, "Another heart rate monitor was chosen meanwhile, shutting {device_id} down.");
+        let in_use = monitor.get().await.map(|m| m.peripheral_id());
+        new_monitor
+            .shutdown(in_use != Some(new_monitor.peripheral_id()))
+            .await;
+        return Ok(false);
+    }
     replace_heart_rate_monitor(monitor, Some(new_monitor)).await;
     log::debug!(target: &LOGGER_TARGET, "Heart rate monitor added to app state.");
-    Ok(())
+    Ok(true)
 }
 
 /**

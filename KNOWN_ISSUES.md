@@ -79,6 +79,13 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   event says a device is gone. A fix would mark a device seen on `DeviceUpdated` and drop it
   after some time without a sighting, but not the connected trainer, which stops advertising.
   How often each platform reports a sighting decides that time, and needs a trainer to measure.
+- **Reconnecting at startup is not verified on any device.** The flow
+  (`app/session/last_devices.rs`) is tested against `FakeConnector` only. It finds the
+  remembered device by its btleplug `PeripheralId`: BlueZ's (the address) should survive a
+  restart, CoreBluetooth's UUID is kept per Mac, and whether a device the adapter hasn't seen
+  advertising since the start is found within the scan is not checked. A device id that
+  changes (a strap with a random address, an Android id) is never found, and the app scans
+  for 2 minutes in vain. Nothing tells the UI that a reconnect is in progress or gave up.
 
 ## Frontend (PoC)
 

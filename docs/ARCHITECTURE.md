@@ -146,7 +146,8 @@ once; the file is opened on first use), and starts two one-shot tasks: one that 
 migrates the database and recovers recordings an earlier run didn't finish, and one that sets
 up Bluetooth, trying again periodically while that fails. Their failures become error events;
 neither holds up the window. Once set up, the Bluetooth status follows the adapter's events
-and is read again periodically, for changes that send none.
+and is read again periodically, for changes that send none, and the trainer and the heart rate
+monitor of the last run are connected again (see below).
 
 On exit, the exit hook waits a bounded time for an orderly shutdown: close the device slots to
 new connects (waiting briefly for one in progress, which then shuts its device down instead of
@@ -166,6 +167,13 @@ Connecting replaces what the slot holds: shut down the old device, connect, find
 set it up, put it into the slot. Any failure along the way disconnects the device again. A
 device already in use as the other kind is refused before anything changes, so its link stays
 up.
+
+The database remembers the device last connected as each kind; disconnecting one on purpose
+forgets it. At startup, a task scans and tries to connect each remembered device again, every
+few seconds for two minutes, so one switched on a little after the app still connects. It
+only fills an empty slot: before it starts, and again before it stores the device, it checks
+that the slot hasn't changed. A device the rider connected meanwhile wins, and the
+reconnected one is shut down. Its failures are only logged.
 
 ### Ride data and heart rate
 

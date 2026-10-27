@@ -194,7 +194,7 @@ impl DeviceContext {
      * Start scanning for devices. Each successful call needs one `stop_scan`: the adapter
      * scans until the last caller stopped (see `ScanState`).
      */
-    async fn start_scan(&self) -> Result<(), BluetoothError> {
+    pub async fn start_scan(&self) -> Result<(), BluetoothError> {
         self.scan
             .start(|| self.central.start_scan(ScanFilter::default()))
             .await
@@ -203,7 +203,7 @@ impl DeviceContext {
     /**
      * Ends one `start_scan`.
      */
-    async fn stop_scan(&self) -> Result<(), BluetoothError> {
+    pub async fn stop_scan(&self) -> Result<(), BluetoothError> {
         self.scan.stop(|| self.central.stop_scan()).await
     }
 

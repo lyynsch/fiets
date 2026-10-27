@@ -90,7 +90,8 @@ paths:
   `UPDATE` of one row.
 - A released migration in `migrations.rs` is never edited. Change the schema by appending a
   migration with the next version, and test migrating from a fixture database of every older
-  version. There is only v1 so far, so the first fixture database comes with v2.
+  version (`tests/fixtures/velo.v<N>.db`, opened in `lib.rs`'s tests). Add the current
+  version's before appending the next migration, and never change a released one.
 - A stored format is a frozen `mod vN` storage DTO in `codec/`, separate from the domain type:
   every field and variant has an explicit `rename` (not the Rust name, not camelCase), and
   structs use `deny_unknown_fields`. A released `vN` is never edited. A change is a new version

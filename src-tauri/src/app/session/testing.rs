@@ -45,11 +45,12 @@ use crate::{
 use super::{connect_heart_rate_monitor, connect_trainer};
 
 /**
- * Connects its one fake, whatever the id, which has an FMS and a Heart Rate Service unless
- * `without` or `with_failing_discovery` say otherwise.
+ * Connects its fake, whatever the id, or one added with `or` that has the id. Each has an FMS
+ * and a Heart Rate Service unless `without` or `with_failing_discovery` say otherwise.
  */
 pub(crate) struct FakeConnector {
     peripheral: FakePeripheral,
+    others: Vec<FakePeripheral>,
     /** None: discovering the services times out */
     services: Option<BTreeSet<Service>>,
 }
@@ -58,11 +59,20 @@ impl FakeConnector {
     pub(crate) fn new(peripheral: &FakePeripheral) -> FakeConnector {
         FakeConnector {
             peripheral: peripheral.clone(),
+            others: Vec::new(),
             services: Some(BTreeSet::from([
                 fitness_machine_service(),
                 heart_rate_service(),
             ])),
         }
+    }
+
+    /**
+     * Also connects `peripheral`, for its own id.
+     */
+    pub(crate) fn or(mut self, peripheral: &FakePeripheral) -> FakeConnector {
+        self.others.push(peripheral.clone());
+        self
     }
 
     pub(crate) fn without(mut self, uuid: Uuid) -> FakeConnector {
@@ -84,12 +94,17 @@ impl FakeConnector {
 impl DeviceConnector for FakeConnector {
     type Peripheral = FakePeripheral;
 
-    async fn connect(&self, _device_id: &str) -> Result<FakePeripheral, BluetoothError> {
-        self.peripheral
+    async fn connect(&self, device_id: &str) -> Result<FakePeripheral, BluetoothError> {
+        let peripheral = self
+            .others
+            .iter()
+            .find(|p| p.id() == device_id)
+            .unwrap_or(&self.peripheral);
+        peripheral
             .connect()
             .await
             .map_err(|e| BluetoothError::DeviceConnectionFailed(e.to_string()))?;
-        Ok(self.peripheral.clone())
+        Ok(peripheral.clone())
     }
 
     async fn discover_services(
