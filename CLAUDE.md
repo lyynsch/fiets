@@ -49,7 +49,11 @@ src-tauri/src/
                    (DeviceList: what DEVICES_UPDATED emits), session/ (the flows that span
                    services, by area: devices.rs (get_or_create_context/_discovery,
                    get_usable_context (fails fast while Bluetooth is off), connect_trainer,
-                   replace_trainer, connect_heart_rate_monitor, replace_heart_rate_monitor),
+                   replace_trainer, connect_heart_rate_monitor, replace_heart_rate_monitor,
+                   reconnect_trainer/_heart_rate_monitor: only into an empty slot that stays
+                   unchanged), last_devices.rs (remember_device/forget_device on connect and
+                   disconnect, reconnect_last_devices at startup: scans, tries each remembered
+                   device every 5 s for 2 min),
                    workouts.rs (import_workout (reads the file once for the parser and the
                    library), select_workout, start_workout (also starts the recording),
                    stop_running_workout), shutdown.rs (shutdown: closes the device slots, waits up
@@ -143,7 +147,7 @@ crates/
                    the `velo-db` worker thread owning the one Connection; read/write run a job
                    as one transaction under a RetryPolicy, catch its panics; opening checks the
                    application id and quick_check, sets a damaged file aside, applies WAL/
-                   synchronous=FULL/foreign keys, migrates), migrations.rs (schema v1, one
+                   synchronous=FULL/foreign keys, migrates), migrations.rs (schema v1, v2: last_devices; one
                    transaction per migration, user_version, `.bak-v<N>` copy before migrating),
                    retry.rs (RetryPolicy: Interactive, Background), error.rs (StoreError,
                    is_transient, CodecError; ErrorSink for files set aside), codec/ (Codec
@@ -151,6 +155,8 @@ crates/
                    tests/fixtures/), workout_library.rs (WorkoutLibrary: import by
                    source_hash (SHA-256 of the file), list, get, rename, delete),
                    user_profiles.rs (UserProfiles: get, save over row 1; weight in g),
+                   last_devices.rs (LastDevices: the device id last connected per DeviceRole,
+                   get, remember, forget),
                    workout_history.rs (WorkoutHistory: the history's read model: list (from
                    the columns, latest first), get, find, delete (never a recording one)),
                    recording_journal.rs (WorkoutJournal: the RecordingJournal, begin/append/
@@ -188,7 +194,8 @@ and leaves orchestration across services (connecting, setting up or replacing th
 `DeviceContext` and `DeviceDiscovery` (created on first use, retried if Bluetooth is unavailable),
 `Trainer` (set by `connect_to_device`, the only record of the connected trainer) and
 `HeartRateMonitor` (set by `connect_to_heart_rate_monitor`, the same for the monitor).
-The store's repositories (`WorkoutLibrary`, `UserProfiles`, `WorkoutHistory`, `Recovery`; the
+The store's repositories (`WorkoutLibrary`, `UserProfiles`, `WorkoutHistory`, `Recovery`,
+`LastDevices`; the
 `WorkoutJournal` is `Recordings`') need no slot: they are always managed, and while
 the database can't be opened their calls fail with `StoreError::Unavailable`
 (`AppError::Storage`, kind `storage`) and try again.

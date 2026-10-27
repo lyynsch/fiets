@@ -13,7 +13,10 @@ use std::time::Duration;
 use log::LevelFilter;
 use tauri::{App, AppHandle, Manager, RunEvent};
 use tauri_plugin_log::{self, Target, TargetKind};
-use velo_store::{error::StoreError, recording_journal::WorkoutJournal, recovery::Recovery, Store};
+use velo_store::{
+    error::StoreError, last_devices::LastDevices, recording_journal::WorkoutJournal,
+    recovery::Recovery, Store,
+};
 
 use app::{
     channels::{
@@ -21,7 +24,7 @@ use app::{
         RecordingChannel,
     },
     emitters::spawn_emitters,
-    session::{self, set_up_bluetooth},
+    session::{self, reconnect_last_devices, set_up_bluetooth, TrainerSlots},
     state::Slot,
 };
 use bluetooth::{device_context::DeviceContext, discovery::DeviceDiscovery};
@@ -124,6 +127,7 @@ pub fn run() {
             app.manage(store.profiles.clone());
             app.manage(store.history.clone());
             app.manage(store.recovery.clone());
+            app.manage(store.last_devices.clone());
             app.manage(Recordings::new(RecorderSetup {
                 journal: Arc::new(store.journal.clone()),
                 measurements: app.state::<MeasurementChannel>().sender.clone(),
@@ -141,7 +145,8 @@ pub fn run() {
             });
 
             // Set up Bluetooth eagerly, which also starts following its status. While it fails,
-            // the app keeps running and it is tried again, as is every Bluetooth command.
+            // the app keeps running and it is tried again, as is every Bluetooth command. Then
+            // connect the devices of the last run again.
             let bluetooth_handle = app.handle().clone();
             let bluetooth_errors = app.state::<AppErrorChannel>().sender.clone();
             tauri::async_runtime::spawn(async move {
@@ -152,6 +157,19 @@ pub fn run() {
                         log::warn!("Could not report the error, error channel full or closed");
                     }
                 })
+                .await;
+                reconnect_last_devices(
+                    &bluetooth_handle.state::<LastDevices>(),
+                    &device_context,
+                    &status,
+                    TrainerSlots {
+                        trainer: &bluetooth_handle.state::<Slot<Trainer>>(),
+                        heart_rate_monitor: &bluetooth_handle.state::<Slot<HeartRateMonitor>>(),
+                        workout_state: &bluetooth_handle.state::<WorkoutState>(),
+                    },
+                    &bluetooth_handle.state::<MeasurementChannel>(),
+                    &bluetooth_handle.state::<AppErrorChannel>(),
+                )
                 .await;
             });
             Ok(())

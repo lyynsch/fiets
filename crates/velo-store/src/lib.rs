@@ -5,6 +5,7 @@ mod codec;
 mod completed_workouts;
 mod database;
 pub mod error;
+pub mod last_devices;
 mod migrations;
 pub mod recording_journal;
 pub mod recovery;
@@ -23,6 +24,7 @@ use uuid::Uuid;
 
 use database::Database;
 use error::{ErrorSink, StoreError};
+use last_devices::LastDevices;
 use recording_journal::WorkoutJournal;
 use recovery::Recovery;
 use retry::RetryPolicy;
@@ -45,6 +47,8 @@ pub struct Store {
     pub journal: WorkoutJournal,
     /** Brings back what an earlier run was recording when it ended, and keeps a record at exit */
     pub recovery: Recovery,
+    /** The devices to connect again at startup */
+    pub last_devices: LastDevices,
 }
 
 impl Store {
@@ -86,6 +90,7 @@ impl Store {
             history: WorkoutHistory::new(database.clone()),
             journal: WorkoutJournal::new(database.clone(), run_id.clone()),
             recovery: Recovery::new(database.clone(), run_id),
+            last_devices: LastDevices::new(database.clone()),
             database,
         }
     }
@@ -95,12 +100,38 @@ impl Store {
 mod tests {
     use super::*;
 
+    /** A database at schema version 1 with a profile, a workout and a completed workout */
+    const V1_DATABASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/velo.v1.db");
+
     #[tokio::test]
     async fn opens_a_new_database_at_the_latest_schema() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
 
-        assert_eq!(store.schema_version().await.unwrap(), 1);
+        assert_eq!(store.schema_version().await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_version_1_database_is_migrated_and_keeps_its_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("velo.db");
+        std::fs::copy(V1_DATABASE, &path).unwrap();
+
+        let store = Store::open(path, Arc::new(|_| {}));
+
+        assert_eq!(store.schema_version().await.unwrap(), 2);
+        assert_eq!(store.profiles.get().await.unwrap().unwrap().name, "Lyn");
+        let workouts = store.library.list().await.unwrap();
+        assert_eq!(workouts.len(), 1);
+        assert_eq!(store.library.get(workouts[0].id).await.unwrap().blocks.len(), 6);
+        let history = store.history.list().await.unwrap();
+        assert_eq!(history.len(), 1);
+        store.history.get(history[0].id).await.unwrap();
+        assert_eq!(
+            store.last_devices.get().await.unwrap(),
+            last_devices::RememberedDevices::default()
+        );
+        assert!(dir.path().join("velo.db.bak-v1").exists());
     }
 
     #[tokio::test]
