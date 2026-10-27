@@ -1,16 +1,24 @@
 use std::future::Future;
 use std::pin::pin;
+use std::time::Duration;
 
 use btleplug::api::CentralState;
 use futures::{Stream, StreamExt};
 #[cfg(target_vendor = "apple")]
 use objc2_core_bluetooth::{CBManager, CBManagerAuthorization};
 use tokio::sync::watch;
+use tokio::time::{interval_at, Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 use super::error::BluetoothError;
 
 static LOGGER_TARGET: &str = "AdapterState";
+
+/**
+ * How often the state is read again between state changes. Some changes send no event (BlueZ
+ * sends none when a USB adapter is unplugged), so the status would keep its last value.
+ */
+pub const REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 
 /**
  * Whether Bluetooth can be used. `Unavailable` and `Unauthorized` mean the adapter couldn't be
@@ -52,30 +60,36 @@ pub fn status_after_failed_setup(error: &BluetoothError) -> BluetoothStatus {
 }
 
 /**
- * Publishes the status for each of the adapter's `states` until the stream ends or `token` is
- * cancelled. Calls `powered_on` when Bluetooth comes on after it was anything else. When the
- * stream ends, nothing tells the state any more, so the status becomes `Unknown`.
+ * Publishes the status for each of the adapter's `states`, and the one `refresh` reads every
+ * `REFRESH_INTERVAL`, until the stream ends or `token` is cancelled. Calls `powered_on` when
+ * Bluetooth comes on after it was anything else. When the stream ends, nothing tells the state
+ * any more, so the status becomes `Unknown`.
  */
-pub async fn follow_adapter_state<F, Fut>(
+pub async fn follow_adapter_state<F, Fut, R, RFut>(
     states: impl Stream<Item = CentralState>,
     status: &watch::Sender<BluetoothStatus>,
     token: &CancellationToken,
+    mut refresh: R,
     mut powered_on: F,
 ) where
     F: FnMut() -> Fut,
     Fut: Future<Output = ()>,
+    R: FnMut() -> RFut,
+    RFut: Future<Output = BluetoothStatus>,
 {
     let mut states = pin!(states);
+    let mut refreshes = interval_at(Instant::now() + REFRESH_INTERVAL, REFRESH_INTERVAL);
+    refreshes.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        let state = tokio::select! {
+        let new_status = tokio::select! {
             _ = token.cancelled() => return,
-            state = states.next() => state,
-        };
-        let Some(state) = state else {
-            break;
+            state = states.next() => match state {
+                Some(state) => status_of(state),
+                None => break,
+            },
+            _ = refreshes.tick() => refresh().await,
         };
 
-        let new_status = status_of(state);
         let changed = status.send_if_modified(|current| {
             let changed = *current != new_status;
             *current = new_status;
@@ -157,7 +171,7 @@ mod tests {
             let (states, events) = mpsc::unbounded();
             let (status, mut published) = watch::channel(BluetoothStatus::Unknown);
             let token = CancellationToken::new();
-            let follow = follow_adapter_state(events, &status, &token, || async {});
+            let follow = follow_adapter_state(events, &status, &token, no_refresh, || async {});
             let check = async {
                 states.unbounded_send(CentralState::PoweredOff).unwrap();
                 published
@@ -194,6 +208,7 @@ mod tests {
                 stream::iter(states),
                 &status,
                 &CancellationToken::new(),
+                no_refresh,
                 || {
                     powered_on += 1;
                     async {}
@@ -216,6 +231,7 @@ mod tests {
                 stream::iter([CentralState::PoweredOn]),
                 &status,
                 &CancellationToken::new(),
+                no_refresh,
                 || {
                     powered_on += 1;
                     async {}
@@ -237,6 +253,7 @@ mod tests {
                 stream::iter([CentralState::PoweredOff]),
                 &status,
                 &CancellationToken::new(),
+                no_refresh,
                 || async {},
             )
             .await;
@@ -253,11 +270,77 @@ mod tests {
             let token = CancellationToken::new();
             token.cancel();
 
-            follow_adapter_state(stream::pending(), &status, &token, || async {}).await;
+            follow_adapter_state(stream::pending(), &status, &token, no_refresh, || async {}).await;
 
             assert_eq!(*status.borrow(), BluetoothStatus::Off);
         })
         .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_without_an_event_is_found_by_the_next_refresh() {
+        guard(async {
+            let (status, mut published) = watch::channel(BluetoothStatus::On);
+            let token = CancellationToken::new();
+            let started = Instant::now();
+            let follow = follow_adapter_state(
+                stream::pending(),
+                &status,
+                &token,
+                || async { BluetoothStatus::Unknown },
+                || async {},
+            );
+            let check = async {
+                published
+                    .wait_for(|s| *s == BluetoothStatus::Unknown)
+                    .await
+                    .unwrap();
+                token.cancel();
+            };
+
+            tokio::join!(follow, check);
+
+            assert_eq!(started.elapsed(), REFRESH_INTERVAL);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_that_finds_bluetooth_back_on_calls_powered_on() {
+        guard(async {
+            let (status, mut published) = watch::channel(BluetoothStatus::Off);
+            let token = CancellationToken::new();
+            let mut powered_on = 0;
+            let follow = follow_adapter_state(
+                stream::pending(),
+                &status,
+                &token,
+                || async { BluetoothStatus::On },
+                || {
+                    powered_on += 1;
+                    async {}
+                },
+            );
+            let check = async {
+                published
+                    .wait_for(|s| *s == BluetoothStatus::On)
+                    .await
+                    .unwrap();
+                // Later refreshes find it on still.
+                tokio::time::sleep(REFRESH_INTERVAL * 3).await;
+                token.cancel();
+            };
+
+            tokio::join!(follow, check);
+
+            assert_eq!(powered_on, 1);
+        })
+        .await;
+    }
+
+    /** For tests that end before the first refresh. */
+    async fn no_refresh() -> BluetoothStatus {
+        unreachable!("refreshed")
     }
 
     /**

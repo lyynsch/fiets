@@ -2,6 +2,7 @@
 //! trainer and the heart rate monitor.
 
 use std::future::Future;
+use std::time::Duration;
 
 use velo_ftms::gatt::{GattPeripheral, GattService};
 
@@ -28,6 +29,11 @@ use crate::{
 use super::workouts::stop_running_workout;
 
 const LOGGER_TARGET: &str = "Session";
+/**
+ * How often setting up Bluetooth is tried again while it fails, so the status follows a problem
+ * that went away (bluetoothd started, an adapter plugged in) without waiting for a command.
+ */
+const SETUP_RETRY_INTERVAL: Duration = Duration::from_secs(15);
 
 /**
  * Returns the device context, creating it on first use. A new context keeps `status` up to
@@ -52,6 +58,53 @@ pub async fn get_or_create_context(
     })
     .await
     .map_err(AppError::BluetoothUnavailable)
+}
+
+/**
+ * Sets Bluetooth up at startup, and while that fails, tries again every `SETUP_RETRY_INTERVAL`
+ * until it works or a command set it up. Only the first failure goes to `report`; the status
+ * shows why it still fails.
+ */
+pub async fn set_up_bluetooth(
+    slot: &Slot<DeviceContext>,
+    status: &BluetoothStatusChannel,
+    report: impl FnOnce(AppError),
+) {
+    retry_until_ok(
+        || get_or_create_context(slot, status),
+        SETUP_RETRY_INTERVAL,
+        report,
+    )
+    .await;
+    log::info!(target: &LOGGER_TARGET, "Initialized Bluetooth");
+}
+
+/**
+ * Calls `attempt` until it succeeds, waiting `interval` after each failure. Gives the first
+ * error to `report` and logs the later ones.
+ */
+async fn retry_until_ok<T, E: std::fmt::Display, Fut>(
+    mut attempt: impl FnMut() -> Fut,
+    interval: Duration,
+    report: impl FnOnce(E),
+) -> T
+where
+    Fut: Future<Output = Result<T, E>>,
+{
+    let mut report = Some(report);
+    loop {
+        match attempt().await {
+            Ok(value) => return value,
+            Err(e) => match report.take() {
+                Some(report) => {
+                    log::error!(target: &LOGGER_TARGET, "{e} Trying again every {interval:?}.");
+                    report(e);
+                }
+                None => log::debug!(target: &LOGGER_TARGET, "Still failing: {e}"),
+            },
+        }
+        tokio::time::sleep(interval).await;
+    }
 }
 
 /**
@@ -324,6 +377,34 @@ mod tests {
                 BluetoothError::PermissionDenied
             ))
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn setup_is_tried_again_until_it_works_and_reports_the_first_failure_only() {
+        let started = tokio::time::Instant::now();
+        let mut attempts = 0;
+        let mut reported = Vec::new();
+
+        let value = retry_until_ok(
+            || {
+                attempts += 1;
+                let attempt = attempts;
+                async move {
+                    if attempt < 3 {
+                        Err(format!("failure {attempt}"))
+                    } else {
+                        Ok(attempt)
+                    }
+                }
+            },
+            Duration::from_secs(15),
+            |e| reported.push(e),
+        )
+        .await;
+
+        assert_eq!(value, 3);
+        assert_eq!(reported, ["failure 1"]);
+        assert_eq!(started.elapsed(), Duration::from_secs(30));
     }
 
     #[test]

@@ -21,7 +21,7 @@ use app::{
         RecordingChannel,
     },
     emitters::spawn_emitters,
-    session::{self, get_or_create_context},
+    session::{self, set_up_bluetooth},
     state::Slot,
 };
 use bluetooth::{device_context::DeviceContext, discovery::DeviceDiscovery};
@@ -140,22 +140,19 @@ pub fn run() {
                 }
             });
 
-            // Set up Bluetooth eagerly, which also starts following its status. If it fails
-            // the app keeps running and the next Bluetooth command tries again.
+            // Set up Bluetooth eagerly, which also starts following its status. While it fails,
+            // the app keeps running and it is tried again, as is every Bluetooth command.
             let bluetooth_handle = app.handle().clone();
             let bluetooth_errors = app.state::<AppErrorChannel>().sender.clone();
             tauri::async_runtime::spawn(async move {
                 let device_context = bluetooth_handle.state::<Slot<DeviceContext>>();
                 let status = bluetooth_handle.state::<BluetoothStatusChannel>();
-                match get_or_create_context(&device_context, &status).await {
-                    Ok(_) => log::info!("Initialized Bluetooth"),
-                    Err(e) => {
-                        log::error!("{e}");
-                        if bluetooth_errors.send(e).await.is_err() {
-                            log::warn!("Could not report the error, error channel closed");
-                        }
+                set_up_bluetooth(&device_context, &status, |e| {
+                    if bluetooth_errors.try_send(e).is_err() {
+                        log::warn!("Could not report the error, error channel full or closed");
                     }
-                }
+                })
+                .await;
             });
             Ok(())
         })
