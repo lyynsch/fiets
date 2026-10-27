@@ -56,13 +56,11 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   (switched off by firmware or a hardware switch) to `Unknown`, so the status shows
   `unknown` and commands try anyway. Telling it apart needs the `windows` crate's `Radio`
   API directly.
-- **An `unavailable` status only changes when a Bluetooth command runs.** After a failed
-  setup (bluetoothd not running, no adapter), nothing retries on its own, so the status stays
-  `unavailable` after the problem is gone until the next scan or connect.
-- **A removed adapter isn't noticed.** BlueZ sends no state change when a USB adapter is
-  unplugged, and whether the adapter's event stream ends then (or when bluetoothd restarts)
-  isn't verified. If it doesn't end, the status keeps its last value. Re-reading the state
-  every 10 to 30 s would catch it.
+- **The refresh that catches a removed adapter isn't verified.** Besides its events, the
+  state follower reads the state again every 15 s (`REFRESH_INTERVAL`), and a failed setup is
+  tried again every 15 s (`session::set_up_bluetooth`). What BlueZ answers for an unplugged
+  USB adapter (an error, which reads as `unknown`, or off) hasn't been checked, nor whether
+  the adapter's event stream ends then.
 - **The state follower costs a D-Bus call per BlueZ device event.** It has its own
   `central.events()` stream, and btleplug's BlueZ stream looks up the device for every
   device event (advertisements, RSSI), even those the follower drops. While scanning, that
