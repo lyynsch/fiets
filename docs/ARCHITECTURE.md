@@ -64,17 +64,21 @@ src-tauri/src/
                           manages them)
     emitters.rs           spawn_emitters: one task per channel that emits to the frontend
     device_list.rs        DeviceList: the discovered devices DEVICES_UPDATED emits
-    session.rs            get_or_create_context (also starts following the adapter's state),
+    session/              the flows that span services, by area (mod.rs re-exports them)
+      devices.rs          get_or_create_context (also starts following the adapter's state),
                           get_usable_context/get_or_create_discovery (fail fast while
                           Bluetooth is off or not allowed), connect_trainer, replace_trainer,
                           connect_heart_rate_monitor, replace_heart_rate_monitor (both
                           through connect_and_set_up: connect, find the GattService, set up,
-                          disconnect on any failure), import_workout (reads the file once,
-                          parses it, adds it to the library), select_workout (library ->
-                          WorkoutState with the library id and name), start_workout
-                          (recorded in Recordings), stop_running_workout, shutdown (exit
-                          hook; also waits up to RECORDINGS_LIMIT (2 s) for the workouts'
-                          records and hands the ones still unsaved to a RecordFallback)
+                          disconnect on any failure), connected_devices
+      workouts.rs         import_workout (reads the file once, parses it, adds it to the
+                          library), select_workout (library -> WorkoutState with the library
+                          id and name), start_workout (recorded in Recordings),
+                          stop_running_workout
+      shutdown.rs         shutdown (exit hook; also waits up to RECORDINGS_LIMIT (2 s) for the
+                          workouts' records and hands the ones still unsaved to a
+                          RecordFallback)
+      testing.rs          (tests only) FakeConnector and the helpers the tests share
     error.rs              AppError / AppResult, serialized as { kind, message }
     state.rs              Slot<T>: replaceable, possibly-empty service
     events.rs             event name constants
@@ -456,7 +460,7 @@ the monitor.
 
 `Trainer`, `RideController` and `RideDataProvider` are generic over the peripheral, so tests
 run them on `FakePeripheral`. The app uses the default, btleplug's `Peripheral`.
-`replace_trainer` and `shutdown` (`app/session.rs`) are generic over the peripheral as well, and
+`replace_trainer` and `shutdown` (`app/session/`) are generic over the peripheral as well, and
 `connect_trainer` connects through a `DeviceConnector`, so the session's tests run on
 `FakePeripheral` too. `DeviceDiscovery` and `shutdown` are generic over a `DeviceEventSource`, and
 `DeviceInfo` over its id, so discovery is tested against `FakeDeviceEvents` with numbers as
@@ -468,10 +472,10 @@ writer (task 11) and the event mapper (task 12). The
 whole bundle is stored in `Slot<Trainer>` in one step, so a command never sees a half set up
 trainer.
 
-`replace_trainer` (`app/session.rs`) is the only way the slot changes. It stops a running
+`replace_trainer` (`app/session/devices.rs`) is the only way the slot changes. It stops a running
 workout (its controller holds the old `TargetWriter`) and swaps the slot in one step,
 `Slot::replace_after`, which holds the slot's write lock while the workout stops. `start_workout`
-(`app/session.rs`) holds the read lock from reading the trainer until the workout runs, so a
+(`app/session/workouts.rs`) holds the read lock from reading the trainer until the workout runs, so a
 workout either starts on the new trainer or is stopped with the old one. Then it calls
 `Trainer::shutdown` on the old trainer:
 1. Cancel the trainer token (tasks 10–12 and the ride data stream, task 7), first, or they would
