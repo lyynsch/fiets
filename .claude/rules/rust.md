@@ -30,9 +30,11 @@ paths:
   structs. `bluetooth/` and `ride/` never import from `app/` or `commands/`; they return their
   own `{Thing}Error` and take callbacks such as `ErrorSink`. The "layering" step of
   `devtools/verify_backend.sh` checks this.
-- `crates/velo-ftms` (FTMS protocol) and `crates/velo-workout` (workout and `Target`) are
-  libraries the app crate depends on. They don't depend on Tauri, on each other, or on the
-  app crate (the compiler enforces the last two). Test doubles another crate needs live in
+- `crates/velo-ftms` (FTMS protocol), `crates/velo-workout` (workout and `Target`) and
+  `crates/velo-store` (the SQLite database) are libraries the app crate depends on. They don't
+  depend on Tauri or on the app crate (the compiler enforces the last one). `velo-ftms` and
+  `velo-workout` don't depend on each other; `velo-store` may depend on `velo-workout` (for the
+  types it stores), never on `velo-ftms`. Test doubles another crate needs live in
   their `testing` module behind `#[cfg(any(test, feature = "testing"))]`. They are compiled
   outside `cfg(test)` then, so they can't `unwrap` either.
 - Crate items are `pub` API now, so the compiler no longer warns about unused `pub` items in
@@ -73,6 +75,34 @@ paths:
 - `handle.state::<T>()` panics when `T` isn't managed. Prefer `State<'_, T>` command arguments.
 - Don't hold a state lock across long BLE operations if other commands need the same lock.
 - Avoid `Box::leak`.
+
+## Database (`crates/velo-store`)
+
+- Only `velo-store` uses `rusqlite`, SQL or the stored formats (`verify_backend.sh` checks
+  the first). The rest of the code gets domain types and `StoreError`, never a connection or
+  a storage DTO. Why it is built this way: the Database section of `docs/ARCHITECTURE.md`.
+- Every access goes through `Database::read`/`write` (`database.rs`): one transaction per
+  call, on the `velo-db` worker thread, retried by a `RetryPolicy` (`Interactive` for
+  commands, `Background` for the recorder). Don't open a second connection.
+- A write op may run more than once (a commit that failed with an I/O error may have gone
+  through), so make it idempotent: `ON CONFLICT ... DO NOTHING`, an insert-or-update, an
+  `UPDATE` of one row.
+- A released migration in `migrations.rs` is never edited. Change the schema by appending a
+  migration with the next version, and test migrating from a fixture database of every older
+  version. There is only v1 so far, so the first fixture database comes with v2.
+- A stored format is a frozen `mod vN` storage DTO in `codec/`, separate from the domain type:
+  every field and variant has an explicit `rename` (not the Rust name, not camelCase), and
+  structs use `deny_unknown_fields`. A released `vN` is never edited. A change is a new version
+  that the previous one converts into on read; rows aren't rewritten in bulk. Each version has
+  a golden file in `tests/fixtures/` that must keep decoding.
+- The database lives in the app data folder, which the bundle identifier (`dev.ligr` in
+  `tauri.conf.json`) decides. Changing it makes every rider's data look lost unless the old
+  folder is moved along. Debug builds use `velo-dev.db`, so `tauri dev` never migrates the
+  real file.
+- A recording's `distance_m` is the trainer's total as reported, and a trainer may start again
+  from 0 after a reconnect. A ride's distance is the sum of the series' increases, not its last
+  value minus its first.
+- Test against real SQLite files in a temp dir and in real time, not under paused tokio time.
 
 ## IPC types
 

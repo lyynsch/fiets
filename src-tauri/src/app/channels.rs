@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use tauri::{App, Manager};
 use tokio::sync::mpsc::{channel, Receiver, Sender};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
+use velo_store::error::ErrorSink as StoreErrorSink;
+use velo_workout::{record::Measurement, recorder::LiveUpdate};
 
 use crate::{
     bluetooth::{discovery::DiscoveredDevice, dto::BluetoothStatus},
@@ -23,6 +25,23 @@ pub struct RideDataChannel {
  */
 pub struct HeartRateChannel {
     pub sender: Sender<HeartRateData>,
+}
+
+/**
+ * The trainer's and the heart rate monitor's measurements, for the workout recorder. The ride
+ * data and heart rate emitters send each one here too; a recorder subscribes when its workout
+ * starts. Nobody listening is fine.
+ */
+pub struct MeasurementChannel {
+    pub sender: broadcast::Sender<Measurement>,
+}
+
+/**
+ * Each recorder's live updates, emitted to the frontend as RECORDING_UPDATE. A recorder never
+ * waits for it: a full channel drops the update.
+ */
+pub struct RecordingChannel {
+    pub sender: Sender<LiveUpdate>,
 }
 
 pub struct DiscoveredDeviceChannel {
@@ -54,6 +73,7 @@ pub struct Receivers {
     pub discovered: Receiver<DiscoveredDevice>,
     pub app_errors: Receiver<AppError>,
     pub bluetooth_status: watch::Receiver<BluetoothStatus>,
+    pub recording_updates: Receiver<LiveUpdate>,
 }
 
 impl AppErrorChannel {
@@ -65,6 +85,18 @@ impl AppErrorChannel {
         Arc::new(move |e| {
             if let Err(e) = sender.try_send(AppError::from(e)) {
                 log::warn!("Could not report a trainer error: {e}");
+            }
+        })
+    }
+
+    /**
+     * Reports what the database tells no caller (a damaged file it set aside) as APP_ERROR.
+     */
+    pub fn store_errors(&self) -> StoreErrorSink {
+        let sender = self.sender.clone();
+        Arc::new(move |e| {
+            if let Err(e) = sender.try_send(AppError::from(e)) {
+                log::warn!("Could not report a database error: {e}");
             }
         })
     }
@@ -80,12 +112,21 @@ pub fn manage_channels(app: &App) -> Receivers {
     let (discovered_sender, discovered) = channel::<DiscoveredDevice>(32);
     let (app_error_sender, app_errors) = channel::<AppError>(32);
     let (bluetooth_status_sender, bluetooth_status) = watch::channel(BluetoothStatus::Unknown);
+    // About two measurements a second: room for half a minute behind.
+    let (measurement_sender, _) = broadcast::channel::<Measurement>(64);
+    let (recording_sender, recording_updates) = channel::<LiveUpdate>(64);
 
     app.manage(RideDataChannel {
         sender: ride_data_sender,
     });
     app.manage(HeartRateChannel {
         sender: heart_rate_sender,
+    });
+    app.manage(MeasurementChannel {
+        sender: measurement_sender,
+    });
+    app.manage(RecordingChannel {
+        sender: recording_sender,
     });
     app.manage(DiscoveredDeviceChannel {
         sender: discovered_sender,
@@ -103,5 +144,6 @@ pub fn manage_channels(app: &App) -> Receivers {
         discovered,
         app_errors,
         bluetooth_status,
+        recording_updates,
     }
 }

@@ -140,8 +140,6 @@ fn watts(ftp: u16, fraction: f64) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use proptest::prelude::*;
 
     use super::*;
@@ -229,8 +227,8 @@ mod tests {
 
     #[test]
     fn sample_workout_is_contiguous() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/workouts/sample.xml");
-        let blocks = WorkoutParser::new().parse(&path).unwrap();
+        let xml = include_str!("../../../assets/workouts/sample.xml");
+        let blocks = WorkoutParser::new().parse(xml, "sample").unwrap().blocks;
 
         let plan = WorkoutPlan::new(&blocks, 250);
         let segments = plan.segments();

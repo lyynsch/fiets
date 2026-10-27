@@ -1,50 +1,27 @@
-use std::path::Path;
-
 use tauri::State;
-use velo_workout::{
-    intensity::Intensity,
-    runner::Command,
-    workout_parser::{Block, WorkoutParser},
-};
+use velo_store::workout_history::WorkoutHistory;
+use velo_workout::{intensity::Intensity, runner::Command};
 
 use crate::{
     app::{error::AppResult, session, state::Slot},
     ride::{
+        recording_dto::LiveRecording,
         trainer::Trainer,
-        workout::{WorkoutProgress, WorkoutState},
+        workout::{RecorderSetup, WorkoutProgress, WorkoutState},
     },
 };
 
-const LOGGER_TARGET: &str = "WorkoutCommands";
-
 /**
- * Parse a selected workout file
- */
-#[tauri::command(async)]
-pub async fn parse_workout(
-    file: &Path,
-    workout_state: State<'_, WorkoutState>,
-) -> AppResult<Vec<Block>> {
-    log::debug!(target: &LOGGER_TARGET, "Selected workout file path {}", file.display());
-
-    let blocks = WorkoutParser::new().parse(file).inspect_err(|e| {
-        log::debug!(target: &LOGGER_TARGET, "Failed to parse workout file: {e}");
-    })?;
-
-    workout_state.select(blocks.clone()).await?;
-    Ok(blocks)
-}
-
-/**
- * Starts a workout with the previously parsed workout file and the given ftp
+ * Starts the selected workout (`select_workout`) with the given FTP, and records it
  */
 #[tauri::command(async)]
 pub async fn start_workout(
     base_ftp: u16,
     workout_state: State<'_, WorkoutState>,
     trainer: State<'_, Slot<Trainer>>,
+    recorder: State<'_, RecorderSetup<WorkoutHistory>>,
 ) -> AppResult<()> {
-    session::start_workout(base_ftp, &workout_state, &trainer).await
+    session::start_workout(base_ftp, &workout_state, &trainer, &recorder).await
 }
 
 /**
@@ -89,4 +66,16 @@ pub async fn get_workout_status(
     workout_state: State<'_, WorkoutState>,
 ) -> AppResult<Option<WorkoutProgress>> {
     Ok(workout_state.progress())
+}
+
+/**
+ * The running workout's recording so far, None when no workout is recording. RECORDING_UPDATE
+ * sends each event after `lastSeq`.
+ */
+#[tauri::command(async)]
+pub async fn get_live_recording(
+    workout_state: State<'_, WorkoutState>,
+) -> AppResult<Option<LiveRecording>> {
+    let snapshot = workout_state.live_recording().await;
+    Ok(snapshot.map(LiveRecording::from))
 }

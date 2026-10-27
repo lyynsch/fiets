@@ -1,0 +1,40 @@
+[
+  {
+    "t_ms": 0,
+    "event": {
+      "type": "started",
+      "workout": {
+        "name": "Sweet spot",
+        "blocks": [{ "type": "free_ride", "duration_ms": 600000 }]
+      },
+      "ftp_w": 250,
+      "started_at": 1761475200000
+    }
+  },
+  {
+    "t_ms": 980,
+    "event": {
+      "type": "trainer",
+      "power_w": 201,
+      "cadence_rpm": 88.5,
+      "speed_kmh": null,
+      "distance_m": 7
+    }
+  },
+  { "t_ms": 1010, "event": { "type": "heart_rate", "bpm": 142 } },
+  { "t_ms": 1990, "event": { "type": "heart_rate", "bpm": null } },
+  { "t_ms": 61000, "event": { "type": "paused" } },
+  { "t_ms": 95000, "event": { "type": "resumed" } },
+  {
+    "t_ms": 100000,
+    "event": { "type": "intensity_changed", "intensity": { "kind": "offset", "value": -10 } }
+  },
+  {
+    "t_ms": 100000,
+    "event": { "type": "intensity_changed", "intensity": { "kind": "percent", "value": 105 } }
+  },
+  { "t_ms": 120000, "event": { "type": "target_changed", "power_w": 262 } },
+  { "t_ms": 130000, "event": { "type": "target_changed", "power_w": null } },
+  { "t_ms": 140000, "event": { "type": "ended", "phase": "finished" } },
+  { "t_ms": 140000, "event": { "type": "ended", "phase": "stopped" } }
+]
