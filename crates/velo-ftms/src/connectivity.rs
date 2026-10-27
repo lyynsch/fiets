@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use serde::Serialize;
 use thiserror::Error;
 
 /**
@@ -20,7 +19,7 @@ pub(crate) const IS_CONNECTED_TIMEOUT: Duration = Duration::from_secs(2);
  * Failure reasons when subscribing to a peripheral's characteristic
  * failed.
  */
-#[derive(Debug, Clone, Serialize, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum SubscriptionError {
     #[error("Subscribing to the characteristic failed: {0}")]
     Unknown(String),
@@ -39,7 +38,7 @@ pub enum SubscriptionError {
 /**
  * Failure reasons when reading a peripheral's characteristic failed.
  */
-#[derive(Debug, Clone, Serialize, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum ReadError {
     #[error("Reading the characteristic failed: {0}")]
     Unknown(String),
@@ -55,7 +54,7 @@ pub enum ReadError {
  * Failures of a peripheral's link: connecting, disconnecting, and the notification session.
  * The adapter's own failures (no adapter, scanning, finding a device) are the app's.
  */
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ConnectionError {
     #[error("Bluetooth error: {0}")]
     Unknown(String),

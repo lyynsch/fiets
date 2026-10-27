@@ -2,7 +2,7 @@ use btleplug::platform::Peripheral;
 use tokio::sync::watch;
 use velo_ftms::gatt::GattPeripheral;
 
-use crate::bluetooth::dto::DeviceKind;
+use crate::bluetooth::discovery::DeviceKind;
 
 use super::{heart_rate_monitor::HeartRateMonitor, trainer::Trainer};
 

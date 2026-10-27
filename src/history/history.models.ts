@@ -1,6 +1,6 @@
 import { IntensityChangeDto, Pause, Series } from '@/workout/liveRecording.models';
 
-/** `WorkoutEnd` in src-tauri/src/commands/history.rs */
+/** `WorkoutEnd` in src-tauri/src/ipc/history.rs */
 export type WorkoutEnd = 'finished' | 'stopped' | 'recovered';
 
 /** `CompletedWorkoutSummary`: a completed workout in the history list */

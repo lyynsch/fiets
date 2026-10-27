@@ -9,13 +9,12 @@ use velo_workout::workout_parser::{Workout, WorkoutParser, WorkoutParserError};
 
 use crate::{
     bluetooth::{
-        adapter_state::status_after_failed_setup,
+        adapter_state::{status_after_failed_setup, BluetoothStatus},
         device_context::{
             disconnect_best_effort, try_create_context, DeviceConnector, DeviceContext,
             DeviceEventSource,
         },
         discovery::DeviceDiscovery,
-        dto::BluetoothStatus,
         error::BluetoothError,
     },
     ride::{

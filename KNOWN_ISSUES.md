@@ -194,14 +194,6 @@ Why it is built this way, and what it protects against: the Database section of
 Separation-of-concerns debt found in a review. Nothing is broken by it; fix an entry when its
 area changes anyway.
 
-- **IPC types live in three places, and some are domain types.** `WorkoutProgress`
-  (`ride/workout.rs`) and `ride/recording_dto.rs` are wire types in `ride/`, the library,
-  history and profile ones are in `commands/`, and `commands/history.rs` borrows from
-  `ride::recording_dto`. `Intensity`, `Phase` and `Block` derive serde in `velo-workout` and go
-  over the wire as they are, so renaming a variant there changes the IPC contract without a
-  compile error on either side. The store already keeps its formats apart (frozen `v1` DTOs per
-  codec). A fix: one module that owns every wire type, explicit conversions, and no serde in
-  `velo-workout`. `WorkoutError`'s `Serialize` derive is unused: `AppError` serializes itself.
 - **`app/session.rs` holds every flow that spans services:** the Bluetooth context and
   discovery, connecting and replacing the trainer and the heart rate monitor, importing and
   selecting workouts, starting a workout, and shutting down, about 365 lines before its tests.

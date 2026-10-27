@@ -1,0 +1,90 @@
+use serde::Serialize;
+use velo_store::workout_library::{LibraryEntry, LibraryWorkout};
+
+use super::workout::BlockDto;
+
+/**
+ * A workout in the library, for the list. `WorkoutSummary` in
+ * src/workout/workoutLibrary.models.ts.
+ */
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkoutSummary {
+    pub id: i64,
+    pub name: String,
+    /** Unix ms */
+    pub imported_at: i64,
+}
+
+/**
+ * The workout the next start runs, with its blocks. `SelectedWorkout` in
+ * src/workout/workoutLibrary.models.ts.
+ */
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectedWorkout {
+    pub id: i64,
+    pub name: String,
+    pub blocks: Vec<BlockDto>,
+}
+
+impl From<LibraryEntry> for WorkoutSummary {
+    fn from(entry: LibraryEntry) -> WorkoutSummary {
+        WorkoutSummary {
+            id: entry.id.0,
+            name: entry.name,
+            imported_at: entry.imported_at,
+        }
+    }
+}
+
+impl From<LibraryWorkout> for SelectedWorkout {
+    fn from(workout: LibraryWorkout) -> SelectedWorkout {
+        SelectedWorkout {
+            id: workout.entry.id.0,
+            name: workout.entry.name,
+            blocks: workout.blocks.iter().map(BlockDto::from).collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use velo_workout::workout_parser::Block;
+
+    use super::*;
+
+    #[test]
+    fn a_summary_is_camel_case() {
+        let summary = WorkoutSummary {
+            id: 3,
+            name: "Sweet spot".into(),
+            imported_at: 1_761_475_200_000,
+        };
+
+        assert_eq!(
+            serde_json::to_value(summary).unwrap(),
+            serde_json::json!({ "id": 3, "name": "Sweet spot", "importedAt": 1_761_475_200_000_i64 })
+        );
+    }
+
+    #[test]
+    fn a_selected_workout_has_its_blocks_as_the_frontend_reads_them() {
+        let selected = SelectedWorkout {
+            id: 3,
+            name: "Short".into(),
+            blocks: vec![BlockDto::from(&Block::FreeRide {
+                duration_ms: 60_000,
+            })],
+        };
+
+        assert_eq!(
+            serde_json::to_value(selected).unwrap(),
+            serde_json::json!({
+                "id": 3,
+                "name": "Short",
+                "blocks": [{ "type": "freeRide", "duration_ms": 60_000 }]
+            })
+        );
+    }
+}

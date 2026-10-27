@@ -1,6 +1,6 @@
 import { Intensity, WorkoutPhase } from './workoutProgress.models';
 
-/** `PointsDto` in src-tauri/src/ride/recording_dto.rs: columns of the same length */
+/** `PointsDto` in src-tauri/src/ipc/recording.rs: columns of the same length */
 export interface Points<T> {
   /** ms since the start, pauses included */
   tMs: number[];

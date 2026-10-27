@@ -2,7 +2,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Serialize;
 use thiserror::Error;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::{self, error::TrySendError};
@@ -31,7 +30,7 @@ pub struct WorkoutState {
     progress: ProgressPublisher,
 }
 
-#[derive(Debug, Clone, Serialize, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum WorkoutError {
     #[error("A workout is already running.")]
     AlreadyRunning,
@@ -75,10 +74,9 @@ impl<P: GattPeripheral> From<&Trainer<P>> for WorkoutTrainer {
 }
 
 /**
- * A workout's progress, for the frontend (`get_workout_status`, WORKOUT_STATUS).
+ * A workout's progress, as the frontend shows it (`WorkoutProgressDto`).
  */
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorkoutProgress {
     pub phase: Phase,
     /** Workout time, frozen while paused */
@@ -442,37 +440,6 @@ mod tests {
             assert!(state.inner.lock().await.running.is_none());
         })
         .await;
-    }
-
-    #[test]
-    fn progress_serializes_camel_case() {
-        let json = serde_json::to_value(progress(Phase::Paused)).unwrap();
-
-        assert_eq!(
-            json,
-            serde_json::json!({
-                "phase": "paused",
-                "elapsedMs": 0,
-                "totalMs": 1_000,
-                "targetPower": null,
-                "ftp": 200,
-                "intensity": { "kind": "offset", "value": 10 },
-            })
-        );
-    }
-
-    #[test]
-    fn an_intensity_reads_the_frontend_s_shape() {
-        let read = |json| serde_json::from_value::<Intensity>(json).unwrap();
-
-        assert_eq!(
-            read(serde_json::json!({ "kind": "percent", "value": 104 })),
-            Intensity::Percent(104)
-        );
-        assert_eq!(
-            read(serde_json::json!({ "kind": "offset", "value": -5 })),
-            Intensity::Offset(-5)
-        );
     }
 
     #[tokio::test(start_paused = true)]

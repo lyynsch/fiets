@@ -15,9 +15,9 @@ use crate::{
     },
     bluetooth::{
         device_context::{device_info, DeviceContext},
-        discovery::{find_usable_devices, DeviceDiscovery, DiscoveredDevice},
-        dto::{BluetoothDevice, BluetoothStatus, DeviceKind},
+        discovery::{find_usable_devices, DeviceDiscovery, DeviceKind, DiscoveredDevice},
     },
+    ipc::device::{BluetoothDevice, BluetoothStatusDto},
     ride::{heart_rate_monitor::HeartRateMonitor, trainer::Trainer, workout::WorkoutState},
 };
 
@@ -29,8 +29,8 @@ const LOGGER_TARGET: &str = "DeviceCommands";
 #[tauri::command(async)]
 pub async fn get_bluetooth_status(
     status: State<'_, BluetoothStatusChannel>,
-) -> AppResult<BluetoothStatus> {
-    Ok(*status.sender.borrow())
+) -> AppResult<BluetoothStatusDto> {
+    Ok(BluetoothStatusDto::from(*status.sender.borrow()))
 }
 
 /**

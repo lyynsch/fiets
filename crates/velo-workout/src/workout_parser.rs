@@ -24,8 +24,7 @@ pub enum WorkoutParserError {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase", tag = "type")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Block {
     SteadyState { duration_ms: u64, power: f64 },
     Ramp { duration_ms: u64, power_low: f64, power_high: f64 },

@@ -42,6 +42,9 @@ Known bugs are tracked in [`../KNOWN_ISSUES.md`](../KNOWN_ISSUES.md). BLE protoc
 - **Streaming data** never calls `AppHandle::emit` directly from the BLE layer. Producers send
   into a tokio channel (the measurements into a `broadcast` the recorders read too), and an
   emitter task (`app/emitters.rs`) forwards each message as an event.
+- **Wire types** live in `ipc/` alone, each converted explicitly from its domain type, so the
+  domain (`ride/`, `bluetooth/`, the crates) has no serde and its names aren't the IPC
+  contract.
 
 ## Modules
 
@@ -60,6 +63,7 @@ src-tauri/src/
                           BluetoothStatusChannel (a watch); manage_channels (creates and
                           manages them)
     emitters.rs           spawn_emitters: one task per channel that emits to the frontend
+    device_list.rs        DeviceList: the discovered devices DEVICES_UPDATED emits
     session.rs            get_or_create_context (also starts following the adapter's state),
                           get_usable_context/get_or_create_discovery (fail fast while
                           Bluetooth is off or not allowed), connect_trainer, replace_trainer,
@@ -79,22 +83,32 @@ src-tauri/src/
                           start/stop_device_discovery, connect_to_device,
                           disconnect_from_device, connect_to_heart_rate_monitor,
                           disconnect_from_heart_rate_monitor, get_connected_fms_device
-    library.rs            import/list/rename/select/delete_workout; WorkoutSummary and
-                          SelectedWorkout (IPC types)
-    history.rs            list/get/delete_completed_workout; CompletedWorkoutSummary (from the
-                          columns), CompletedWorkoutDetail (the summary plus FTP, pauses,
-                          intensities and the SeriesDto of recording_dto.rs), WorkoutEnd
-    profile.rs            get_user_profile, save_user_profile; UserProfile (IPC type, weight
-                          in kg)
+    library.rs            import/list/rename/select/delete_workout
+    history.rs            list/get/delete_completed_workout
+    profile.rs            get_user_profile, save_user_profile
     trainer.rs            set_target_power (POC)
     workout.rs            start/stop/pause/resume_workout, set_workout_intensity,
                           get_workout_status, get_live_recording
-  ipc/                    wire types made from the domain values
+  ipc/                    every wire type, and the only code besides AppError that uses serde;
+                          each converts explicitly from its domain type
+    device.rs             BluetoothDevice (from_discovered), DeviceKindDto, BluetoothStatusDto
     ride.rs               RideData (RIDE_DATA; a value the trainer didn't send is None),
                           HeartRateData (HEART_RATE): MeasurementEvent::new stamps a
                           Measurement as one of them
+    workout.rs            WorkoutProgressDto (get_workout_status, WORKOUT_STATUS), PhaseDto,
+                          IntensityDto (both ways: set_workout_intensity takes it), BlockDto
+    recording.rs          LiveRecording (get_live_recording), RecordingUpdate (payload of
+                          RECORDING_UPDATE), SeriesDto/PointsDto: columns of tMs, workoutMs
+                          (Recording::workout_ms) and values, shared with the history (also
+                          PauseDto::all, IntensityChangeDto::all)
+    library.rs            WorkoutSummary, SelectedWorkout
+    history.rs            CompletedWorkoutSummary (from the columns), CompletedWorkoutDetail
+                          (the summary plus FTP, pauses, intensities and the SeriesDto),
+                          WorkoutEnd
+    profile.rs            UserProfile (weight in kg)
   bluetooth/
-    adapter_state.rs      BluetoothStatus for an adapter state or a failed setup (asks
+    adapter_state.rs      BluetoothStatus (on, off, unknown, unavailable, unauthorized) for an
+                          adapter state or a failed setup (asks
                           CoreBluetooth about permission on Apple platforms);
                           follow_adapter_state: publishes state changes to a watch
     device_context.rs     DeviceContext: btleplug Manager + Adapter, scanning, central events,
@@ -106,11 +120,9 @@ src-tauri/src/
                           disconnect_best_effort
     discovery.rs          DeviceDiscovery<E: DeviceEventSource = DeviceContext>: filters central
                           events down to FMS indoor bikes and heart rate monitors and sends
-                          them on as DiscoveredDevice { kind, info } (classify);
+                          them on as DiscoveredDevice { kind: DeviceKind, info } (classify);
                           find_usable_devices (the same filter over a short scan, for
                           get_devices)
-    dto.rs                BluetoothDevice (with its DeviceKind, from_discovered),
-                          BluetoothStatus (IPC payloads)
     error.rs              BluetoothError: the adapter's failures (setup, scanning, finding and
                           connecting to a device)
     testing.rs            (tests only) FakeDeviceEvents: scripted DeviceEventSource
@@ -120,10 +132,6 @@ src-tauri/src/
                           TrainerControl impl, release_command (leaving ERG)
     ride_data_provider.rs RideDataProvider: start/stop the Indoor Bike Data stream, which
                           publishes each record as a Measurement
-    recording_dto.rs      LiveRecording (get_live_recording), RecordingUpdate (payload of
-                          RECORDING_UPDATE), SeriesDto/PointsDto: columns of tMs, workoutMs
-                          (Recording::workout_ms) and values, shared with the history (also
-                          PauseDto::all, IntensityChangeDto::all)
     measurement.rs        Measurements (the broadcast both devices publish to),
                           trainer_measurement/heart_rate_measurement (a value the trainer
                           didn't send is None), unix_time_ms
@@ -309,8 +317,12 @@ graph TD
     cmd --> ride
     cmd --> fms
     cmd --> dc
+    cmd --> ipc
     app --> ipc
+    ipc --> ride
+    ipc --> dc
     ipc --> wo
+    ipc --> store
     app --> ride
     app --> fms
     app --> dc
@@ -621,8 +633,8 @@ flowchart LR
     E3 -- "indoor_bike_data<br/>RideData" --> UI
     E3 -- "heart_rate<br/>HeartRateData" --> UI
     E2 -- "app_error<br/>AppError" --> UI
-    E2b -- "workout_status<br/>WorkoutProgress" --> UI
-    E4b -- "bluetooth_status<br/>BluetoothStatus" --> UI
+    E2b -- "workout_status<br/>WorkoutProgressDto" --> UI
+    E4b -- "bluetooth_status<br/>BluetoothStatusDto" --> UI
 ```
 
 | Event (`app/events.rs`) | Name | Payload | Producer |
@@ -631,9 +643,9 @@ flowchart LR
 | `RIDE_DATA` | `indoor_bike_data` | `RideData` (`{ speed, power, cadence, distance, timestamp }`, each value null when the trainer didn't send it) | task 3, for each trainer `Measurement` on the broadcast |
 | `HEART_RATE` | `heart_rate` | `HeartRateData` (`{ heartRate, timestamp }`, `heartRate` null without skin contact) | task 3, for each heart rate `Measurement`, about once a second while a monitor is connected |
 | `APP_ERROR` | `app_error` | `AppError` (`{ kind, message }`) | task 2 |
-| `WORKOUT_STATUS` | `workout_status` | `WorkoutProgress` (`{ phase, elapsedMs, totalMs, targetPower, ftp, intensity }`) | task 2b, on each change of the latest workout's progress: about once a second while it runs, and when it pauses, resumes, finishes or is stopped (also by `replace_trainer`). A `watch` keeps the latest. |
+| `WORKOUT_STATUS` | `workout_status` | `WorkoutProgressDto` (`{ phase, elapsedMs, totalMs, targetPower, ftp, intensity }`) | task 2b, on each change of the latest workout's progress: about once a second while it runs, and when it pauses, resumes, finishes or is stopped (also by `replace_trainer`). A `watch` keeps the latest. |
 | `RECORDING_UPDATE` | `recording_update` | `RecordingUpdate` (`{ recordingId, seq, tMs, workoutMs, event: { kind, ... } }`) | task 4c, for each event the recorder collects, right away (before any flush). A full channel drops one; the frontend sees the gap in `seq` and fetches `get_live_recording` again. |
-| `BLUETOOTH_STATUS` | `bluetooth_status` | `BluetoothStatus` (`"on" \| "off" \| "unknown" \| "unavailable" \| "unauthorized"`) | task 4b, on each change. A `watch` keeps only the latest value, so a quick off and on can arrive as just `on`. |
+| `BLUETOOTH_STATUS` | `bluetooth_status` | `BluetoothStatusDto` (`"on" \| "off" \| "unknown" \| "unavailable" \| "unauthorized"`) | task 4b, on each change. A `watch` keeps only the latest value, so a quick off and on can arrive as just `on`. |
 
 ## Data flows
 
@@ -827,8 +839,8 @@ is one paused state, so a resume on the trainer also ends a pause started in the
 own writes aren't notified back to it (§4.17.1), so this can't loop.
 
 Task 8b publishes the workout's progress (`WorkoutProgress`) on every change of the runner's
-status to `WorkoutState`'s `watch` (→ `workout_status`; `get_workout_status` reads the
-latest). The Workout page follows that, not its own buttons, so pauses on the trainer and a
+status to `WorkoutState`'s `watch` (→ `workout_status` as a `WorkoutProgressDto`;
+`get_workout_status` reads the latest). The Workout page follows that, not its own buttons, so pauses on the trainer and a
 workout stopped by connecting a trainer show up. A runner that was aborted without publishing
 an end is published as stopped. Each workout gets a number, and only the latest workout's task
 publishes, so one that ends late can't overwrite a newer one. The status is terminal before an
@@ -913,7 +925,7 @@ to the last flush survives, so a hard kill loses about the last second.
 
 | Command | `commands/` | Args | Returns | Used by the UI |
 |---|---|---|---|---|
-| `get_bluetooth_status` | device | – | `BluetoothStatus` (latest value; changes come as `bluetooth_status`) | no |
+| `get_bluetooth_status` | device | – | `BluetoothStatusDto` (latest value; changes come as `bluetooth_status`) | no |
 | `get_devices` | device | – | `BluetoothDevice[]` (trainers and heart rate monitors) | yes |
 | `start_device_discovery` | device | – | – | yes |
 | `stop_device_discovery` | device | – | – | yes |
@@ -933,7 +945,7 @@ to the last flush survives, so a hard kill loses about the last second.
 | `start_workout` | workout | `baseFtp` | – | yes |
 | `stop_workout` / `pause_workout` / `resume_workout` | workout | – | – | yes |
 | `set_workout_intensity` | workout | `intensity` (`{ kind: 'offset' \| 'percent', value }`, applied to each power target) | – | yes |
-| `get_workout_status` | workout | – | `WorkoutProgress \| null` (latest; changes come as `workout_status`) | yes |
+| `get_workout_status` | workout | – | `WorkoutProgressDto \| null` (latest; changes come as `workout_status`) | yes |
 | `get_live_recording` | workout | – | `LiveRecording \| null` (the recording so far and its `lastSeq`, answered by the recorder task so they match; null when no workout records) | yes |
 | `list_completed_workouts` | history | – | `CompletedWorkoutSummary[]` (`{ id, workoutName, startedAt, endedAt, end: 'finished' \| 'stopped' \| 'recovered', elapsedMs, pausedMs, workoutMs }`, the latest first, from the columns; not the one recording) | yes |
 | `get_completed_workout` | history | `id` | `CompletedWorkoutDetail` (the summary plus `ftp`, `pauses`, `intensities`, `series` as in `LiveRecording`) | yes |

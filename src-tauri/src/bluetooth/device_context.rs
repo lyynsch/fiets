@@ -19,8 +19,7 @@ use uuid::Uuid;
 use velo_ftms::connectivity::{ConnectionError, CONNECT_TIMEOUT};
 use velo_ftms::gatt::{discover_services, GattPeripheral};
 
-use super::adapter_state::{follow_adapter_state, status_of};
-use super::dto::BluetoothStatus;
+use super::adapter_state::{follow_adapter_state, status_of, BluetoothStatus};
 use super::error::BluetoothError;
 
 static CONTEXT_LOGGER_TARGET: &str = "DeviceContext";
