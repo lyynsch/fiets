@@ -3,8 +3,7 @@ use tauri::State;
 use crate::{
     app::{
         channels::{
-            AppErrorChannel, BluetoothStatusChannel, DiscoveredDeviceChannel, HeartRateChannel,
-            RideDataChannel,
+            AppErrorChannel, BluetoothStatusChannel, DiscoveredDeviceChannel, MeasurementChannel,
         },
         error::{AppError, AppResult},
         session::{
@@ -123,7 +122,7 @@ pub async fn connect_to_device(
     bluetooth_status: State<'_, BluetoothStatusChannel>,
     trainer: State<'_, Slot<Trainer>>,
     workout_state: State<'_, WorkoutState>,
-    ride_data: State<'_, RideDataChannel>,
+    measurements: State<'_, MeasurementChannel>,
     app_errors: State<'_, AppErrorChannel>,
 ) -> AppResult<()> {
     let device_context = get_usable_context(&device_context, &bluetooth_status).await?;
@@ -132,7 +131,7 @@ pub async fn connect_to_device(
         &device_context,
         &trainer,
         &workout_state,
-        &ride_data,
+        &measurements,
         &app_errors,
     )
     .await
@@ -164,14 +163,14 @@ pub async fn connect_to_heart_rate_monitor(
     device_context: State<'_, Slot<DeviceContext>>,
     bluetooth_status: State<'_, BluetoothStatusChannel>,
     heart_rate_monitor: State<'_, Slot<HeartRateMonitor>>,
-    heart_rate: State<'_, HeartRateChannel>,
+    measurements: State<'_, MeasurementChannel>,
 ) -> AppResult<()> {
     let device_context = get_usable_context(&device_context, &bluetooth_status).await?;
     connect_heart_rate_monitor(
         &device_id,
         &device_context,
         &heart_rate_monitor,
-        &heart_rate,
+        &measurements,
     )
     .await
 }

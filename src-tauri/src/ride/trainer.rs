@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use btleplug::platform::Peripheral;
 use tokio::sync::broadcast::{self, error::RecvError};
-use tokio::sync::mpsc::Sender;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -16,8 +15,8 @@ use velo_workout::target::{Target, TargetSink as _};
 
 use super::{
     connected_devices::ConnectedDevice,
+    measurement::Measurements,
     ride_controller::{RideController, RideControllerError},
-    ride_data::RideData,
     ride_data_provider::RideDataProvider,
     target::{ErrorSink, TargetWriter},
     tasks::stop_tasks,
@@ -70,8 +69,8 @@ pub enum TrainerEvent {
 
 impl<P: GattPeripheral> Trainer<P> {
     /**
-     * Creates the ride services for a fitness machine, requests control over it, sends its
-     * Indoor Bike Data to `ride_data_sender`, and starts reconnecting automatically whenever the
+     * Creates the ride services for a fitness machine, requests control over it, publishes its
+     * Indoor Bike Data to `measurements`, and starts reconnecting automatically whenever the
      * link drops (until `shutdown`). `errors` receives the target writer's failures. If
      * requesting control fails, the FMS is closed, which ends the notification session the
      * connect started. Disconnecting is the caller's job. A trainer without Indoor Bike Data is
@@ -79,12 +78,12 @@ impl<P: GattPeripheral> Trainer<P> {
      */
     pub async fn setup(
         fms: FitnessMachineService<P>,
-        ride_data_sender: Sender<RideData>,
+        measurements: Measurements,
         errors: ErrorSink,
     ) -> Result<Trainer<P>, RideControllerError> {
         let token = CancellationToken::new();
         let ride_data_provider =
-            RideDataProvider::new(fms.clone(), ride_data_sender, token.child_token());
+            RideDataProvider::new(fms.clone(), measurements, token.child_token());
 
         let ride_controller = Arc::new(RideController::new(fms.clone()));
         if let Err(e) = ride_controller.initialize().await {
@@ -277,13 +276,13 @@ async fn forward_events(
 
 #[cfg(test)]
 mod tests {
-    use tokio::sync::mpsc;
     use tokio::task::AbortHandle;
     use tokio::time::{sleep, timeout, Instant};
     use velo_ftms::connectivity::ConnectionError;
     use velo_ftms::control_point::{ControlPointError, StopOrPause};
     use velo_ftms::testing::{fitness_machine_service, Call, FakePeripheral};
     use velo_ftms::uuids::{FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID};
+    use velo_workout::record::{Measurement, TrainerMeasurement};
     use velo_workout::target::{Target, TargetSink};
 
     use super::*;
@@ -355,13 +354,13 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn setup_streams_ride_data() {
+    async fn setup_publishes_the_trainer_s_measurements() {
         guard(async {
             let peripheral = FakePeripheral::new().with_control_point_responder();
             let fms =
                 FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
-            let (ride_data, mut received) = mpsc::channel(8);
-            let _trainer = Trainer::setup(fms, ride_data, Arc::new(|_| {}))
+            let (measurements, mut received) = broadcast::channel(8);
+            let _trainer = Trainer::setup(fms, measurements, Arc::new(|_| {}))
                 .await
                 .unwrap();
 
@@ -371,8 +370,14 @@ mod tests {
                 &[0x40, 0x00, 0xE8, 0x03, 0xC8, 0x00],
             );
 
-            let ride_data = serde_json::to_value(received.recv().await.unwrap()).unwrap();
-            assert_eq!(ride_data["power"], 200);
+            assert_eq!(
+                received.recv().await.unwrap(),
+                Measurement::Trainer(TrainerMeasurement {
+                    power_w: Some(200),
+                    speed_kmh: Some(10.0),
+                    ..TrainerMeasurement::default()
+                })
+            );
         })
         .await;
     }
@@ -387,7 +392,7 @@ mod tests {
                 .retain(|c| c.uuid != FMC_INDOOR_BIKE_DATA_UUID);
             let fms = FitnessMachineService::new(peripheral.clone(), service).unwrap();
 
-            let trainer = Trainer::setup(fms, mpsc::channel(8).0, Arc::new(|_| {})).await;
+            let trainer = Trainer::setup(fms, broadcast::channel(8).0, Arc::new(|_| {})).await;
 
             assert!(trainer.is_ok());
         })
@@ -403,7 +408,7 @@ mod tests {
                 FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
             let earlier_clone = fms.clone();
 
-            let result = Trainer::setup(fms, mpsc::channel(8).0, Arc::new(|_| {})).await;
+            let result = Trainer::setup(fms, broadcast::channel(8).0, Arc::new(|_| {})).await;
 
             assert!(result.is_err());
             assert_eq!(earlier_clone.connect().await, Err(ConnectionError::Closed));
@@ -585,7 +590,7 @@ mod tests {
         let peripheral = FakePeripheral::new().with_control_point_responder();
         let fms =
             FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
-        let trainer = Trainer::setup(fms, mpsc::channel(8).0, Arc::new(|_| {}))
+        let trainer = Trainer::setup(fms, broadcast::channel(8).0, Arc::new(|_| {}))
             .await
             .unwrap();
         (trainer, peripheral)

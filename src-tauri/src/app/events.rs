@@ -1,3 +1,4 @@
+/** The trainer sent an Indoor Bike Data record, about once a second. Payload: `RideData`. */
 pub const RIDE_DATA: &str = "indoor_bike_data";
 /** The heart rate monitor sent a measurement, about once a second. Payload: `HeartRateData`. */
 pub const HEART_RATE: &str = "heart_rate";

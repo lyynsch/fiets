@@ -194,14 +194,6 @@ Why it is built this way, and what it protects against: the Database section of
 Separation-of-concerns debt found in a review. Nothing is broken by it; fix an entry when its
 area changes anyway.
 
-- **Recording depends on the UI's event path.** The recorder's measurements come from the
-  RIDE_DATA and HEART_RATE emitter tasks (`spawn_emitters`, `app/emitters.rs`), which convert
-  the IPC payloads (`Measurement::from(&RideData)`, `ride/ride_data.rs`) and send them to
-  `MeasurementChannel`. So the wire type's shape is tied to what recording needs, the path from
-  the trainer to the recorder can't be tested without Tauri, and a panic in an emitter task
-  stops recording too. A fix: the trainer's and the heart rate monitor's streams publish
-  `Measurement`s to the broadcast themselves, the emitters and the recorder subscribe side by
-  side, and `RideData` is made from the domain value instead of the other way round.
 - **IPC types live in three places, and some are domain types.** `WorkoutProgress`
   (`ride/workout.rs`) and `ride/recording_dto.rs` are wire types in `ride/`, the library,
   history and profile ones are in `commands/`, and `commands/history.rs` borrows from

@@ -3,7 +3,7 @@ use btleplug::api::{CharPropFlags, Characteristic, Service, ValueNotification, W
 use btleplug::platform::Peripheral;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tokio::sync::mpsc::{self, error::TrySendError, Sender};
+use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio::time;
@@ -291,20 +291,15 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
     }
 
     /**
-     * Subscribes to Indoor Bike Data and sends every complete record, mapped, to `sender`
-     * until `token` is cancelled. Subscribes again on every new link, since subscriptions and
-     * the session don't survive it. Reconnecting is the link supervisor's job
+     * Subscribes to Indoor Bike Data and passes every complete record to `on_record` until
+     * `token` is cancelled. Subscribes again on every new link, since subscriptions and the
+     * session don't survive it. Reconnecting is the link supervisor's job
      * (`link_supervisor.rs`, started by `Trainer::setup`) or a control point command's.
      * Returns the task, which ends soon after `token` is cancelled.
      */
-    // TODO use trait instead of generic fn?
-    pub async fn get_indoor_bike_data<
-        T: std::marker::Send + 'static,
-        F: Fn(IndoorBikeData) -> T + Send + Sync + 'static,
-    >(
+    pub async fn get_indoor_bike_data<F: Fn(IndoorBikeData) + Send + Sync + 'static>(
         &self,
-        mapper: F,
-        sender: &Sender<T>,
+        on_record: F,
         token: CancellationToken,
     ) -> Result<JoinHandle<()>, SubscriptionError> {
         // Taken before the first subscription, so the task sees every later link.
@@ -312,14 +307,13 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
         let first = self.indoor_bike_data_channel().await?;
 
         let fms = self.clone();
-        let tx = sender.clone();
         let task = tokio::spawn(async move {
             let mut current = Some(first);
             loop {
                 if let Some(records) = current.as_mut() {
                     tokio::select! {
                         _ = token.cancelled() => break,
-                        _ = forward_indoor_bike_data(records, &mapper, &tx) => {
+                        _ = forward_indoor_bike_data(records, &on_record) => {
                             log::info!(target: &FMS_LOGGER_TARGET, "Indoor bike data session ended");
                         }
                     }
@@ -495,10 +489,9 @@ impl<P: gatt::GattPeripheral> SessionHandler for NotificationRouter<P> {
  * Sends the Indoor Bike Data records of one session until it ends. Each session starts with an
  * empty assembler, so a split record isn't merged across a link loss (§4.18).
  */
-async fn forward_indoor_bike_data<T, F: Fn(IndoorBikeData) -> T>(
+async fn forward_indoor_bike_data<F: Fn(IndoorBikeData)>(
     records: &mut mpsc::Receiver<Vec<u8>>,
-    mapper: &F,
-    tx: &Sender<T>,
+    on_record: &F,
 ) {
     let mut assembler = IndoorBikeDataAssembler::new();
     while let Some(value) = records.recv().await {
@@ -509,12 +502,8 @@ async fn forward_indoor_bike_data<T, F: Fn(IndoorBikeData) -> T>(
                 continue;
             }
         };
-        let Some(record) = assembler.push(parsed) else {
-            continue;
-        };
-
-        if let Err(err) = tx.send(mapper(record)).await {
-            log::error!(target: &FMS_LOGGER_TARGET, "Error trying to send IBD. Error: {:?}", err);
+        if let Some(record) = assembler.push(parsed) {
+            on_record(record);
         }
     }
 }
@@ -624,7 +613,7 @@ mod tests {
             let (fms, trainer) = service();
             fms.connect().await.unwrap();
             let (tx, mut rx) = mpsc::channel(8);
-            fms.get_indoor_bike_data(|data| data, &tx, CancellationToken::new())
+            fms.get_indoor_bike_data(into(tx), CancellationToken::new())
                 .await
                 .unwrap();
 
@@ -647,7 +636,7 @@ mod tests {
             let (fms, trainer) = service();
             fms.connect().await.unwrap();
             let (tx, mut rx) = mpsc::channel(8);
-            fms.get_indoor_bike_data(|data| data, &tx, CancellationToken::new())
+            fms.get_indoor_bike_data(into(tx), CancellationToken::new())
                 .await
                 .unwrap();
 
@@ -799,7 +788,7 @@ mod tests {
 
             fms.connect().await.unwrap();
             fms.request_control().await.unwrap();
-            fms.get_indoor_bike_data(|data| data, &tx, CancellationToken::new())
+            fms.get_indoor_bike_data(into(tx), CancellationToken::new())
                 .await
                 .unwrap();
             fms.send_command(&ControlPointCommand::SetTargetPower(200))
@@ -826,7 +815,7 @@ mod tests {
             let mut statuses = fms.statuses();
             let (tx, mut rx) = mpsc::channel(8);
             fms.connect().await.unwrap();
-            fms.get_indoor_bike_data(|data| data, &tx, CancellationToken::new())
+            fms.get_indoor_bike_data(into(tx), CancellationToken::new())
                 .await
                 .unwrap();
 
@@ -929,6 +918,13 @@ mod tests {
         while !condition() {
             sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    /**
+     * Sends each record to `tx`, which must have room for it.
+     */
+    fn into(tx: mpsc::Sender<IndoorBikeData>) -> impl Fn(IndoorBikeData) + Send + Sync {
+        move |data| tx.try_send(data).unwrap()
     }
 
     async fn guard(test: impl std::future::Future<Output = ()>) {

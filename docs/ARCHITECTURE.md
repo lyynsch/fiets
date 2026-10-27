@@ -40,8 +40,8 @@ Known bugs are tracked in [`../KNOWN_ISSUES.md`](../KNOWN_ISSUES.md). BLE protoc
 - **Services** (Bluetooth context, trainer, workout state) live in Tauri managed state, all
   registered once in `setup`.
 - **Streaming data** never calls `AppHandle::emit` directly from the BLE layer. Producers send
-  into a tokio `mpsc` channel, and an emitter task (`app/emitters.rs`) forwards each message as
-  an event.
+  into a tokio channel (the measurements into a `broadcast` the recorders read too), and an
+  emitter task (`app/emitters.rs`) forwards each message as an event.
 
 ## Modules
 
@@ -52,8 +52,9 @@ src-tauri/src/
                           spawn_emitters, Bluetooth init task,
                           open_store + database check task, handler list, exit hook (on_exit)
   app/                    the app layer: the only code besides commands/ that uses Tauri
-    channels.rs           RideDataChannel, HeartRateChannel, MeasurementChannel (a broadcast
-                          of Measurements for the recorder), RecordingChannel (the
+    channels.rs           MeasurementChannel (the broadcast the trainer and the heart rate
+                          monitor publish their Measurements to; the measurement emitter and
+                          each recorder subscribe), RecordingChannel (the
                           recorders' LiveUpdates), DiscoveredDeviceChannel,
                           AppErrorChannel (with the trainer's and the store's error sinks),
                           BluetoothStatusChannel (a watch); manage_channels (creates and
@@ -88,6 +89,10 @@ src-tauri/src/
     trainer.rs            set_target_power (POC)
     workout.rs            start/stop/pause/resume_workout, set_workout_intensity,
                           get_workout_status, get_live_recording
+  ipc/                    wire types made from the domain values
+    ride.rs               RideData (RIDE_DATA; a value the trainer didn't send is None),
+                          HeartRateData (HEART_RATE): MeasurementEvent::new stamps a
+                          Measurement as one of them
   bluetooth/
     adapter_state.rs      BluetoothStatus for an adapter state or a failed setup (asks
                           CoreBluetooth about permission on Apple platforms);
@@ -113,16 +118,17 @@ src-tauri/src/
     trainer.rs            Trainer = FMS + RideDataProvider + TargetWriter (over RideController)
     ride_controller.rs    RideController: target power via the control point,
                           TrainerControl impl, release_command (leaving ERG)
-    ride_data_provider.rs RideDataProvider: start/stop the Indoor Bike Data stream
+    ride_data_provider.rs RideDataProvider: start/stop the Indoor Bike Data stream, which
+                          publishes each record as a Measurement
     recording_dto.rs      LiveRecording (get_live_recording), RecordingUpdate (payload of
                           RECORDING_UPDATE), SeriesDto/PointsDto: columns of tMs, workoutMs
                           (Recording::workout_ms) and values, shared with the history (also
                           PauseDto::all, IntensityChangeDto::all)
-    ride_data.rs          RideData (IPC payload of RIDE_DATA; a value the trainer didn't send
-                          is None), HeartRateData (of HEART_RATE); both convert into the
-                          recorder's Measurement
+    measurement.rs        Measurements (the broadcast both devices publish to),
+                          trainer_measurement/heart_rate_measurement (a value the trainer
+                          didn't send is None), unix_time_ms
     heart_rate_monitor.rs HeartRateMonitor = HeartRateService + link supervisor + forwarder
-                          to the heart rate channel
+                          that publishes each measurement
     tasks.rs              stop_tasks + TASK_STOP_TIMEOUT: both devices' `shutdown` await their
                           cancelled tasks, 2 s in total, and abort the rest
     connected_devices.rs  ConnectedDevice trait (is_connected_to, link_up_changes: Trainer
@@ -276,6 +282,7 @@ graph TD
     lib[lib.rs<br/>composition root]
     app[app<br/>channels, emitters, session,<br/>error, state, events]
     cmd[commands<br/>device, trainer, workout]
+    ipc[ipc<br/>wire types]
     dc[bluetooth<br/>device_context, discovery]
     ride[ride]
     fms[[velo-ftms crate]]
@@ -293,6 +300,8 @@ graph TD
     cmd --> ride
     cmd --> fms
     cmd --> dc
+    app --> ipc
+    ipc --> wo
     app --> ride
     app --> fms
     app --> dc
@@ -330,13 +339,13 @@ which the app crate turns on in its dev-dependencies.
    database), `fs`, `shell`, `dialog`, `log` (Debug level, webview + stdout).
 4. `.setup(...)` (runs before any command can be invoked):
    - `manage`s all state (see [App state](#app-state)). `manage_channels` (`app/channels.rs`)
-     creates the bounded `mpsc` channels (ride data, heart rate, device info, app errors:
-     capacity 32) and
+     creates the bounded `mpsc` channels (device info, app errors: capacity 32), the
+     measurement `broadcast` (64) and
      the Bluetooth status `watch` (starts `Unknown`), manages their sending ends and returns the
      receivers.
-   - `spawn_emitters` (`app/emitters.rs`) spawns the six emitter tasks (app error, workout
-     status, ride data, heart rate, device info, Bluetooth status) on the receivers, and on
-     `WorkoutState::progress_changes` for the workout status.
+   - `spawn_emitters` (`app/emitters.rs`) spawns the emitter tasks (app error, workout
+     status, measurements, recording updates, device info, Bluetooth status) on the
+     receivers, and on `WorkoutState::progress_changes` for the workout status.
    - The `RecorderSetup<WorkoutHistory>` every workout start records with: the store's
      `WorkoutHistory`, `MeasurementChannel`'s sender and `AppErrorChannel::store_errors`.
    - `open_store` (`lib.rs`) creates the `Store` for `velo.db` (`velo-dev.db` in debug builds)
@@ -377,11 +386,9 @@ of the same type).
 | `Slot<Trainer>` | replaced / cleared | `connect_to_device` (cleared first, then set) and `disconnect_from_device` (cleared), through `replace_trainer`. The only record of the connected trainer. | ride and workout commands, `get_devices`, device info emitter |
 | `Slot<HeartRateMonitor>` | replaced / cleared | `connect_to_heart_rate_monitor` (cleared first, then set) and `disconnect_from_heart_rate_monitor` (cleared), through `replace_heart_rate_monitor`. The only record of the connected monitor. Independent of the trainer slot and the workout. | `get_devices`, device info emitter, `shutdown` |
 | `WorkoutState` (`ride/workout.rs`, a `Mutex` inside, and a `watch` of the latest `WorkoutProgress`) | fixed | `select_workout`, `start_workout`, `stop_workout`; the progress by task 8b | workout commands, `stop_running_workout`, task 2b |
-| `RideDataChannel` | fixed | setup | `connect_to_device` |
-| `MeasurementChannel` (a `broadcast` of 64) | fixed | setup; sent to by tasks 3 and 3b | `RecorderSetup` (each workout's recorder subscribes) |
+| `MeasurementChannel` (a `broadcast` of 64) | fixed | setup; published to by tasks 7 and 15 | task 3 and each workout's recorder subscribe; `connect_to_device` and `connect_to_heart_rate_monitor` hand its sender to the device |
 | `RecordingChannel` | fixed | setup; sent to by each recorder (`try_send`) | task 4c |
 | `RecorderSetup<WorkoutHistory>` | fixed | setup | `start_workout` |
-| `HeartRateChannel` | fixed | setup | `connect_to_heart_rate_monitor` |
 | `DiscoveredDeviceChannel` | fixed | setup | `start_device_discovery` |
 | `AppErrorChannel` | fixed | setup | `connect_to_device` (the trainer's `ErrorSink`) |
 | `WorkoutLibrary` (`velo-store`) | fixed (unavailable instead of missing; a clone of the `Store`'s) | setup (`open_store`) | the library commands |
@@ -473,8 +480,7 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 1b | Database check | `setup` (`lib.rs`) | `tauri::async_runtime` | the database opened or failed | finishes |
 | 2 | APP_ERROR emitter | `setup` → `spawn_emitters` (`app/emitters.rs`) | `tauri::async_runtime` | app exit | channel never closes |
 | 2b | WORKOUT_STATUS emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | the `watch` sender is never dropped |
-| 3 | RIDE_DATA emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
-| 3b | HEART_RATE emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
+| 3 | Measurement emitter (RIDE_DATA, HEART_RATE) | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | the broadcast sender is never dropped |
 | 4 | DEVICES_UPDATED emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 4b | BLUETOOTH_STATUS emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | the `watch` sender is never dropped |
 | 4c | RECORDING_UPDATE emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
@@ -580,15 +586,15 @@ flowchart LR
 
     CE -- "DeviceInfo (mpsc 32,<br/>per subscriber)" --> FP
     FP -- "DiscoveredDevice (mpsc 32)" --> E4[DEVICES_UPDATED emitter<br/>task 4]
-    IBD -- "RideData (mpsc 32)" --> E3[RIDE_DATA emitter<br/>task 3]
-    E3 -- "Measurement (broadcast 64)" --> REC[workout recorder<br/>task 8c]
-    E3b -- "Measurement (broadcast 64)" --> REC
+    IBD -- "Measurement (broadcast 64)" --> E3[measurement emitter<br/>task 3]
+    IBD -- "Measurement (broadcast 64)" --> REC[workout recorder<br/>task 8c]
     WT -- "WorkoutEvent (unbounded mpsc)" --> REC
     REC -- "journal calls (velo-db thread)" --> DB[(velo.db)]
     REC -- "LiveUpdate (mpsc 64, try_send)" --> E4c[RECORDING_UPDATE emitter<br/>task 4c]
     E4c -- "recording_update<br/>RecordingUpdate" --> UI
     HRS[heart rate session<br/>task 13] -- "HeartRateMeasurement (broadcast 16)" --> HF[heart rate forwarder<br/>task 15]
-    HF -- "HeartRateData (mpsc 32)" --> E3b[HEART_RATE emitter<br/>task 3b]
+    HF -- "Measurement (broadcast 64)" --> E3
+    HF -- "Measurement (broadcast 64)" --> REC
     WT -- "Target (watch)" --> TW
     TW -- "AppError (mpsc 32, try_send)" --> E2[APP_ERROR emitter<br/>task 2]
     WT -- "WorkoutStatus (watch)" --> WF
@@ -602,7 +608,7 @@ flowchart LR
 
     E4 -- "devices_updated<br/>BluetoothDevice[]" --> UI((frontend))
     E3 -- "indoor_bike_data<br/>RideData" --> UI
-    E3b -- "heart_rate<br/>HeartRateData" --> UI
+    E3 -- "heart_rate<br/>HeartRateData" --> UI
     E2 -- "app_error<br/>AppError" --> UI
     E2b -- "workout_status<br/>WorkoutProgress" --> UI
     E4b -- "bluetooth_status<br/>BluetoothStatus" --> UI
@@ -611,8 +617,8 @@ flowchart LR
 | Event (`app/events.rs`) | Name | Payload | Producer |
 |---|---|---|---|
 | `DEVICES_UPDATED` | `devices_updated` | `Vec<BluetoothDevice>` (trainers and heart rate monitors, by `kind`) | task 4: keeps a `DeviceList` and emits it when a `DiscoveredDevice` changes it, or the trainer's or the heart rate monitor's device connects or disconnects |
-| `RIDE_DATA` | `indoor_bike_data` | `RideData` (`{ speed, power, cadence, resistance, distance, timestamp }`, each value null when the trainer didn't send it) | task 3 |
-| `HEART_RATE` | `heart_rate` | `HeartRateData` (`{ heartRate, timestamp }`, `heartRate` null without skin contact) | task 3b, for each measurement, about once a second while a monitor is connected |
+| `RIDE_DATA` | `indoor_bike_data` | `RideData` (`{ speed, power, cadence, distance, timestamp }`, each value null when the trainer didn't send it) | task 3, for each trainer `Measurement` on the broadcast |
+| `HEART_RATE` | `heart_rate` | `HeartRateData` (`{ heartRate, timestamp }`, `heartRate` null without skin contact) | task 3, for each heart rate `Measurement`, about once a second while a monitor is connected |
 | `APP_ERROR` | `app_error` | `AppError` (`{ kind, message }`) | task 2 |
 | `WORKOUT_STATUS` | `workout_status` | `WorkoutProgress` (`{ phase, elapsedMs, totalMs, targetPower, ftp, intensity }`) | task 2b, on each change of the latest workout's progress: about once a second while it runs, and when it pauses, resumes, finishes or is stopped (also by `replace_trainer`). A `watch` keeps the latest. |
 | `RECORDING_UPDATE` | `recording_update` | `RecordingUpdate` (`{ recordingId, seq, tMs, workoutMs, event: { kind, ... } }`) | task 4c, for each event the recorder collects, right away (before any flush). A full channel drops one; the frontend sees the gap in `seq` and fetches `get_live_recording` again. |
@@ -656,8 +662,11 @@ warning) → `RideDataProvider::start_stream` connects if needed →
 Bike Data channel (bounded, 32; the session drops records with a warning when it is full),
 subscribes to Indoor Bike Data (if needed) and spawns task 7. Task 7 parses each value
 (`parse_indoor_bike_data`), merges split records (`IndoorBikeDataAssembler`, §4.19), maps
-complete records to `RideData` (stamped with the receive time, ms since the Unix epoch) and sends them to the ride data channel. Task 3 emits them as
-`indoor_bike_data`, which the Workout page shows (`RideDataDisplay`, `src/ride/`).
+complete records to a `Measurement` (`trainer_measurement`, `ride/measurement.rs`) and
+publishes them to the measurement broadcast, nobody listening being fine. Task 3 stamps each
+(ms since the Unix epoch) as `RideData` and emits it as `indoor_bike_data`, which the Workout
+page shows (`RideDataDisplay`, `src/ride/`). Each workout's recorder reads the same broadcast,
+so recording doesn't depend on the emitter or the wire type.
 `Trainer::shutdown` cancels the token. The channel ends with the session. Then
 task 7 waits for the next `link` change (or 2 s), asks the new session for a channel, subscribes
 again and starts over with a new assembler, so split records aren't merged across a link loss
@@ -680,8 +689,9 @@ Measurement, then read the stream, parse each measurement (`heart_rate.rs`) and 
 `broadcast`. If that first subscribe fails, setup fails. Then it starts the link supervisor
 (task 14), the same `supervise_link` as the trainer's: every 2 s it adopts a link that has no
 session (a new subscribe), and reconnects a dropped link with backoff. Task 15 maps each
-measurement to `HeartRateData` (stamped with the receive time; no heart rate while the sensor
-reports no skin contact, or 0 bpm) and sends it to the heart rate channel. The Workout page
+measurement to a `Measurement` (`heart_rate_measurement`; no heart rate while the sensor
+reports no skin contact, or 0 bpm) and publishes it to the measurement broadcast, beside the
+trainer's; task 3 emits it as `heart_rate`. The Workout page
 shows it beside the ride data (`RideDataDisplay`). `HeartRateMonitor::shutdown` cancels tasks
 14 and 15, waits for them (2 s), closes the service (which ends task 13 and refuses later
 connects) and disconnects, unless the new monitor uses the same peripheral.
