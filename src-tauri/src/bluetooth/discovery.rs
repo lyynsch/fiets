@@ -92,6 +92,7 @@ impl<E: DeviceEventSource> DeviceDiscovery<E> {
         *token_opt = Some(token.clone());
 
         let t = token.child_token();
+        let (running, events) = (self.token.clone(), self.events.clone());
         tokio::spawn(async move {
             loop {
                 let device_info = tokio::select! {
@@ -99,6 +100,10 @@ impl<E: DeviceEventSource> DeviceDiscovery<E> {
                     device_info = rx.recv() => device_info,
                 };
                 let Some(device_info) = device_info else {
+                    // The events ended without a stop: stop, so the next start begins anew
+                    // instead of finding the token and doing nothing.
+                    log::warn!(target: &LOGGER_TARGET, "The device events ended, stopping discovery");
+                    stop_ended(&running, &token, &events).await;
                     break;
                 };
                 log::debug!(target: &LOGGER_TARGET, "Got device info {:?}", device_info);
@@ -129,6 +134,24 @@ impl<E: DeviceEventSource> DeviceDiscovery<E> {
 
         self.events.stop_listening().await;
     }
+}
+
+/**
+ * Stops the discovery `token` belongs to, after its events ended, unless a `stop` did already.
+ */
+async fn stop_ended<E: DeviceEventSource>(
+    running: &Mutex<Option<CancellationToken>>,
+    token: &CancellationToken,
+    events: &E,
+) {
+    let mut running = running.lock().await;
+    // Not cancelled: still the running discovery's token, since a start never replaces it.
+    if token.is_cancelled() {
+        return;
+    }
+    token.cancel();
+    running.take();
+    events.stop_listening().await;
 }
 
 /**
@@ -328,6 +351,26 @@ mod tests {
             assert_eq!(events.stops(), 1);
             assert!(!events.is_listening());
             until(|| events.listener_closed()).await;
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn discovery_whose_events_ended_stops_and_starts_again() {
+        guard(async {
+            let (discovery, events) = discovery();
+            let (handler, mut found) = mpsc::channel(8);
+            discovery.start(handler.clone()).await.unwrap();
+
+            events.end_events();
+            until(|| events.stops() == 1).await;
+            discovery.start(handler).await.unwrap();
+            events.advertise(advertising(1, INDOOR_BIKE));
+
+            assert_eq!(found.recv().await.unwrap().info.id, 1);
+            assert_eq!(events.starts(), 2);
+            discovery.stop().await;
+            assert_eq!(events.stops(), 2, "one stop for each start");
         })
         .await;
     }

@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex as StdMutex, PoisonError};
 
 use tokio::sync::{watch, RwLock, RwLockReadGuard};
 
@@ -17,6 +18,8 @@ pub struct Slot<T> {
     changing: RwLock<()>,
     // Set by `close`: no change begins after it.
     closed: AtomicBool,
+    // What the changes in progress are for (`begin_change`), such as a device id.
+    subjects: StdMutex<Vec<String>>,
 }
 
 /**
@@ -25,6 +28,8 @@ pub struct Slot<T> {
 pub struct Change<'a> {
     _changing: RwLockReadGuard<'a, ()>,
     closed: &'a AtomicBool,
+    subjects: &'a StdMutex<Vec<String>>,
+    subject: String,
 }
 
 impl Change<'_> {
@@ -34,6 +39,15 @@ impl Change<'_> {
      */
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Change<'_> {
+    fn drop(&mut self) {
+        let mut subjects = self.subjects.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(index) = subjects.iter().position(|s| *s == self.subject) {
+            subjects.swap_remove(index);
+        }
     }
 }
 
@@ -112,17 +126,36 @@ impl<T: Clone> Slot<T> {
 
     /**
      * Begins a change that takes a while, like connecting a device, so `close` can wait for it.
-     * None once the slot is closed.
+     * `subject` says what it is for (the device id), for `is_changing_to`. None once the slot
+     * is closed.
      */
-    pub async fn begin_change(&self) -> Option<Change<'_>> {
+    pub async fn begin_change(&self, subject: &str) -> Option<Change<'_>> {
         let changing = self.changing.read().await;
         if self.closed.load(Ordering::SeqCst) {
             return None;
         }
+        self.subjects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(subject.to_owned());
         Some(Change {
             _changing: changing,
             closed: &self.closed,
+            subjects: &self.subjects,
+            subject: subject.to_owned(),
         })
+    }
+
+    /**
+     * Whether a change in progress is for `subject`: a device being connected, which isn't in
+     * the slot yet.
+     */
+    pub fn is_changing_to(&self, subject: &str) -> bool {
+        self.subjects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|s| s == subject)
     }
 
     /**
@@ -147,6 +180,7 @@ impl<T> Default for Slot<T> {
             changes: watch::channel(0).0,
             changing: RwLock::new(()),
             closed: AtomicBool::new(false),
+            subjects: StdMutex::default(),
         }
     }
 }
@@ -226,7 +260,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn close_waits_for_a_change_in_progress_and_refuses_later_ones() {
         let slot = Arc::new(Slot::<u8>::default());
-        let change = slot.begin_change().await.unwrap();
+        let change = slot.begin_change("device").await.unwrap();
         let closing = tokio::spawn({
             let slot = slot.clone();
             async move { slot.close().await }
@@ -237,19 +271,34 @@ mod tests {
         assert!(!closing.is_finished());
         drop(change);
         closing.await.unwrap();
-        assert!(slot.begin_change().await.is_none());
+        assert!(slot.begin_change("device").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_change_in_progress_is_known_by_its_subject_until_it_ends() {
+        let slot = Slot::<u8>::default();
+
+        let change = slot.begin_change("device").await.unwrap();
+        let other = slot.begin_change("other").await.unwrap();
+        assert!(slot.is_changing_to("device"));
+        drop(change);
+
+        assert!(!slot.is_changing_to("device"));
+        assert!(slot.is_changing_to("other"));
+        drop(other);
+        assert!(!slot.is_changing_to("other"));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_close_that_is_not_awaited_to_the_end_still_refuses_changes() {
         let slot = Slot::<u8>::default();
-        let change = slot.begin_change().await.unwrap();
+        let change = slot.begin_change("device").await.unwrap();
 
         let waited = tokio::time::timeout(Duration::from_secs(1), slot.close()).await;
         drop(change);
 
         assert!(waited.is_err());
-        assert!(slot.begin_change().await.is_none());
+        assert!(slot.begin_change("device").await.is_none());
         slot.replace(None).await;
     }
 
