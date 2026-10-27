@@ -34,9 +34,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   trainer's device (`deviceInUse`), as `connect_to_device` refuses the monitor's, so neither
   link drops. Using one peripheral as both would need two `GattLink`s on it, and a device with
   both kinds in the IPC and the UI.
-- **Two connects of the same device as both kinds at once aren't refused.** The check reads
-  the other slot, which a connect still in progress isn't in yet. The UI picks the command by
-  the device's `kind`, so it doesn't happen from there. Found by reading the code.
 
 ## Bluetooth status
 
@@ -148,10 +145,3 @@ Why it is built this way, and what it protects against: the Database section of
   which then shuts its device down (Reset for a trainer) instead of setting it. One that takes
   longer is still running when the exit hook's 3 s end the process, and the OS drops the link
   then. A trainer only gets a target after setup, so it isn't left in ERG.
-- **Discovery can look started after the adapter's event stream ended.** Found by reading
-  the code. Whether btleplug's `central.events()` stream ever ends (e.g. when bluetoothd
-  restarts) isn't verified. If it does, the central event loop (task 5) stops, but
-  `DeviceContext::service_data_subs` still holds discovery's sender, so the discovery filter
-  (task 6) never sees its channel close. `DeviceDiscovery`'s token stays set, and
-  `start_device_discovery` returns `Ok` without scanning until
-  `stop_device_discovery` runs.

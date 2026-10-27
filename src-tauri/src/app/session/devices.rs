@@ -118,14 +118,16 @@ pub async fn connect_trainer<C: DeviceConnector>(
     measurements: &MeasurementChannel,
     app_errors: &AppErrorChannel,
 ) -> AppResult<()> {
-    let change = trainer.begin_change().await.ok_or(AppError::ShuttingDown)?;
-    if let Some(monitor) = heart_rate_monitor.get().await {
-        refuse_in_use(
-            device_id,
-            &monitor.peripheral_id(),
-            DeviceKind::HeartRateMonitor,
-        )?;
-    }
+    let change = trainer
+        .begin_change(device_id)
+        .await
+        .ok_or(AppError::ShuttingDown)?;
+    refuse_in_use(
+        device_id,
+        heart_rate_monitor.get().await.map(|m| m.peripheral_id()),
+        heart_rate_monitor.is_changing_to(device_id),
+        DeviceKind::HeartRateMonitor,
+    )?;
     // It may be the same peripheral, so shut down before connecting.
     replace_trainer(trainer, workout_state, None).await;
 
@@ -185,10 +187,16 @@ pub async fn connect_heart_rate_monitor<C: DeviceConnector>(
     trainer: &Slot<Trainer<C::Peripheral>>,
     measurements: &MeasurementChannel,
 ) -> AppResult<()> {
-    let change = monitor.begin_change().await.ok_or(AppError::ShuttingDown)?;
-    if let Some(trainer) = trainer.get().await {
-        refuse_in_use(device_id, &trainer.peripheral_id(), DeviceKind::Trainer)?;
-    }
+    let change = monitor
+        .begin_change(device_id)
+        .await
+        .ok_or(AppError::ShuttingDown)?;
+    refuse_in_use(
+        device_id,
+        trainer.get().await.map(|t| t.peripheral_id()),
+        trainer.is_changing_to(device_id),
+        DeviceKind::Trainer,
+    )?;
     // It may be the same peripheral, so shut down before connecting.
     replace_heart_rate_monitor(monitor, None).await;
 
@@ -208,14 +216,17 @@ pub async fn connect_heart_rate_monitor<C: DeviceConnector>(
 
 /**
  * Refuses to connect `device_id` when it is the peripheral `in_use`, which the app uses as
- * `kind`. Connecting it as the other kind would find the wrong service and disconnect it.
+ * `kind`, or the other kind is `connecting` to it. Connecting it as the other kind would find
+ * the wrong service and disconnect it. The caller began its own change first, so of two
+ * connects to one device as both kinds at once, at least one sees the other.
  */
 fn refuse_in_use(
     device_id: &str,
-    in_use: &impl std::fmt::Display,
+    in_use: Option<impl std::fmt::Display>,
+    connecting: bool,
     kind: DeviceKind,
 ) -> AppResult<()> {
-    if in_use.to_string() == device_id {
+    if connecting || in_use.is_some_and(|id| id.to_string() == device_id) {
         return Err(AppError::DeviceInUse(kind));
     }
     Ok(())
@@ -644,6 +655,46 @@ mod tests {
             assert!(trainers.get().await.unwrap().has_control());
             assert_eq!(hrm.count(&Call::Disconnect), 0);
             assert!(monitors.get().await.unwrap().is_connected_to(&"fake-hrm"));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_still_connecting_as_one_kind_is_refused_as_the_other() {
+        guard(async {
+            let device = FakePeripheral::new().with_control_point_responder();
+            device.set_connect(ConnectBehaviour::Hang);
+            let connector = FakeConnector::new(&device);
+            let (trainers, monitors) = (Slot::default(), Slot::default());
+            let workout_state = WorkoutState::default();
+            let as_monitor = async {
+                until(|| device.count(&Call::Connect) == 1).await;
+                let refused =
+                    connect_monitor_to("fake-trainer", &connector, &monitors, &trainers).await;
+                device.release_connect();
+                refused
+            };
+
+            let (as_trainer, as_monitor) = tokio::join!(
+                connect_trainer_to(
+                    "fake-trainer",
+                    &connector,
+                    &trainers,
+                    &monitors,
+                    &workout_state
+                ),
+                as_monitor
+            );
+
+            assert!(
+                matches!(as_monitor, Err(AppError::DeviceInUse(DeviceKind::Trainer))),
+                "{as_monitor:?}"
+            );
+            as_trainer.unwrap();
+            assert_eq!(device.count(&Call::Connect), 1);
+            assert_eq!(device.count(&Call::Disconnect), 0);
+            assert!(monitors.get().await.is_none());
+            assert!(trainers.get().await.unwrap().has_control());
         })
         .await;
     }

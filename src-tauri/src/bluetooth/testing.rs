@@ -71,6 +71,14 @@ impl FakeDeviceEvents {
         }
     }
 
+    /**
+     * Ends the events the way an adapter's stream ending does: the listener's channel closes.
+     * The scan isn't stopped; that takes a `stop_listening`.
+     */
+    pub fn end_events(&self) {
+        self.state().listener = None;
+    }
+
     pub fn is_listening(&self) -> bool {
         self.state().listening
     }
