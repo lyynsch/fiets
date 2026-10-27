@@ -353,7 +353,8 @@ impl DeviceContext {
 
     /**
      * Sets `status` to the adapter's state, and starts a task that keeps it up to date until
-     * the next call. The adapter stops scanning when Bluetooth is switched off, so when it
+     * the next call: from the adapter's events, and by reading it again every
+     * `REFRESH_INTERVAL` for changes without one (an unplugged adapter). The adapter stops scanning when Bluetooth is switched off, so when it
      * comes back on, the task starts the scan again if discovery or `get_devices` still
      * scans. Without the adapter's event stream the state would go stale, and a stale `Off`
      * would block every command, so the status is `Unknown` then.
@@ -389,8 +390,13 @@ impl DeviceContext {
         });
         let central = self.central.clone();
         let scan = self.scan.clone();
+        let context = self.clone();
         tokio::spawn(async move {
-            follow_adapter_state(states, &status, &token, || {
+            let refresh = || {
+                let context = context.clone();
+                async move { context.current_status().await }
+            };
+            follow_adapter_state(states, &status, &token, refresh, || {
                 let central = central.clone();
                 let scan = scan.clone();
                 async move {

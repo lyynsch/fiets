@@ -144,7 +144,9 @@ instead of stalling the producer. Where a dropped message matters, the consumer 
 At startup, setup creates the channels and the emitter tasks, opens the store (which returns at
 once; the file is opened on first use), and starts two one-shot tasks: one that opens and
 migrates the database and recovers recordings an earlier run didn't finish, and one that sets
-up Bluetooth. Their failures become error events; neither holds up the window.
+up Bluetooth, trying again periodically while that fails. Their failures become error events;
+neither holds up the window. Once set up, the Bluetooth status follows the adapter's events
+and is read again periodically, for changes that send none.
 
 On exit, the exit hook waits a bounded time for an orderly shutdown: close the device slots to
 new connects (waiting briefly for one in progress, which then shuts its device down instead of
