@@ -249,8 +249,10 @@ The protocol is the `velo-ftms` crate (`crates/velo-ftms/src/`, Tauri-free). FTM
   `control_point.rs`. `ControlPointClient` (`control_point_client.rs`) implements the
   "send and await response" pattern and tracks control. `FitnessMachineService` wires it to BLE
   (`BleControlPoint`) and routes indications/status to it.
-- Feature and Supported Power Range: parsed in `feature.rs`, read by `RideController` on
-  `initialize`, which clamps power targets to the range (`PowerLimits`).
+- Feature, Supported Power Range and Supported Resistance Level Range: parsed in
+  `feature.rs`, read by `RideController` on `initialize` (`TargetLimits`), which clamps power
+  targets to the power range and releases a resistance trainer to the lowest level of its
+  range.
 - Heart Rate Service: `heart_rate.rs` (measurement parser) and `heart_rate_service.rs`
   (`HeartRateService`: subscribes on every link and publishes measurements). The app's
   `HeartRateMonitor` (`src-tauri/src/ride/`) uses it.
@@ -267,6 +269,6 @@ The protocol is the `velo-ftms` crate (`crates/velo-ftms/src/`, Tauri-free). FTM
 
 ## Known deviations in the current code
 
-Remaining gaps (only power targets checked against Feature / Supported Range, nothing verified
-on real hardware yet, ...) are listed in `KNOWN_ISSUES.md` under "Bluetooth / FTMS spec deviations".
+Remaining gaps (speed, incline and cadence commands unchecked, though nothing sends them;
+nothing verified on real hardware yet, ...) are listed in `KNOWN_ISSUES.md` under "Bluetooth / FTMS spec deviations".
 Check that list before changing BLE code, and update it when you fix or find a deviation.

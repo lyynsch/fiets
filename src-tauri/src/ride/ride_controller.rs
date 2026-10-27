@@ -5,7 +5,7 @@ use tokio::sync::RwLock;
 use velo_ftms::{
     connectivity::ConnectionError,
     control_point::{ControlPointCommand, ControlPointError},
-    feature::{FitnessMachineFeatures, SupportedPowerRange},
+    feature::{FitnessMachineFeatures, SupportedPowerRange, SupportedResistanceRange},
     fitness_machine_service::FitnessMachineService,
     gatt::GattPeripheral,
 };
@@ -45,17 +45,19 @@ pub enum RideControllerError {
 pub struct RideController<P: GattPeripheral = Peripheral> {
     fitness_machine_service: FitnessMachineService<P>,
     is_initialized: RwLock<bool>,
-    power_limits: RwLock<PowerLimits>,
+    limits: RwLock<TargetLimits>,
 }
 
 /**
- * What the trainer reported about power targets. A field is None if it couldn't be read, and
- * targets are sent unchecked then. The trainer rejects them if they don't fit.
+ * What the trainer reported about the targets Velo sets: power, and the resistance level it
+ * releases to. A field is None if it couldn't be read (or doesn't apply), and targets are sent
+ * unchecked then. The trainer rejects them if they don't fit.
  */
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-struct PowerLimits {
+struct TargetLimits {
     features: Option<FitnessMachineFeatures>,
-    range: Option<SupportedPowerRange>,
+    power_range: Option<SupportedPowerRange>,
+    resistance_range: Option<SupportedResistanceRange>,
 }
 
 impl RideControllerError {
@@ -81,7 +83,7 @@ impl<P: GattPeripheral> RideController<P> {
         RideController {
             fitness_machine_service: fms,
             is_initialized: RwLock::new(false),
-            power_limits: RwLock::new(PowerLimits::default()),
+            limits: RwLock::new(TargetLimits::default()),
         }
     }
 
@@ -94,7 +96,7 @@ impl<P: GattPeripheral> RideController<P> {
             return Err(e.into());
         }
 
-        *self.power_limits.write().await = read_power_limits(fms).await;
+        *self.limits.write().await = read_target_limits(fms).await;
 
         let mut is_initialized = self.is_initialized.write().await;
         *is_initialized = true;
@@ -105,7 +107,7 @@ impl<P: GattPeripheral> RideController<P> {
      * Sets the target power, clamped to the trainer's supported power range.
      */
     pub async fn set_target_power(&self, target_value: u16) -> Result<(), RideControllerError> {
-        let power = self.power_limits.read().await.target(target_value)?;
+        let power = self.limits.read().await.target(target_value)?;
         if i32::from(power) != i32::from(target_value) {
             log::debug!(target: &LOGGER_TARGET, "Target power {target_value} W adjusted to {power} W");
         }
@@ -143,7 +145,7 @@ impl<P: GattPeripheral> TrainerControl for RideController<P> {
         match target {
             Target::Power(watts) => self.set_target_power(watts).await,
             Target::Free => {
-                let command = release_command(&*self.power_limits.read().await);
+                let command = release_command(&*self.limits.read().await);
                 log::debug!(target: &LOGGER_TARGET, "Releasing the power target with {command:?}");
                 self.send_command(command).await
             }
@@ -156,21 +158,28 @@ impl<P: GattPeripheral> TrainerControl for RideController<P> {
  * that clears a target, and Reset would revoke control, so in this order:
  * 1. a flat road in simulation mode, also when the features are unknown, since practically
  *    every FTMS smart trainer supports it;
- * 2. the lowest resistance level the parameter can express;
+ * 2. the lowest resistance level of the Supported Resistance Level Range that the parameter
+ *    can express (0 if the range is unknown);
  * 3. a power target at the minimum of the supported range (0 W if unknown).
  */
-fn release_command(limits: &PowerLimits) -> ControlPointCommand {
-    match limits.features {
-        None => FLAT_ROAD,
-        Some(features) if features.supports_simulation() => FLAT_ROAD,
-        Some(features) if features.supports_resistance_target() => {
-            ControlPointCommand::SetTargetResistance(0)
+fn release_command(limits: &TargetLimits) -> ControlPointCommand {
+    let lowest_resistance = match limits.resistance_range {
+        Some(range) => range.lowest_settable(),
+        None => Some(0),
+    };
+    match (limits.features, lowest_resistance) {
+        (None, _) => FLAT_ROAD,
+        (Some(features), _) if features.supports_simulation() => FLAT_ROAD,
+        (Some(features), Some(level)) if features.supports_resistance_target() => {
+            ControlPointCommand::SetTargetResistance(level)
         }
-        Some(_) => ControlPointCommand::SetTargetPower(limits.range.map_or(0, |range| range.min)),
+        (Some(_), _) => {
+            ControlPointCommand::SetTargetPower(limits.power_range.map_or(0, |range| range.min))
+        }
     }
 }
 
-impl PowerLimits {
+impl TargetLimits {
     /**
      * The power to send for a target of `watts`.
      */
@@ -182,7 +191,7 @@ impl PowerLimits {
             return Err(RideControllerError::PowerTargetUnsupported);
         }
 
-        match self.range {
+        match self.power_range {
             Some(range) => Ok(range.clamp(watts)),
             None => i16::try_from(watts).map_err(|_| RideControllerError::PowerOutOfRange(watts)),
         }
@@ -190,10 +199,11 @@ impl PowerLimits {
 }
 
 /**
- * Reads the Feature and Supported Power Range characteristics. Failures are logged, and the
- * limit stays unknown.
+ * Reads the Feature characteristic, then the Supported Power Range and Supported Resistance
+ * Level Range of the targets it supports (each is only there then, §4.14). Failures are
+ * logged, and the limit stays unknown.
  */
-async fn read_power_limits<P: GattPeripheral>(fms: &FitnessMachineService<P>) -> PowerLimits {
+async fn read_target_limits<P: GattPeripheral>(fms: &FitnessMachineService<P>) -> TargetLimits {
     let features = match fms.read_features().await {
         Ok(features) => Some(features),
         Err(e) => {
@@ -201,33 +211,83 @@ async fn read_power_limits<P: GattPeripheral>(fms: &FitnessMachineService<P>) ->
             None
         }
     };
+    let supports =
+        |target: fn(&FitnessMachineFeatures) -> bool| features.is_none_or(|f| target(&f));
 
-    // Only exposed if power targets are supported (§4.14).
-    if features.is_some_and(|features| !features.supports_power_target()) {
+    let power_range = if supports(FitnessMachineFeatures::supports_power_target) {
+        match fms.read_supported_power_range().await {
+            Ok(range) => {
+                log::info!(target: &LOGGER_TARGET, "Supported power range: {range:?}");
+                Some(range)
+            }
+            Err(e) => {
+                log::warn!(target: &LOGGER_TARGET, "Could not read the supported power range: {e}");
+                None
+            }
+        }
+    } else {
         log::warn!(target: &LOGGER_TARGET, "The trainer does not support target power");
-        return PowerLimits {
-            features,
-            range: None,
-        };
-    }
-
-    let range = match fms.read_supported_power_range().await {
-        Ok(range) => {
-            log::info!(target: &LOGGER_TARGET, "Supported power range: {range:?}");
-            Some(range)
-        }
-        Err(e) => {
-            log::warn!(target: &LOGGER_TARGET, "Could not read the supported power range: {e}");
-            None
-        }
+        None
     };
 
-    PowerLimits { features, range }
+    // Only needed to release to the lowest resistance (`release_command`).
+    let resistance_range = if features.is_some_and(|f| f.supports_resistance_target()) {
+        match fms.read_supported_resistance_range().await {
+            Ok(range) => {
+                log::info!(target: &LOGGER_TARGET, "Supported resistance range: {range:?}");
+                Some(range)
+            }
+            Err(e) => {
+                log::warn!(target: &LOGGER_TARGET, "Could not read the supported resistance range: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    TargetLimits {
+        features,
+        power_range,
+        resistance_range,
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use velo_ftms::testing::{fitness_machine_service, Call, FakePeripheral};
+    use velo_ftms::uuids::{
+        FMC_CONTROL_POINT_UUID, FMC_FEATURES_UUID, FMC_SUPPORTED_POWER_RANGE_UUID,
+        FMC_SUPPORTED_RESISTANCE_RANGE_UUID,
+    };
+
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn releases_a_resistance_trainer_to_the_lowest_level_it_reported() {
+        let peripheral = FakePeripheral::new().with_control_point_responder();
+        // Resistance and power targets, no simulation.
+        peripheral.set_value(FMC_FEATURES_UUID, &[0, 0, 0, 0, 0x0C, 0, 0, 0]);
+        peripheral.set_value(FMC_SUPPORTED_POWER_RANGE_UUID, &[0, 0, 0xE8, 0x03, 1, 0]);
+        // -2.5 to 20.0, in steps of 1.0
+        peripheral.set_value(
+            FMC_SUPPORTED_RESISTANCE_RANGE_UUID,
+            &[0xE7, 0xFF, 0xC8, 0, 10, 0],
+        );
+        let fms =
+            FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
+        let controller = RideController::new(fms);
+        controller.initialize().await.unwrap();
+
+        controller.apply(Target::Free).await.unwrap();
+
+        assert_eq!(
+            peripheral.count(&Call::Write(FMC_CONTROL_POINT_UUID, vec![0x04, 5])),
+            1,
+            "{:?}",
+            peripheral.calls()
+        );
+    }
 
     const POWER_TARGET: FitnessMachineFeatures = FitnessMachineFeatures {
         machine_features: 0,
@@ -248,9 +308,10 @@ mod tests {
 
     #[test]
     fn clamps_to_the_supported_range() {
-        let limits = PowerLimits {
+        let limits = TargetLimits {
             features: Some(POWER_TARGET),
-            range: Some(RANGE),
+            power_range: Some(RANGE),
+            resistance_range: None,
         };
 
         assert_eq!(limits.target(0).unwrap(), 25);
@@ -260,9 +321,10 @@ mod tests {
 
     #[test]
     fn rejects_power_without_the_power_target_feature() {
-        let limits = PowerLimits {
+        let limits = TargetLimits {
             features: Some(NO_POWER_TARGET),
-            range: Some(RANGE),
+            power_range: Some(RANGE),
+            resistance_range: None,
         };
 
         assert!(matches!(
@@ -273,7 +335,7 @@ mod tests {
 
     #[test]
     fn sends_power_unchecked_without_limits() {
-        let limits = PowerLimits::default();
+        let limits = TargetLimits::default();
 
         assert_eq!(limits.target(3000).unwrap(), 3000);
         assert!(matches!(
@@ -284,9 +346,10 @@ mod tests {
 
     #[test]
     fn release_prefers_a_flat_road() {
-        let limits = PowerLimits {
+        let limits = TargetLimits {
             features: Some(features(SIMULATION | RESISTANCE | POWER)),
-            range: Some(RANGE),
+            power_range: Some(RANGE),
+            resistance_range: None,
         };
 
         assert_eq!(release_command(&limits), FLAT_ROAD);
@@ -294,14 +357,15 @@ mod tests {
 
     #[test]
     fn release_assumes_simulation_when_features_are_unknown() {
-        assert_eq!(release_command(&PowerLimits::default()), FLAT_ROAD);
+        assert_eq!(release_command(&TargetLimits::default()), FLAT_ROAD);
     }
 
     #[test]
     fn release_falls_back_to_the_lowest_resistance() {
-        let limits = PowerLimits {
+        let limits = TargetLimits {
             features: Some(features(RESISTANCE | POWER)),
-            range: Some(RANGE),
+            power_range: Some(RANGE),
+            resistance_range: None,
         };
 
         assert_eq!(
@@ -311,14 +375,43 @@ mod tests {
     }
 
     #[test]
-    fn release_falls_back_to_the_minimum_power() {
-        let with_range = PowerLimits {
-            features: Some(features(POWER)),
-            range: Some(RANGE),
+    fn release_uses_the_lowest_resistance_of_the_supported_range() {
+        let limits = |min, max| TargetLimits {
+            features: Some(features(RESISTANCE | POWER)),
+            power_range: Some(RANGE),
+            resistance_range: Some(SupportedResistanceRange {
+                min,
+                max,
+                increment: 10,
+            }),
         };
-        let without_range = PowerLimits {
+
+        assert_eq!(
+            release_command(&limits(-25, 200)),
+            ControlPointCommand::SetTargetResistance(5)
+        );
+        assert_eq!(
+            release_command(&limits(30, 200)),
+            ControlPointCommand::SetTargetResistance(30)
+        );
+        assert_eq!(
+            release_command(&limits(300, 400)),
+            ControlPointCommand::SetTargetPower(25),
+            "no level the parameter can express: the minimum power instead"
+        );
+    }
+
+    #[test]
+    fn release_falls_back_to_the_minimum_power() {
+        let with_range = TargetLimits {
+            features: Some(features(POWER)),
+            power_range: Some(RANGE),
+            resistance_range: None,
+        };
+        let without_range = TargetLimits {
             features: Some(features(0)),
-            range: None,
+            power_range: None,
+            resistance_range: None,
         };
 
         assert_eq!(
@@ -341,7 +434,11 @@ mod tests {
                 .fold(0, |acc, (_, bit)| acc | bit);
             for features in [None, Some(features(target_setting_features))] {
                 for range in [None, Some(RANGE)] {
-                    let command = release_command(&PowerLimits { features, range });
+                    let command = release_command(&TargetLimits {
+                        features,
+                        power_range: range,
+                        resistance_range: None,
+                    });
 
                     assert_ne!(command, ControlPointCommand::Reset);
                     assert_ne!(command, ControlPointCommand::RequestControl);
@@ -374,9 +471,10 @@ mod tests {
 
     #[test]
     fn unknown_features_still_use_the_range() {
-        let limits = PowerLimits {
+        let limits = TargetLimits {
             features: None,
-            range: Some(RANGE),
+            power_range: Some(RANGE),
+            resistance_range: None,
         };
 
         assert_eq!(limits.target(1500).unwrap(), 1000);
