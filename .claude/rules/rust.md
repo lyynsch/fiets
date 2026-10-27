@@ -40,7 +40,8 @@ paths:
 - Crate items are `pub` API now, so the compiler no longer warns about unused `pub` items in
   them. Delete what the app stops using.
 - Commands go in `commands/<area>.rs` and stay thin. Logic that combines several services
-  (setting up or replacing the trainer) goes in `app/session.rs`.
+  (setting up or replacing the trainer) goes in `app/session/`, in the file for its area
+  (`devices.rs`, `workouts.rs`, `shutdown.rs`).
 
 ## Errors
 

@@ -1,0 +1,290 @@
+//! The workouts: importing and selecting them, starting and stopping the running one.
+
+use std::path::Path;
+
+use velo_ftms::gatt::GattPeripheral;
+use velo_store::workout_library::{LibraryEntry, LibraryWorkout, WorkoutId, WorkoutLibrary};
+use velo_workout::recorder::RecordingJournal;
+use velo_workout::workout_parser::{Workout, WorkoutParser, WorkoutParserError};
+
+use crate::{
+    app::{error::AppResult, state::Slot},
+    ride::{
+        recordings::Recordings,
+        trainer::Trainer,
+        workout::{Selection, WorkoutState, WorkoutTrainer},
+    },
+};
+
+const LOGGER_TARGET: &str = "Session";
+
+/**
+ * Starts the selected workout on the current trainer, recorded in `recordings`. The trainer slot
+ * is held meanwhile, so a `replace_trainer` either happens first (the workout runs on the new
+ * trainer, or fails without one) or stops this workout. The workout starts whether or not the
+ * database works.
+ */
+pub async fn start_workout<P: GattPeripheral, J: RecordingJournal>(
+    ftp: u16,
+    workout_state: &WorkoutState,
+    trainer: &Slot<Trainer<P>>,
+    recordings: &Recordings<J>,
+) -> AppResult<()> {
+    let trainer = trainer.read().await;
+    let trainer = trainer.as_ref().map(WorkoutTrainer::from);
+    workout_state.start(ftp, trainer, recordings).await?;
+    Ok(())
+}
+
+/**
+ * Adds a workout file to the library, or finds it there from an earlier import. The file is
+ * read once: the parser and the library get the same bytes, so the library recognizes the file
+ * by exactly what was parsed. A file that doesn't parse isn't stored. Without a `<name>` the
+ * workout is named after the file.
+ */
+pub async fn import_workout(file: &Path, library: &WorkoutLibrary) -> AppResult<LibraryEntry> {
+    let xml = tokio::fs::read_to_string(file)
+        .await
+        .map_err(WorkoutParserError::from)?;
+    let file_name = file
+        .file_stem()
+        .map_or_else(|| "Workout".into(), |stem| stem.to_string_lossy());
+    let workout = WorkoutParser::new().parse(&xml, &file_name)?;
+
+    let entry = library.import(xml.as_bytes(), &workout).await?;
+    log::info!(target: &LOGGER_TARGET, "Imported {} as workout {}", file.display(), entry.id.0);
+    Ok(entry)
+}
+
+/**
+ * Makes a library workout the one the next start runs, and returns it. Rejected while a
+ * workout is running.
+ */
+pub async fn select_workout(
+    id: WorkoutId,
+    library: &WorkoutLibrary,
+    workout_state: &WorkoutState,
+) -> AppResult<LibraryWorkout> {
+    let workout = library.get(id).await?;
+    let selection = Selection {
+        library_id: Some(id.0),
+        workout: Workout {
+            name: workout.entry.name.clone(),
+            blocks: workout.blocks.clone(),
+        },
+    };
+    workout_state.select(selection).await?;
+    Ok(workout)
+}
+
+/**
+ * Stops the running workout, if any. It sets targets on the current trainer, so this has to
+ * happen before the trainer is replaced.
+ */
+pub async fn stop_running_workout(workout_state: &WorkoutState) {
+    let handle = workout_state.take_running().await;
+    if let Some(handle) = handle {
+        log::info!(target: &LOGGER_TARGET, "Stopping the running workout.");
+        handle.stop().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::sync::{broadcast, mpsc};
+    use tokio::time::sleep;
+    use velo_ftms::testing::FakePeripheral;
+    use velo_ftms::uuids::FMC_INDOOR_BIKE_DATA_UUID;
+    use velo_workout::{
+        runner::Phase,
+        testing::{MemoryJournal, RecordingSink},
+    };
+
+    use super::*;
+    use crate::app::channels::{AppErrorChannel, MeasurementChannel};
+    use crate::app::error::AppError;
+    use crate::app::session::{connect_trainer, replace_trainer, testing::*};
+    use crate::ride::workout::WorkoutError;
+
+    const SAMPLE: &str = include_str!("../../../../assets/workouts/sample.xml");
+
+    #[tokio::test]
+    async fn importing_a_file_adds_it_to_the_library_once() {
+        let (dir, library) = library();
+        let file = workout_file(&dir, "sweet-spot.zwo", SAMPLE);
+
+        let first = import_workout(&file, &library).await.unwrap();
+        let again = import_workout(&file, &library).await.unwrap();
+
+        assert_eq!(first.name, "sweet-spot", "the sample has an empty <name/>");
+        assert_eq!(again, first);
+        assert_eq!(library.list().await.unwrap(), vec![first]);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_does_not_parse_is_not_stored() {
+        let (dir, library) = library();
+        let file = workout_file(&dir, "broken.zwo", "<workout_file><workout>");
+
+        let error = import_workout(&file, &library).await.unwrap_err();
+
+        assert_eq!(error.kind(), "workoutParser");
+        assert!(library.list().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_missing_file_is_a_read_error() {
+        let (dir, library) = library();
+
+        let error = import_workout(&dir.path().join("gone.zwo"), &library)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            AppError::WorkoutParser(WorkoutParserError::ReadFailed(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_selected_workout_is_the_one_the_next_start_runs() {
+        let (dir, library) = library();
+        let entry = import_workout(&workout_file(&dir, "sample.zwo", SAMPLE), &library)
+            .await
+            .unwrap();
+        let workout_state = WorkoutState::default();
+
+        let selected = select_workout(entry.id, &library, &workout_state)
+            .await
+            .unwrap();
+
+        assert_eq!(selected.entry, entry);
+        assert_eq!(selected.blocks.len(), 9);
+        assert!(
+            matches!(
+                workout_state.start(200, None, &recorder()).await,
+                Err(WorkoutError::NoTrainer)
+            ),
+            "selected, so only the trainer is missing"
+        );
+    }
+
+    #[tokio::test]
+    async fn selecting_a_workout_that_is_gone_keeps_the_selection() {
+        let (_dir, library) = library();
+        let workout_state = selected_workout().await;
+
+        let error = select_workout(WorkoutId(7), &library, &workout_state)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.kind(), "storage");
+        assert!(matches!(
+            workout_state.start(200, None, &recorder()).await,
+            Err(WorkoutError::NoTrainer)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_the_running_workout_stops_it_and_clears_it() {
+        guard(async {
+            let (workout_state, status) = running_workout(RecordingSink::new()).await;
+
+            stop_running_workout(&workout_state).await;
+
+            assert_eq!(status.borrow().phase, Phase::Stopped);
+            assert!(workout_state.take_running().await.is_none());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_workout_starts_on_the_current_trainer() {
+        guard(async {
+            let peripheral = FakePeripheral::new().with_control_point_responder();
+            let slot = slot_with(&peripheral).await;
+            let workout_state = selected_workout().await;
+
+            start_workout(200, &workout_state, &slot, &recorder())
+                .await
+                .unwrap();
+
+            until(|| peripheral.count(&set_power_200()) == 1).await;
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_workout_started_on_a_trainer_being_replaced_is_stopped() {
+        guard(async {
+            let peripheral = FakePeripheral::new().with_control_point_responder();
+            let slot = slot_with(&peripheral).await;
+            let workout_state = selected_workout().await;
+            // What `start_workout` holds: the trainer it read from the slot.
+            let read_trainer = slot.read().await;
+            let start_on_it = async {
+                // The replace below is waiting for the slot by now.
+                sleep(Duration::from_millis(10)).await;
+                let trainer = read_trainer.as_ref().map(WorkoutTrainer::from);
+                workout_state
+                    .start(200, trainer, &recorder())
+                    .await
+                    .unwrap();
+                drop(read_trainer);
+            };
+
+            tokio::join!(replace_trainer(&slot, &workout_state, None), start_on_it);
+
+            assert!(workout_state.take_running().await.is_none());
+            assert!(slot.get().await.is_none());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connected_trainer_s_measurements_are_recorded() {
+        guard(async {
+            let peripheral = FakePeripheral::new().with_control_point_responder();
+            let slot = Slot::default();
+            let workout_state = selected_workout().await;
+            let measurements = MeasurementChannel {
+                sender: broadcast::channel(16).0,
+            };
+            let app_errors = AppErrorChannel {
+                sender: mpsc::channel(8).0,
+            };
+            let connector = FakeConnector::new(&peripheral);
+            connect_trainer(
+                "fake-trainer",
+                &connector,
+                &slot,
+                &workout_state,
+                &measurements,
+                &app_errors,
+            )
+            .await
+            .unwrap();
+            let journal = MemoryJournal::new();
+            let recorder = recorder_of(journal.clone(), measurements.sender.clone());
+            start_workout(200, &workout_state, &slot, &recorder)
+                .await
+                .unwrap();
+
+            // More Data 0, speed 10 km/h, power 180 W
+            peripheral.notify(
+                FMC_INDOOR_BIKE_DATA_UUID,
+                &[0x40, 0x00, 0xE8, 0x03, 0xB4, 0x00],
+            );
+            sleep(Duration::from_secs(1)).await;
+            workout_state.stop().await.unwrap();
+            recorder.finished(Duration::from_secs(5)).await;
+
+            let ids = journal.recording_ids();
+            let record = journal.record(&ids[0]).unwrap();
+            assert_eq!(record.recording.series.power_w.values(), [180]);
+        })
+        .await;
+    }
+}

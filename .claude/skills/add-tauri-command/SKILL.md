@@ -27,7 +27,7 @@ compile error.
    - If it needs a service, take `State<'_, T>`. Services that can be missing (Bluetooth,
      the trainer) are `Slot<T>`s (`app/state.rs`): `slot.get().await.ok_or(AppError::NoTrainer)?`.
    - Keep it thin. Logic that combines several services (setting up or replacing the trainer)
-     goes in `app/session.rs`.
+     goes in `app/session/` (`devices.rs`, `workouts.rs` or `shutdown.rs`).
 2. **Argument and return types** go in `src-tauri/src/ipc/<area>.rs`, the only code that uses
    serde: derive `Serialize` (or `Deserialize`, for an argument) with
    `#[serde(rename_all = "camelCase")]`, and convert from the domain type with an explicit
