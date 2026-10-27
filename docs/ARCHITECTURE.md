@@ -16,8 +16,9 @@ Known bugs are tracked in [`../KNOWN_ISSUES.md`](../KNOWN_ISSUES.md). BLE protoc
 5. [Async runtime and tasks](#async-runtime-and-tasks)
 6. [Channels and events](#channels-and-events)
 7. [Data flows](#data-flows)
-8. [Error handling](#error-handling)
-9. [IPC surface](#ipc-surface)
+8. [Database](#database)
+9. [Error handling](#error-handling)
+10. [IPC surface](#ipc-surface)
 
 ## Overview
 
@@ -214,7 +215,7 @@ crates/velo-workout/src/  workouts, Tauri-free and BLE-free
                           as a RecordFallback it keeps what it gets, also while failing)
 
 crates/velo-store/src/    the local SQLite database, Tauri-free and BLE-free; the only code that
-                          knows SQL (plan: docs/DATABASE_PLAN.md)
+                          knows SQL (why it is built this way: the Database section below)
   lib.rs                  Store: open (returns at once), unavailable (no folder for the file),
                           schema_version
   database.rs             Database (private): the `velo-db` worker thread owns the only
@@ -819,6 +820,48 @@ job. The command logic lives in `WorkoutState` (`ride/workout.rs`: `select`, `st
 `WorkoutError`, including its own `NoTrainer`, since `ride/` can't use `AppError`. `From<WorkoutError>`
 (`app/error.rs`) maps that one to `AppError::NoTrainer`, so the frontend gets `noTrainer`. Runner tests use a
 recording sink under paused tokio time.
+
+## Database
+
+`velo-store` keeps the workout library, the rider's profile and the completed workouts in one
+SQLite file in the app data folder (`velo.db`, `velo-dev.db` in debug builds). Its modules are
+under [Modules](#modules) and a recording's way into it under [Workout](#workout). This section
+keeps why it is built this way and what it protects against.
+
+A database problem never panics or exits the app, and never holds a workout up: the error is
+reported, the ride goes on, and the call is repeated. If the app dies anyway, the recording up
+to the last flush survives, so a hard kill loses about the last second.
+
+### Decisions
+
+| Question | Decision | Why |
+|---|---|---|
+| Driver | `rusqlite` with `bundled` | SQLite is compiled in, so every platform, mobile included, runs the same version without a system library (needs Rust 1.89). `sqlx` runs its SQLite driver on a thread anyway and needs macros or an offline setup and many more dependencies. `tauri-plugin-sql` runs SQL from the frontend, which spreads database access through the code. |
+| Connections | One, owned by the `velo-db` worker thread | SQLite has a single writer anyway, and every access goes through one place. |
+| Migrations | Hand-written, tracked with `PRAGMA user_version` | `rusqlite_migration` 2.6 needs Rust 1.95 and rusqlite 0.40, not our 0.41. Ours is about 40 lines and takes a backup (`VACUUM INTO`) before migrating. |
+| Stored format | JSON beside a `format_version` column | `serde_json` was already a dependency, the data stays readable, and a one-hour ride is about 150 to 200 KB. |
+| Three representations | A domain type, a storage DTO and an IPC DTO for the same data | The frontend never sees a storage DTO, and domain types carry no storage serde attributes, so neither the code nor the IPC contract can change a stored format by accident. (IPC still sends some domain types as they are; see "Structure" in `KNOWN_ISSUES.md`.) |
+| Duplicate imports | `source_hash`: SHA-256 of the file's bytes | It doesn't change when the workout is renamed or stored in a new format, unlike a key on the name or on the encoded blocks. |
+| Recorded series | Power, cadence, heart rate, speed, distance and target power | An export to Strava, Garmin or intervals.icu needs speed and distance, and they can't be filled in afterwards. |
+| Missing values | `None`, and no point in the series | A recorded 0 W or 0 rpm the trainer never sent is wrong data. |
+| Short recordings | Kept, however short | The rider deletes them from the history. |
+| Riders | One (`user_profile` has only row 1) | Several would be a migration: a `riders` table and a `rider_id` on `completed_workouts`. |
+| A completed workout's name | The name as ridden, kept on rename and delete | It records what happened. `workout_id` still links it to the library (`ON DELETE SET NULL`), and a `LEFT JOIN workouts` could show the current name without a schema change. |
+| Live charts | The recording itself, streamed (`get_live_recording` plus `recording_update`) | Charts built from `indoor_bike_data` and `heart_rate` would lose their history when the page mounts again, and know nothing of pauses or workout time. |
+| Chart time | Workout time (`workoutMs`), computed in Rust | Points line up with the planned blocks, whose offsets are workout time. Storage keeps only `t_ms` and the pauses. |
+
+### What survives a failure
+
+| What happens | What survives |
+|---|---|
+| The database fails during the ride | Everything: the recorder keeps it in memory and calls again (`RetryPolicy::Background` within a call, the recorder's backoff between calls) |
+| A database job panics | Everything: rolled back and repeated |
+| A panic in the recorder, a crash, SIGKILL | The journal up to the last flush (about 1 s lost, `tests/kill.rs`), recovered on the next start |
+| A power cut | Everything up to the last commit (`synchronous=FULL`) |
+| A damaged file | Renamed to `<file>.corrupt-<unix ms>` and reported; a new database takes its place. Never deleted. |
+| A database from a newer Velo, or another program's file | Left as it is; the store is unavailable |
+| A failed migration | The copy taken just before, `<file>.bak-v<N>`; each migration is its own transaction |
+| The database still down at exit | The record, in a fallback file in `<file>.unsaved/`, imported on the next start. If even that can't be written, the journal up to the last flush |
 
 ## Error handling
 

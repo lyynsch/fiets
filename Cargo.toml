@@ -19,7 +19,7 @@ unimplemented = "deny"
 
 # Keep panic = "unwind" (the default) in every profile. velo-store's worker catches a panicking
 # database job with catch_unwind and keeps going, and a spawned task ends alone instead of
-# taking the app down. With "abort" any panic would end the app (see docs/DATABASE_PLAN.md).
+# taking the app down. With "abort" any panic would end the app.
 [profile.dev]
 panic = "unwind"
 

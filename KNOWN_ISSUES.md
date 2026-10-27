@@ -98,10 +98,15 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   With a long recording (a large snapshot) and several updates a second, the snapshot may never
   arrive. Found by reading the code. A fix: keep the updates that come in while the fetch runs
   and apply those after its `lastSeq`, or pass `cancelRefetch: false`.
+- **The live chart doesn't show what comes next.** `RecordingChart`
+  (`src/workout/RecordingChart.tsx`) draws the power, the heart rate and the target the workout
+  has set so far, but not the planned blocks still ahead. The points carry `workoutMs` and the
+  blocks' offsets are workout time, so the blocks can go on the same axis.
 
 ## Database
 
-Plan and the steps still to come: `docs/DATABASE_PLAN.md`.
+Why it is built this way, and what it protects against: the Database section of
+`docs/ARCHITECTURE.md`.
 
 - **An error reported during setup can be lost.** The database check task (`lib.rs`) usually
   finishes within milliseconds of setup, which is likely before the webview has registered its

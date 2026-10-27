@@ -8,8 +8,8 @@ setting target power block by block.
 
 - Backend: Rust in `src-tauri/` (the Tauri app) and three Tauri-free crates in `crates/`:
   `velo-ftms` (FTMS and Heart Rate Service over `btleplug`), `velo-workout` (`roxmltree` parser, plan,
-  runner) and `velo-store` (the local SQLite database over `rusqlite`, see
-  `docs/DATABASE_PLAN.md`). `tokio` async throughout.
+  runner) and `velo-store` (the local SQLite database over `rusqlite`, see the Database
+  section of `docs/ARCHITECTURE.md`). `tokio` async throughout.
 - Frontend: React 18 + TypeScript + Vite in `src/`, Chakra UI v3, TanStack Query, React Router 6
 - Mobile is planned (`#[cfg_attr(mobile, tauri::mobile_entry_point)]` is already in `lib.rs`)
 

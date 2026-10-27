@@ -1,5 +1,5 @@
-//! The local SQLite database: the only code that knows SQL or the stored formats. Plan and
-//! decisions: `docs/DATABASE_PLAN.md`.
+//! The local SQLite database: the only code that knows SQL or the stored formats. Why it is
+//! built this way: the Database section of `docs/ARCHITECTURE.md`.
 
 mod codec;
 mod database;

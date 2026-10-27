@@ -80,7 +80,7 @@ paths:
 
 - Only `velo-store` uses `rusqlite`, SQL or the stored formats (`verify_backend.sh` checks
   the first). The rest of the code gets domain types and `StoreError`, never a connection or
-  a storage DTO. Plan and decisions: `docs/DATABASE_PLAN.md`.
+  a storage DTO. Why it is built this way: the Database section of `docs/ARCHITECTURE.md`.
 - Every access goes through `Database::read`/`write` (`database.rs`): one transaction per
   call, on the `velo-db` worker thread, retried by a `RetryPolicy` (`Interactive` for
   commands, `Background` for the recorder). Don't open a second connection.
@@ -88,7 +88,20 @@ paths:
   through), so make it idempotent: `ON CONFLICT ... DO NOTHING`, an insert-or-update, an
   `UPDATE` of one row.
 - A released migration in `migrations.rs` is never edited. Change the schema by appending a
-  migration with the next version.
+  migration with the next version, and test migrating from a fixture database of every older
+  version. There is only v1 so far, so the first fixture database comes with v2.
+- A stored format is a frozen `mod vN` storage DTO in `codec/`, separate from the domain type:
+  every field and variant has an explicit `rename` (not the Rust name, not camelCase), and
+  structs use `deny_unknown_fields`. A released `vN` is never edited. A change is a new version
+  that the previous one converts into on read; rows aren't rewritten in bulk. Each version has
+  a golden file in `tests/fixtures/` that must keep decoding.
+- The database lives in the app data folder, which the bundle identifier (`dev.ligr` in
+  `tauri.conf.json`) decides. Changing it makes every rider's data look lost unless the old
+  folder is moved along. Debug builds use `velo-dev.db`, so `tauri dev` never migrates the
+  real file.
+- A recording's `distance_m` is the trainer's total as reported, and a trainer may start again
+  from 0 after a reconnect. A ride's distance is the sum of the series' increases, not its last
+  value minus its first.
 - Test against real SQLite files in a temp dir and in real time, not under paused tokio time.
 
 ## IPC types
