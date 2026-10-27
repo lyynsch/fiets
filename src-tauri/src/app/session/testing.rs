@@ -101,11 +101,32 @@ impl DeviceConnector for FakeConnector {
 }
 
 /**
- * `connect_trainer` through `connector`, with channels nobody reads.
+ * `connect_trainer` through `connector`, without a heart rate monitor, with channels nobody
+ * reads.
  */
 pub(crate) async fn connect(
     connector: &FakeConnector,
     trainer: &Slot<Trainer<FakePeripheral>>,
+    workout_state: &WorkoutState,
+) -> AppResult<()> {
+    connect_trainer_to(
+        "fake-trainer",
+        connector,
+        trainer,
+        &Slot::default(),
+        workout_state,
+    )
+    .await
+}
+
+/**
+ * `connect_trainer` to `device_id` through `connector`, with channels nobody reads.
+ */
+pub(crate) async fn connect_trainer_to(
+    device_id: &str,
+    connector: &FakeConnector,
+    trainer: &Slot<Trainer<FakePeripheral>>,
+    monitors: &Slot<HeartRateMonitor<FakePeripheral>>,
     workout_state: &WorkoutState,
 ) -> AppResult<()> {
     let measurements = MeasurementChannel {
@@ -115,9 +136,10 @@ pub(crate) async fn connect(
         sender: mpsc::channel(8).0,
     };
     connect_trainer(
-        "fake-trainer",
+        device_id,
         connector,
         trainer,
+        monitors,
         workout_state,
         &measurements,
         &app_errors,
@@ -126,16 +148,29 @@ pub(crate) async fn connect(
 }
 
 /**
- * `connect_heart_rate_monitor` through `connector`, with a channel nobody reads.
+ * `connect_heart_rate_monitor` through `connector`, without a trainer, with a channel nobody
+ * reads.
  */
 pub(crate) async fn connect_monitor(
     connector: &FakeConnector,
     monitors: &Slot<HeartRateMonitor<FakePeripheral>>,
 ) -> AppResult<()> {
+    connect_monitor_to("fake-hrm", connector, monitors, &Slot::default()).await
+}
+
+/**
+ * `connect_heart_rate_monitor` to `device_id` through `connector`, with a channel nobody reads.
+ */
+pub(crate) async fn connect_monitor_to(
+    device_id: &str,
+    connector: &FakeConnector,
+    monitors: &Slot<HeartRateMonitor<FakePeripheral>>,
+    trainers: &Slot<Trainer<FakePeripheral>>,
+) -> AppResult<()> {
     let measurements = MeasurementChannel {
         sender: broadcast::channel(8).0,
     };
-    connect_heart_rate_monitor("fake-hrm", connector, monitors, &measurements).await
+    connect_heart_rate_monitor(device_id, connector, monitors, trainers, &measurements).await
 }
 
 /**

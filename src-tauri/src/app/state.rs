@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::{watch, RwLock, RwLockReadGuard};
 
@@ -11,6 +12,29 @@ pub struct Slot<T> {
     value: RwLock<Option<T>>,
     // Bumped whenever the value is set or cleared.
     changes: watch::Sender<u64>,
+    // Each change in progress holds it for reading (`begin_change`), `close` takes it for
+    // writing to wait for them.
+    changing: RwLock<()>,
+    // Set by `close`: no change begins after it.
+    closed: AtomicBool,
+}
+
+/**
+ * A change of a slot in progress (`Slot::begin_change`). `Slot::close` waits for it to end.
+ */
+pub struct Change<'a> {
+    _changing: RwLockReadGuard<'a, ()>,
+    closed: &'a AtomicBool,
+}
+
+impl Change<'_> {
+    /**
+     * Whether the slot was closed since the change began. The caller doesn't set what it made
+     * then, and shuts it down instead.
+     */
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
 }
 
 impl<T: Clone> Slot<T> {
@@ -86,6 +110,30 @@ impl<T: Clone> Slot<T> {
         Ok(value)
     }
 
+    /**
+     * Begins a change that takes a while, like connecting a device, so `close` can wait for it.
+     * None once the slot is closed.
+     */
+    pub async fn begin_change(&self) -> Option<Change<'_>> {
+        let changing = self.changing.read().await;
+        if self.closed.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(Change {
+            _changing: changing,
+            closed: &self.closed,
+        })
+    }
+
+    /**
+     * Closes the slot for changes (at exit) and waits for those in progress. No change begins
+     * after it, even if the caller stops waiting. Clearing the slot still works.
+     */
+    pub async fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        drop(self.changing.write().await);
+    }
+
     fn announce_change(&self) {
         self.changes
             .send_modify(|count| *count = count.wrapping_add(1));
@@ -97,6 +145,8 @@ impl<T> Default for Slot<T> {
         Slot {
             value: RwLock::new(None),
             changes: watch::channel(0).0,
+            changing: RwLock::new(()),
+            closed: AtomicBool::new(false),
         }
     }
 }
@@ -171,6 +221,36 @@ mod tests {
 
         assert_eq!(replacing.await.unwrap(), Some(1));
         assert_eq!(reading.await.unwrap(), Some(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_waits_for_a_change_in_progress_and_refuses_later_ones() {
+        let slot = Arc::new(Slot::<u8>::default());
+        let change = slot.begin_change().await.unwrap();
+        let closing = tokio::spawn({
+            let slot = slot.clone();
+            async move { slot.close().await }
+        });
+        sleep(Duration::from_millis(10)).await;
+
+        assert!(change.is_closed());
+        assert!(!closing.is_finished());
+        drop(change);
+        closing.await.unwrap();
+        assert!(slot.begin_change().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_close_that_is_not_awaited_to_the_end_still_refuses_changes() {
+        let slot = Slot::<u8>::default();
+        let change = slot.begin_change().await.unwrap();
+
+        let waited = tokio::time::timeout(Duration::from_secs(1), slot.close()).await;
+        drop(change);
+
+        assert!(waited.is_err());
+        assert!(slot.begin_change().await.is_none());
+        slot.replace(None).await;
     }
 
     #[tokio::test]

@@ -16,7 +16,7 @@ use crate::{
         device_context::{
             disconnect_best_effort, try_create_context, DeviceConnector, DeviceContext,
         },
-        discovery::DeviceDiscovery,
+        discovery::{DeviceDiscovery, DeviceKind},
         error::BluetoothError,
     },
     ride::{
@@ -106,15 +106,26 @@ fn check_usable(status: BluetoothStatus) -> AppResult<()> {
  * first, which also stops the workout, so nothing writes to the trainer while the new one
  * requests control. A device without an FMS, one whose services can't be read, or one whose
  * setup fails, is disconnected again: the trainer slot is the only record of a connection.
+ * The heart rate monitor's device is refused before anything changes, so its link stays up.
+ * A trainer set up after the exit closed the slot is shut down instead (see `shutdown`).
  */
 pub async fn connect_trainer<C: DeviceConnector>(
     device_id: &str,
     connector: &C,
     trainer: &Slot<Trainer<C::Peripheral>>,
+    heart_rate_monitor: &Slot<HeartRateMonitor<C::Peripheral>>,
     workout_state: &WorkoutState,
     measurements: &MeasurementChannel,
     app_errors: &AppErrorChannel,
 ) -> AppResult<()> {
+    let change = trainer.begin_change().await.ok_or(AppError::ShuttingDown)?;
+    if let Some(monitor) = heart_rate_monitor.get().await {
+        refuse_in_use(
+            device_id,
+            &monitor.peripheral_id(),
+            DeviceKind::HeartRateMonitor,
+        )?;
+    }
     // It may be the same peripheral, so shut down before connecting.
     replace_trainer(trainer, workout_state, None).await;
 
@@ -126,6 +137,11 @@ pub async fn connect_trainer<C: DeviceConnector>(
         )
     })
     .await?;
+    if change.is_closed() {
+        log::info!(target: &LOGGER_TARGET, "Exiting, shutting the new trainer down.");
+        new_trainer.shutdown(true).await;
+        return Err(AppError::ShuttingDown);
+    }
     replace_trainer(trainer, workout_state, Some(new_trainer)).await;
     log::debug!(target: &LOGGER_TARGET, "Trainer added to app state.");
     Ok(())
@@ -158,14 +174,21 @@ pub async fn replace_trainer<P: GattPeripheral>(
  * Connects to the device `device_id` and makes it the app's heart rate monitor, replacing the
  * old one. The trainer and the workout aren't affected. A device without a Heart Rate Service,
  * one whose services can't be read, or one that can't be subscribed to, is disconnected again:
- * the slot is the only record of the connection.
+ * the slot is the only record of the connection. The trainer's device is refused before
+ * anything changes, so its link stays up. A monitor set up after the exit closed the slot is
+ * shut down instead (see `shutdown`).
  */
 pub async fn connect_heart_rate_monitor<C: DeviceConnector>(
     device_id: &str,
     connector: &C,
     monitor: &Slot<HeartRateMonitor<C::Peripheral>>,
+    trainer: &Slot<Trainer<C::Peripheral>>,
     measurements: &MeasurementChannel,
 ) -> AppResult<()> {
+    let change = monitor.begin_change().await.ok_or(AppError::ShuttingDown)?;
+    if let Some(trainer) = trainer.get().await {
+        refuse_in_use(device_id, &trainer.peripheral_id(), DeviceKind::Trainer)?;
+    }
     // It may be the same peripheral, so shut down before connecting.
     replace_heart_rate_monitor(monitor, None).await;
 
@@ -173,8 +196,28 @@ pub async fn connect_heart_rate_monitor<C: DeviceConnector>(
         HeartRateMonitor::setup(hrs, measurements.sender.clone())
     })
     .await?;
+    if change.is_closed() {
+        log::info!(target: &LOGGER_TARGET, "Exiting, shutting the new heart rate monitor down.");
+        new_monitor.shutdown(true).await;
+        return Err(AppError::ShuttingDown);
+    }
     replace_heart_rate_monitor(monitor, Some(new_monitor)).await;
     log::debug!(target: &LOGGER_TARGET, "Heart rate monitor added to app state.");
+    Ok(())
+}
+
+/**
+ * Refuses to connect `device_id` when it is the peripheral `in_use`, which the app uses as
+ * `kind`. Connecting it as the other kind would find the wrong service and disconnect it.
+ */
+fn refuse_in_use(
+    device_id: &str,
+    in_use: &impl std::fmt::Display,
+    kind: DeviceKind,
+) -> AppResult<()> {
+    if in_use.to_string() == device_id {
+        return Err(AppError::DeviceInUse(kind));
+    }
     Ok(())
 }
 
@@ -532,6 +575,75 @@ mod tests {
             assert_eq!(old.count(&Call::Disconnect), 1);
             assert_eq!(new.count(&Call::Disconnect), 0);
             assert_eq!(monitors.get().await.unwrap().peripheral_id(), "other-hrm");
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_heart_rate_monitor_s_device_is_refused_as_the_trainer_and_stays_connected() {
+        guard(async {
+            let hrm = FakePeripheral::new().with_id("fake-hrm");
+            let monitors = Slot::default();
+            connect_monitor(&FakeConnector::new(&hrm), &monitors)
+                .await
+                .unwrap();
+            let trainer = FakePeripheral::new().with_control_point_responder();
+            let trainers = slot_with(&trainer).await;
+
+            let result = connect_trainer_to(
+                "fake-hrm",
+                &FakeConnector::new(&hrm).without(FITNESS_MACHINE_SERVICE_UUID),
+                &trainers,
+                &monitors,
+                &WorkoutState::default(),
+            )
+            .await;
+
+            assert!(
+                matches!(
+                    result,
+                    Err(AppError::DeviceInUse(DeviceKind::HeartRateMonitor))
+                ),
+                "{result:?}"
+            );
+            assert_eq!(hrm.count(&Call::Connect), 1);
+            assert_eq!(hrm.count(&Call::Disconnect), 0);
+            assert!(monitors.get().await.unwrap().is_connected_to(&"fake-hrm"));
+            assert_eq!(trainer.count(&Call::Disconnect), 0);
+            assert!(trainers.get().await.unwrap().has_control());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_trainer_s_device_is_refused_as_the_heart_rate_monitor_and_stays_connected() {
+        guard(async {
+            let trainer = FakePeripheral::new()
+                .with_id("fake-trainer")
+                .with_control_point_responder();
+            let trainers = slot_with(&trainer).await;
+            let hrm = FakePeripheral::new().with_id("fake-hrm");
+            let monitors = Slot::default();
+            connect_monitor(&FakeConnector::new(&hrm), &monitors)
+                .await
+                .unwrap();
+
+            let result = connect_monitor_to(
+                "fake-trainer",
+                &FakeConnector::new(&trainer),
+                &monitors,
+                &trainers,
+            )
+            .await;
+
+            assert!(
+                matches!(result, Err(AppError::DeviceInUse(DeviceKind::Trainer))),
+                "{result:?}"
+            );
+            assert_eq!(trainer.count(&Call::Disconnect), 0);
+            assert!(trainers.get().await.unwrap().has_control());
+            assert_eq!(hrm.count(&Call::Disconnect), 0);
+            assert!(monitors.get().await.unwrap().is_connected_to(&"fake-hrm"));
         })
         .await;
     }
