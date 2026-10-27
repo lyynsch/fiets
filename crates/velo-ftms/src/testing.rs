@@ -17,7 +17,7 @@ use super::gatt::{GattPeripheral, NotificationStream};
 use super::uuids::{
     FITNESS_MACHINE_SERVICE_UUID, FMC_CONTROL_POINT_UUID, FMC_FEATURES_UUID,
     FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID, FMC_SUPPORTED_POWER_RANGE_UUID,
-    HEART_RATE_SERVICE_UUID, HRC_MEASUREMENT_UUID,
+    FMC_SUPPORTED_RESISTANCE_RANGE_UUID, HEART_RATE_SERVICE_UUID, HRC_MEASUREMENT_UUID,
 };
 
 /**
@@ -505,6 +505,7 @@ pub fn fitness_machine_service() -> Service {
             characteristic(FMC_FEATURES_UUID, CharPropFlags::READ),
             characteristic(FMC_INDOOR_BIKE_DATA_UUID, CharPropFlags::NOTIFY),
             characteristic(FMC_SUPPORTED_POWER_RANGE_UUID, CharPropFlags::READ),
+            characteristic(FMC_SUPPORTED_RESISTANCE_RANGE_UUID, CharPropFlags::READ),
             characteristic(
                 FMC_CONTROL_POINT_UUID,
                 CharPropFlags::WRITE | CharPropFlags::INDICATE,

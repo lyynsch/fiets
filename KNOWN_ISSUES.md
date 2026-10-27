@@ -15,12 +15,13 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   spec and is tested against byte fixtures and `velo_ftms::testing::SimulatedTrainer`, but not
   against real hardware yet. Resistance Level is read as s16 per GSS. Check it against captured
   bytes from a trainer that sends it.
-- Only the power target is checked against Feature (`0x2ACC`) and clamped to its Supported
-  Range. Speed, incline, resistance and cadence targets are sent unchecked (golden rule 7).
-  That includes `release_command` (`ride_controller.rs`): on a trainer without simulation
-  support, it sends resistance level 0 without reading the Supported Resistance Level Range
-  (`0x2AD6`). If the trainer rejects it, the error is reported once and the trainer stays at
-  its last target.
+- **The speed, incline and cadence commands are never checked.** Velo sends only power targets
+  (checked against Feature `0x2ACC` and clamped to the Supported Power Range) and, to release
+  a target, a flat road in simulation mode or the lowest level of the Supported Resistance
+  Level Range (`0x2AD6`). `ControlPointCommand` can also build Set Target Speed, Incline and
+  Cadence, which nothing sends; whoever uses one first has to check Feature and read its
+  Supported Range (golden rule 7). A flat road is sent unchecked while the features are
+  unknown, since practically every FTMS smart trainer supports it.
 
 ## Heart rate monitor
 

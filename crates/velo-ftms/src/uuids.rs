@@ -32,6 +32,17 @@ pub const FMC_FEATURES_UUID: Uuid = uuid_from_u32(0x2acc);
 pub const FMC_SUPPORTED_POWER_RANGE_UUID: Uuid = uuid_from_u32(0x2ad8);
 
 /**
+ * Supported Resistance Level Range
+ * Present if the resistance target setting feature is supported.
+ * Properties: READ
+ * Structure (LSO...MSO):
+ *  - Minimum Resistance Level (s16, 0.1)
+ *  - Maximum Resistance Level (s16, 0.1)
+ *  - Minimum Increment (u16, 0.1)
+ */
+pub const FMC_SUPPORTED_RESISTANCE_RANGE_UUID: Uuid = uuid_from_u32(0x2ad6);
+
+/**
  * Fitness Machine Status: state changes made by the user, the safety key or other clients
  * (e.g. "Control Permission Lost").
  * Properties: NOTIFY
