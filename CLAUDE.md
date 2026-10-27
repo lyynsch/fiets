@@ -87,13 +87,14 @@ src-tauri/src/
                    awaits its tasks, sends Reset when it disconnects, and closes the FMS,
                    so stale clones can't reconnect),
                    WorkoutState (workout.rs: the Selection (library id + Workout) + running
-                   WorkoutHandle + each workout's WorkoutRecorder until its record is saved,
-                   select/start/stop/send_command/recordings_finished; RecorderSetup<J>: the
-                   journal (WorkoutHistory in the app), measurements and error sink every
-                   start records with; live_recording: the latest recorder's snapshot;
-                   follow_workout forwards trainer pauses), recording_dto.rs (IPC types of
-                   the live stream: LiveRecording, RecordingUpdate, SeriesDto with tMs and
-                   workoutMs on every point),
+                   WorkoutHandle, select/start/stop/send_command, WorkoutProgress;
+                   follow_workout forwards trainer pauses), Recordings<J> (recordings.rs:
+                   starts each workout's WorkoutRecorder from its RecorderSetup<J> (the
+                   journal, WorkoutHistory in the app, the measurements and error sink) and
+                   keeps it until its record is saved; live_recording: the latest one's
+                   snapshot; finished: what didn't reach the journal in time, at exit),
+                   recording_dto.rs (IPC types of the live stream: LiveRecording,
+                   RecordingUpdate, SeriesDto with tMs and workoutMs on every point),
                    HeartRateMonitor (heart_rate_monitor.rs: HRS + link supervisor + forwarder
                    that publishes each measurement, independent of the trainer and the workout),
                    ConnectedDevice (connected_devices.rs: is_connected_to/link_up_changes of

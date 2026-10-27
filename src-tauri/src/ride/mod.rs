@@ -2,6 +2,7 @@ pub mod connected_devices;
 pub mod heart_rate_monitor;
 pub mod measurement;
 pub mod recording_dto;
+pub mod recordings;
 pub mod ride_controller;
 pub mod ride_data_provider;
 pub mod target;
