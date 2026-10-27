@@ -115,7 +115,7 @@ Why it is built this way, and what it protects against: the Database section of
   the log. The Bluetooth init task has the same problem. Found by reading the code, not
   verified. A fix: keep the errors from before the first listener and replay them, or have the
   frontend ask for them once it has mounted.
-- **Recording is not verified with a trainer.** The recorder, `WorkoutHistory`, recovery and
+- **Recording is not verified with a trainer.** The recorder, `WorkoutJournal`, `Recovery` and
   the SIGKILL test (`crates/velo-store/tests/kill.rs`) run against real SQLite, and the session
   tests against `FakePeripheral`, but no workout has been recorded from a real trainer and
   heart rate monitor yet. Check that the power, cadence, speed, distance and heart rate series
@@ -144,8 +144,8 @@ Why it is built this way, and what it protects against: the Database section of
   doesn't enforce it. Found by reading the code. A fix: a timeout on each Interactive attempt,
   returned as a transient error (the job still completes on the worker).
 - **Recovery reads and removes the fallback files on a runtime thread.**
-  `WorkoutHistory::import_unsaved` calls `UnsavedRecords::read_all` and `remove` (`std::fs`)
-  inside the async `recover`, which blocks a tokio worker meanwhile. The files are small and it
+  `Recovery::import_unsaved` (`velo-store/src/recovery.rs`) calls `UnsavedRecords::read_all`
+  and `remove` (`std::fs`) inside the async `recover`, which blocks a tokio worker meanwhile. The files are small and it
   runs once at startup, so it's cheap today. `spawn_blocking`, or a job on the `velo-db` worker,
   would keep it from turning into a stall. (`keep` at exit runs inside `block_on` on the main
   thread, which is fine.)
@@ -202,12 +202,6 @@ area changes anyway.
   compile error on either side. The store already keeps its formats apart (frozen `v1` DTOs per
   codec). A fix: one module that owns every wire type, explicit conversions, and no serde in
   `velo-workout`. `WorkoutError`'s `Serialize` derive is unused: `AppError` serializes itself.
-- **`WorkoutHistory` has four jobs.** It is the history's read model (list, get, delete), the
-  recorder's `RecordingJournal`, crash recovery, and the file-based `RecordFallback`
-  (`velo-store/src/workout_history.rs`). The commands that hold it can call `begin`, `append`
-  and `finish`, which they must never do, and `std::fs` code sits in the SQL repository. A fix:
-  a read/delete `WorkoutHistory`, a journal type, and a `Recovery` that owns `UnsavedRecords`,
-  all sharing the `Database`.
 - **`app/session.rs` holds every flow that spans services:** the Bluetooth context and
   discovery, connecting and replacing the trainer and the heart rate monitor, importing and
   selecting workouts, starting a workout, and shutting down, about 365 lines before its tests.

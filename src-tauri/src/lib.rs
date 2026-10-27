@@ -13,7 +13,7 @@ use std::time::Duration;
 use log::LevelFilter;
 use tauri::{App, AppHandle, Manager, RunEvent};
 use tauri_plugin_log::{self, Target, TargetKind};
-use velo_store::{error::StoreError, workout_history::WorkoutHistory, Store};
+use velo_store::{error::StoreError, recording_journal::WorkoutJournal, recovery::Recovery, Store};
 
 use app::{
     channels::{
@@ -122,8 +122,9 @@ pub fn run() {
             app.manage(store.library.clone());
             app.manage(store.profiles.clone());
             app.manage(store.history.clone());
+            app.manage(store.recovery.clone());
             app.manage(Recordings::new(RecorderSetup {
-                journal: Arc::new(store.history.clone()),
+                journal: Arc::new(store.journal.clone()),
                 measurements: app.state::<MeasurementChannel>().sender.clone(),
                 errors: app.state::<AppErrorChannel>().store_errors(),
                 live_updates: app.state::<RecordingChannel>().sender.clone(),
@@ -247,7 +248,7 @@ async fn check_and_recover(store: &Store) -> Vec<StoreError> {
         Ok(version) => log::info!("Opened the database, schema version {version}"),
         Err(e) => return vec![e],
     }
-    match store.history.recover().await {
+    match store.recovery.recover().await {
         Ok(recovery) => {
             if !recovery.recovered.is_empty() {
                 log::info!("Recovered {} workouts", recovery.recovered.len());
@@ -267,18 +268,18 @@ async fn check_and_recover(store: &Store) -> Vec<StoreError> {
 fn on_exit(handle: &AppHandle) {
     log::info!("Exiting, shutting the session down.");
     let workout_state = handle.state::<WorkoutState>();
-    let recordings = handle.state::<Recordings<WorkoutHistory>>();
+    let recordings = handle.state::<Recordings<WorkoutJournal>>();
     let trainer = handle.state::<Slot<Trainer>>();
     let heart_rate_monitor = handle.state::<Slot<HeartRateMonitor>>();
     let discovery = handle.state::<Slot<DeviceDiscovery>>();
-    let history = handle.state::<WorkoutHistory>();
+    let recovery = handle.state::<Recovery>();
     let shutdown = session::shutdown(
         &workout_state,
         &recordings,
         &trainer,
         &heart_rate_monitor,
         &discovery,
-        &*history,
+        &*recovery,
     );
 
     let result = tauri::async_runtime::block_on(tokio::time::timeout(EXIT_TIMEOUT, shutdown));

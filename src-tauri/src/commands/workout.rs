@@ -1,5 +1,5 @@
 use tauri::State;
-use velo_store::workout_history::WorkoutHistory;
+use velo_store::recording_journal::WorkoutJournal;
 use velo_workout::{intensity::Intensity, runner::Command};
 
 use crate::{
@@ -20,7 +20,7 @@ pub async fn start_workout(
     base_ftp: u16,
     workout_state: State<'_, WorkoutState>,
     trainer: State<'_, Slot<Trainer>>,
-    recordings: State<'_, Recordings<WorkoutHistory>>,
+    recordings: State<'_, Recordings<WorkoutJournal>>,
 ) -> AppResult<()> {
     session::start_workout(base_ftp, &workout_state, &trainer, &recordings).await
 }
@@ -75,7 +75,7 @@ pub async fn get_workout_status(
  */
 #[tauri::command(async)]
 pub async fn get_live_recording(
-    recordings: State<'_, Recordings<WorkoutHistory>>,
+    recordings: State<'_, Recordings<WorkoutJournal>>,
 ) -> AppResult<Option<LiveRecording>> {
     let snapshot = recordings.live_recording().await;
     Ok(snapshot.map(LiveRecording::from))
