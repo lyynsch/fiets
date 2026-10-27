@@ -237,7 +237,7 @@ What survives a failure:
 | A database job panics | Everything: rolled back and repeated (needs `panic = "unwind"`) |
 | A crash or SIGKILL | The journal up to the last flush (about 1 s lost), recovered on the next start |
 | A power cut | Everything up to the last commit |
-| A damaged file | Set aside (never deleted) and reported; a new database takes its place |
+| A damaged file, found when opening or by any later call | Set aside (never deleted) and reported; a new database takes its place |
 | A database from a newer Velo, or another program's file | Left alone; the store is unavailable |
 | A failed migration | The copy taken just before |
 | The database still down at exit | The record, in a fallback file imported on the next start |
