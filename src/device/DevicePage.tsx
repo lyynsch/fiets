@@ -45,16 +45,6 @@ export const DevicePage = () => {
       .catch((e) => showError('Failed to get devices', e));
   }, []);
 
-  const initFms = useCallback(() => {
-    invoke('create_fms_for_connected_device')
-      .then(() => {
-        console.log('Initialized FMS state');
-      })
-      .catch((e) => {
-        showError('Failed to set up the trainer', e);
-      });
-  }, []);
-
   const connectToDevice = useCallback((device: BluetoothDevice) => {
     if (isConnecting.current) {
       return;
@@ -105,9 +95,6 @@ export const DevicePage = () => {
         </Button>
         <Button size="md" onClick={disconnectHeartRateMonitor}>
           Disconnect heart rate monitor
-        </Button>
-        <Button size="md" onClick={initFms}>
-          Init FMS context
         </Button>
       </Flex>
       <Heading size="md" marginBottom={2} marginTop={4}>
