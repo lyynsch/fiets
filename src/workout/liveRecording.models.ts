@@ -89,6 +89,27 @@ export interface RecordingUpdate {
 export type Applied = LiveRecording | 'skip' | 'refetch';
 
 /**
+ * Applies the updates that came while `recording` was fetched: those it has already are
+ * skipped. `refetch` is true when one can't follow on, and the rest are left out.
+ */
+export const catchUp = (
+  recording: LiveRecording,
+  updates: RecordingUpdate[],
+): { recording: LiveRecording; refetch: boolean } => {
+  let current = recording;
+  for (const update of updates) {
+    const applied = applyUpdate(current, update);
+    if (applied === 'refetch') {
+      return { recording: current, refetch: true };
+    }
+    if (applied !== 'skip') {
+      current = applied;
+    }
+  }
+  return { recording: current, refetch: false };
+};
+
+/**
  * Applies the next update, as the backend's `RecordBuilder` does: a value that is null adds
  * no point to its series.
  */

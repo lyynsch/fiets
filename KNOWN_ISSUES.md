@@ -83,16 +83,6 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## Frontend (PoC)
 
-- **The "Init FMS context" button calls a removed command.**
-  `create_fms_for_connected_device` is gone: `connect_to_device` sets up the trainer itself, so the
-  button isn't needed and shows a "Failed to set up the trainer" toast. Delete it and `initFms`
-  in `DevicePage.tsx` when the frontend is reworked.
-- **The live chart can keep cancelling its own snapshot fetch.** Until `get_live_recording` has
-  answered, every `recording_update` makes `useLiveRecording` (`src/workout/useLiveRecording.ts`)
-  call `invalidateQueries`, which by default cancels the running fetch and starts a new one.
-  With a long recording (a large snapshot) and several updates a second, the snapshot may never
-  arrive. Found by reading the code. A fix: keep the updates that come in while the fetch runs
-  and apply those after its `lastSeq`, or pass `cancelRefetch: false`.
 - **The live chart doesn't show what comes next.** `RecordingChart`
   (`src/workout/RecordingChart.tsx`) draws the power, the heart rate and the target the workout
   has set so far, but not the planned blocks still ahead. The points carry `workoutMs` and the
