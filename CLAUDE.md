@@ -244,7 +244,8 @@ serde, and that `velo-store` doesn't use `velo-ftms`.
 
 ## Where to find more
 
-- `docs/ARCHITECTURE.md`: backend modules, app state, async tasks and channels, data flows
+- `docs/ARCHITECTURE.md`: backend structure, communication principles, state, concurrency,
+  data flows and the database's design decisions (no type-level detail)
 - `.claude/rules/`: coding conventions, scoped to Rust or frontend files
 - `.claude/rules/bluetooth.md`: FTMS protocol guideline (byte order, Indoor Bike Data layout,
   control point, status), plus where the current code deviates from the spec
