@@ -120,10 +120,13 @@ Why it is built this way, and what it protects against: the Database section of
   isn't writable, the disk is full), only the journal up to the last flush is left. The exit
   path is tested against `MemoryJournal` and the files against a temp dir, not by closing the
   real app while the database is down.
-- **Damage found while the app runs isn't handled until the next start.** Opening runs
-  `PRAGMA quick_check` and sets a damaged file aside. A job that hits `SQLITE_CORRUPT` later
-  only fails (not retried), and every later call fails the same way until the app restarts and
-  opening sets the file aside.
+- **A recording in progress when the file is set aside reaches the database only at exit.**
+  A job that finds the file damaged sets it aside and the next job starts a new database, but
+  the recording's row went with the old file. The recorder's appends and its finish then fail
+  with `RecordingNotFound` (not transient, so it calls every 60 s) and the record stays in
+  memory; at exit it goes to the fallback file, which the next start imports. `finish` could
+  insert the row itself, but that changes the `RecordingJournal` contract `MemoryJournal`
+  shares. Found by reading the code.
 
 ## Async / lifecycle
 

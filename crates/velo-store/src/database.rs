@@ -250,7 +250,9 @@ fn spawn_worker(location: FileLocation) -> Result<mpsc::Sender<Job>, StoreError>
 impl Worker {
     /**
      * Runs one job in its own transaction, opening the file first if needed. A panic rolls the
-     * transaction back and drops the connection, so the next job starts from a fresh one.
+     * transaction back and drops the connection, so the next job starts from a fresh one. A
+     * job that finds the file damaged sets it aside, as opening does, so the next job starts a
+     * new database instead of failing the same way until the app restarts.
      */
     fn run<T>(
         &mut self,
@@ -263,12 +265,33 @@ impl Worker {
             transaction.commit()?;
             Ok(value)
         }));
-        outcome.unwrap_or_else(|panic| {
+        let result = outcome.unwrap_or_else(|panic| {
             self.connection = None;
             let message = panic_message(&*panic);
             log::error!(target: LOGGER_TARGET, "A database job panicked: {message}");
             Err(StoreError::Panicked(message))
-        })
+        });
+        if let Err(error) = &result {
+            if error.is_corrupt() {
+                self.set_aside_damaged(error);
+            }
+        }
+        result
+    }
+
+    /**
+     * Closes the connection and sets the damaged file aside (renamed, never deleted), reporting
+     * it like opening does. The next job opens a new database in its place.
+     */
+    fn set_aside_damaged(&mut self, error: &StoreError) {
+        let path = &self.location.path;
+        log::error!(target: LOGGER_TARGET, "{} turned out damaged: {error}", path.display());
+        // Closed first, so its write-ahead log is gone or goes along with the file.
+        self.connection = None;
+        match set_aside(path) {
+            Ok(kept) => (self.location.errors)(StoreError::SetAside(kept)),
+            Err(e) => log::error!(target: LOGGER_TARGET, "Could not set the damaged database aside: {e}"),
+        }
     }
 
     fn connection(&mut self) -> Result<&mut Connection, StoreError> {
@@ -655,6 +678,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn damage_a_job_finds_sets_the_file_aside_and_the_next_job_starts_anew() {
+        let (dir, database, reported) = database();
+        database
+            .write(RetryPolicy::Interactive, insert_profile)
+            .await
+            .unwrap();
+
+        let error = database
+            .read(RetryPolicy::Interactive, |_| Err::<(), _>(corrupt()))
+            .await
+            .unwrap_err();
+
+        assert!(error.is_corrupt(), "{error}");
+        assert_eq!(set_aside_files(&dir).len(), 1);
+        assert!(matches!(
+            reported.lock().unwrap().as_slice(),
+            [StoreError::SetAside(_)]
+        ));
+        assert_eq!(profile_count(&database).await, 0, "a new database");
+        let kept = Connection::open(&set_aside_files(&dir)[0]).unwrap();
+        let profiles: i64 = kept
+            .query_row("SELECT count(*) FROM user_profile", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(profiles, 1, "the old data is kept, with its write-ahead log");
+    }
+
+    #[tokio::test]
     async fn a_foreign_database_is_left_as_it_is() {
         let (dir, database, reported) = database();
         let path = dir.path().join("data").join("velo.db");
@@ -754,6 +804,13 @@ mod tests {
     fn busy() -> StoreError {
         StoreError::Sqlite(rusqlite::Error::SqliteFailure(
             ffi::Error::new(ffi::SQLITE_BUSY),
+            None,
+        ))
+    }
+
+    fn corrupt() -> StoreError {
+        StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+            ffi::Error::new(ffi::SQLITE_CORRUPT),
             None,
         ))
     }
