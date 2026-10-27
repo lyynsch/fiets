@@ -4,6 +4,7 @@ resolver="2"
 members = [
     "src-tauri",
     "crates/velo-ftms",
+    "crates/velo-store",
     "crates/velo-workout",
 ]
 
@@ -15,3 +16,12 @@ expect_used = "deny"
 panic = "deny"
 todo = "deny"
 unimplemented = "deny"
+
+# Keep panic = "unwind" (the default) in every profile. velo-store's worker catches a panicking
+# database job with catch_unwind and keeps going, and a spawned task ends alone instead of
+# taking the app down. With "abort" any panic would end the app.
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

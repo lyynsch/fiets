@@ -1,0 +1,154 @@
+import { Intensity, WorkoutPhase } from './workoutProgress.models';
+
+/** `PointsDto` in src-tauri/src/ride/recording_dto.rs: columns of the same length */
+export interface Points<T> {
+  /** ms since the start, pauses included */
+  tMs: number[];
+  /** workout time, frozen while paused */
+  workoutMs: number[];
+  values: T[];
+}
+
+/** `SeriesDto` */
+export interface Series {
+  /** W */
+  power: Points<number>;
+  /** rpm */
+  cadence: Points<number>;
+  /** km/h */
+  speed: Points<number>;
+  /** m, the trainer's total */
+  distance: Points<number>;
+  /** bpm, null: no skin contact */
+  heartRate: Points<number | null>;
+  /** W, null: the target was free */
+  targetPower: Points<number | null>;
+}
+
+/** `PauseDto` */
+export interface Pause {
+  startMs: number;
+  /** null while still paused */
+  endMs: number | null;
+  /** The workout time it paused at */
+  workoutMs: number;
+}
+
+/** `IntensityChangeDto` */
+export interface IntensityChangeDto {
+  atMs: number;
+  workoutMs: number;
+  intensity: Intensity;
+}
+
+/** `LiveRecording`: the recording so far, `get_live_recording` */
+export interface LiveRecording {
+  recordingId: string;
+  /** The last event in it; `recording_update`s after it follow on */
+  lastSeq: number;
+  workoutName: string;
+  /** Unix ms */
+  startedAt: number;
+  /** W */
+  ftp: number;
+  pauses: Pause[];
+  intensities: IntensityChangeDto[];
+  series: Series;
+}
+
+/** `RecordingUpdateEvent`: a value missing from a measurement is null */
+export type RecordingUpdateEvent =
+  | { kind: 'started' }
+  | {
+      kind: 'trainer';
+      power: number | null;
+      cadence: number | null;
+      speed: number | null;
+      distance: number | null;
+    }
+  | { kind: 'heartRate'; bpm: number | null }
+  | { kind: 'paused' }
+  | { kind: 'resumed' }
+  | { kind: 'intensityChanged'; intensity: Intensity }
+  | { kind: 'targetChanged'; power: number | null }
+  | { kind: 'ended'; phase: WorkoutPhase };
+
+/** `RecordingUpdate`: one event, the `recording_update` event's payload */
+export interface RecordingUpdate {
+  recordingId: string;
+  seq: number;
+  tMs: number;
+  workoutMs: number;
+  event: RecordingUpdateEvent;
+}
+
+/**
+ * What an update does to the recording: the recording with it applied, `skip` for one it has
+ * already, or `refetch` when it can't follow on (another recording, or updates were dropped).
+ */
+export type Applied = LiveRecording | 'skip' | 'refetch';
+
+/**
+ * Applies the next update, as the backend's `RecordBuilder` does: a value that is null adds
+ * no point to its series.
+ */
+export const applyUpdate = (recording: LiveRecording, update: RecordingUpdate): Applied => {
+  if (update.recordingId !== recording.recordingId) {
+    return 'refetch';
+  }
+  if (update.seq <= recording.lastSeq) {
+    return 'skip';
+  }
+  if (update.seq !== recording.lastSeq + 1) {
+    return 'refetch';
+  }
+
+  const { tMs, workoutMs, event } = update;
+  const push = <T>(points: Points<T>, value: T): Points<T> => ({
+    tMs: [...points.tMs, tMs],
+    workoutMs: [...points.workoutMs, workoutMs],
+    values: [...points.values, value],
+  });
+  const pushIfSent = (points: Points<number>, value: number | null) =>
+    value === null ? points : push(points, value);
+  const closePause = () =>
+    recording.pauses.map((pause) => (pause.endMs === null ? { ...pause, endMs: tMs } : pause));
+
+  const next: LiveRecording = { ...recording, lastSeq: update.seq };
+  const series = recording.series;
+  switch (event.kind) {
+    case 'started':
+      break;
+    case 'trainer':
+      next.series = {
+        ...series,
+        power: pushIfSent(series.power, event.power),
+        cadence: pushIfSent(series.cadence, event.cadence),
+        speed: pushIfSent(series.speed, event.speed),
+        distance: pushIfSent(series.distance, event.distance),
+      };
+      break;
+    case 'heartRate':
+      next.series = { ...series, heartRate: push(series.heartRate, event.bpm) };
+      break;
+    case 'paused':
+      if (!recording.pauses.some((pause) => pause.endMs === null)) {
+        next.pauses = [...recording.pauses, { startMs: tMs, endMs: null, workoutMs }];
+      }
+      break;
+    case 'resumed':
+    case 'ended':
+      next.pauses = closePause();
+      break;
+    case 'intensityChanged':
+      next.intensities = [
+        ...recording.intensities,
+        { atMs: tMs, workoutMs, intensity: event.intensity },
+      ];
+      break;
+    case 'targetChanged':
+      next.series = { ...series, targetPower: push(series.targetPower, event.power) };
+      break;
+  }
+  return next;
+};

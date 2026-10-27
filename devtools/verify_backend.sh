@@ -35,7 +35,15 @@ if grep -rnE '\btauri\b|\b(app|commands)::' src-tauri/src/{bluetooth,ride}; then
     fail "bluetooth/ and ride/ must not use tauri or import from app/ or commands/."
 fi
 if grep -rnE '\btauri\b' crates/; then
-    fail "crates/ (velo-ftms, velo-workout) must not use or depend on tauri."
+    fail "crates/ (velo-ftms, velo-store, velo-workout) must not use or depend on tauri."
+fi
+# velo-store is the only code that knows SQL. It doesn't use Bluetooth either.
+if grep -rnw rusqlite --include='*.rs' --include=Cargo.toml src-tauri crates \
+        | grep -v '^crates/velo-store/'; then
+    fail "Only crates/velo-store may use rusqlite."
+fi
+if grep -rnE '\bvelo[-_]ftms\b' crates/velo-store; then
+    fail "crates/velo-store must not use or depend on velo-ftms."
 fi
 echo "ok"
 

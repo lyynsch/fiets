@@ -16,8 +16,9 @@ Known bugs are tracked in [`../KNOWN_ISSUES.md`](../KNOWN_ISSUES.md). BLE protoc
 5. [Async runtime and tasks](#async-runtime-and-tasks)
 6. [Channels and events](#channels-and-events)
 7. [Data flows](#data-flows)
-8. [Error handling](#error-handling)
-9. [IPC surface](#ipc-surface)
+8. [Database](#database)
+9. [Error handling](#error-handling)
+10. [IPC surface](#ipc-surface)
 
 ## Overview
 
@@ -47,19 +48,28 @@ Known bugs are tracked in [`../KNOWN_ISSUES.md`](../KNOWN_ISSUES.md). BLE protoc
 ```
 src-tauri/src/
   main.rs                 binary entry, calls app_lib::run()
-  lib.rs                  run(): plugins, manage(), spawn_emitters, Bluetooth init task,
-                          handler list, exit hook (on_exit)
+  lib.rs                  run(): plugins (single-instance first, desktop only), manage(),
+                          spawn_emitters, Bluetooth init task,
+                          open_store + database check task, handler list, exit hook (on_exit)
   app/                    the app layer: the only code besides commands/ that uses Tauri
-    channels.rs           RideDataChannel, HeartRateChannel, DiscoveredDeviceChannel,
-                          AppErrorChannel, BluetoothStatusChannel (a watch); manage_channels
-                          (creates and manages them)
+    channels.rs           RideDataChannel, HeartRateChannel, MeasurementChannel (a broadcast
+                          of Measurements for the recorder), RecordingChannel (the
+                          recorders' LiveUpdates), DiscoveredDeviceChannel,
+                          AppErrorChannel (with the trainer's and the store's error sinks),
+                          BluetoothStatusChannel (a watch); manage_channels (creates and
+                          manages them)
     emitters.rs           spawn_emitters: one task per channel that emits to the frontend
     session.rs            get_or_create_context (also starts following the adapter's state),
                           get_usable_context/get_or_create_discovery (fail fast while
                           Bluetooth is off or not allowed), connect_trainer, replace_trainer,
                           connect_heart_rate_monitor, replace_heart_rate_monitor (both
                           through connect_and_set_up: connect, find the GattService, set up,
-                          disconnect on any failure), stop_running_workout, shutdown (exit hook)
+                          disconnect on any failure), import_workout (reads the file once,
+                          parses it, adds it to the library), select_workout (library ->
+                          WorkoutState with the library id and name), start_workout (with a
+                          RecorderSetup), stop_running_workout, shutdown (exit hook; also
+                          waits up to RECORDINGS_LIMIT (2 s) for the workouts' records and
+                          hands the ones still unsaved to a RecordFallback)
     error.rs              AppError / AppResult, serialized as { kind, message }
     state.rs              Slot<T>: replaceable, possibly-empty service
     events.rs             event name constants
@@ -68,9 +78,16 @@ src-tauri/src/
                           start/stop_device_discovery, connect_to_device,
                           disconnect_from_device, connect_to_heart_rate_monitor,
                           disconnect_from_heart_rate_monitor, get_connected_fms_device
+    library.rs            import/list/rename/select/delete_workout; WorkoutSummary and
+                          SelectedWorkout (IPC types)
+    history.rs            list/get/delete_completed_workout; CompletedWorkoutSummary (from the
+                          columns), CompletedWorkoutDetail (the summary plus FTP, pauses,
+                          intensities and the SeriesDto of recording_dto.rs), WorkoutEnd
+    profile.rs            get_user_profile, save_user_profile; UserProfile (IPC type, weight
+                          in kg)
     trainer.rs            set_target_power (POC)
-    workout.rs            parse/start/stop/pause/resume_workout, set_workout_intensity,
-                          get_workout_status
+    workout.rs            start/stop/pause/resume_workout, set_workout_intensity,
+                          get_workout_status, get_live_recording
   bluetooth/
     adapter_state.rs      BluetoothStatus for an adapter state or a failed setup (asks
                           CoreBluetooth about permission on Apple platforms);
@@ -97,7 +114,13 @@ src-tauri/src/
     ride_controller.rs    RideController: target power via the control point,
                           TrainerControl impl, release_command (leaving ERG)
     ride_data_provider.rs RideDataProvider: start/stop the Indoor Bike Data stream
-    ride_data.rs          RideData (IPC payload of RIDE_DATA), HeartRateData (of HEART_RATE)
+    recording_dto.rs      LiveRecording (get_live_recording), RecordingUpdate (payload of
+                          RECORDING_UPDATE), SeriesDto/PointsDto: columns of tMs, workoutMs
+                          (Recording::workout_ms) and values, shared with the history (also
+                          PauseDto::all, IntensityChangeDto::all)
+    ride_data.rs          RideData (IPC payload of RIDE_DATA; a value the trainer didn't send
+                          is None), HeartRateData (of HEART_RATE); both convert into the
+                          recorder's Measurement
     heart_rate_monitor.rs HeartRateMonitor = HeartRateService + link supervisor + forwarder
                           to the heart rate channel
     tasks.rs              stop_tasks + TASK_STOP_TIMEOUT: both devices' `shutdown` await their
@@ -153,14 +176,97 @@ crates/velo-ftms/src/     the FTMS client and the Heart Rate Service, Tauri-free
 
 crates/velo-workout/src/  workouts, Tauri-free and BLE-free
   target.rs               Target: Power(W) or Free; TargetSink: where a workout puts it
-  workout_parser.rs       .zwo-style XML -> Vec<Block>; an element it can't read fails the
-                          file with its line (skipping it would move the later blocks)
+  workout_parser.rs       a .zwo-style file's text -> Workout { name (<name>, else the file
+                          name), blocks }; an element it can't read, or a power that isn't a
+                          finite number, fails the file with its line (skipping it would
+                          move the later blocks)
   intensity.rs            Intensity: W added to each power target, or a % of it
   plan.rs                 WorkoutPlan: blocks -> segments at absolute offsets
   runner.rs               WorkoutHandle + runner task: state machine on one clock, sets each
                           segment's Target, adjusted by the Intensity, on a TargetSink
-                          (the trainer's TargetWriter)
-  testing.rs              (tests and feature `testing`) RecordingSink
+                          (the trainer's TargetWriter); start_observed sends each
+                          WorkoutEvent once on an unbounded mpsc (WorkoutEvents): a target
+                          when it changes, a real pause/resume, an intensity change, the end
+  record.rs               Measurement (trainer values each optional, heart rate),
+                          RecordingStart, RecordingEvent (Started first, so the events alone
+                          rebuild a recording), StampedEvent { seq, t_ms }; Recording (pauses,
+                          intensities, Series of TimeSeries: one array of times and one of
+                          values each), workout_ms; WorkoutRecord + RecordEnd; RecordBuilder
+                          (new/from_events, apply, finish)
+  recorder.rs             RecordingJournal (begin/append/finish, each repeatable; its
+                          JournalError: is_transient), RecordingId (UUID), JournalHeader;
+                          WorkoutRecorder: a task that stamps each
+                          event (seq, ms on a tokio Instant), keeps it in the RecordBuilder
+                          and a pending list, and runs one journal call at a time beside the
+                          collecting: begin, then append every FLUSH_INTERVAL (1 s) and after
+                          a pause/resume/intensity change. A failed call keeps the events for
+                          the next one (reported and logged as a warning once per streak),
+                          which waits RETRY_DELAY (1 s), doubling with each failure in a row
+                          up to MAX_RETRY_DELAY (60 s), or 60 s at once when the error isn't
+                          transient. On the runner's end, or its channel closing (Stopped),
+                          unsaved() (a watch) holds the UnsavedRecord (header + record) at
+                          once, also while a call is still running, and the recorder finishes
+                          the record: right away, then with the same waits until the journal
+                          takes it. RecordFallback: a synchronous keep(&UnsavedRecord) for the
+                          exit
+  testing.rs              (tests and feature `testing`) RecordingSink; MemoryJournal (keeps
+                          events by seq like the database, can fail (fail: transient,
+                          fail_for_good: not) or stall, logs calls;
+                          as a RecordFallback it keeps what it gets, also while failing)
+
+crates/velo-store/src/    the local SQLite database, Tauri-free and BLE-free; the only code that
+                          knows SQL (why it is built this way: the Database section below)
+  lib.rs                  Store: open (returns at once), unavailable (no folder for the file),
+                          schema_version
+  database.rs             Database (private): the `velo-db` worker thread owns the only
+                          Connection; read/write send a job (one transaction, DEFERRED or
+                          IMMEDIATE) and retry it by its RetryPolicy; catch_unwind per job;
+                          opening (first job): application id, newer schema, quick_check, WAL,
+                          synchronous=FULL, foreign_keys, busy_timeout 5 s, migrate; a damaged
+                          file is renamed to `<file>.corrupt-<unix ms>` (with -wal/-shm)
+  migrations.rs           MIGRATIONS (schema v1), check_ownership, check_version, migrate (each
+                          migration in its own transaction with user_version; VACUUM INTO
+                          `<file>.bak-v<N>` before migrating an existing database)
+  retry.rs                RetryPolicy: Interactive (3 attempts, 100/400 ms), Background (7
+                          attempts, 1 s doubling to 30 s)
+  error.rs                StoreError (is_transient), CodecError, ErrorSink
+  codec/mod.rs            Codec trait: encode writes CURRENT, decode reads every version
+  codec/block.rs          BlocksCodec (a workout's blocks) and its frozen `mod v1` storage DTO;
+                          golden file tests/fixtures/blocks.v1.json
+  workout_library.rs      WorkoutLibrary: import (by source_hash, the SHA-256 of the file's
+                          bytes; a file imported before returns its entry), list (from the
+                          columns), get (decodes the blocks), rename, delete; WorkoutId,
+                          LibraryEntry, LibraryWorkout
+  workout_history.rs      WorkoutHistory: the RecordingJournal (begin: a 'recording' row,
+                          linking the library workout if it still exists; append: journal
+                          rows by seq, ON CONFLICT DO NOTHING, nothing once finished; finish:
+                          the record and its summary columns in place of the journal, one
+                          transaction), all with RetryPolicy::Background; recover: the
+                          'recording' rows of other runs (run_id) -> RecordBuilder ->
+                          'recovered', a recording without events removed, one in a newer
+                          format left alone; find (by recording id); for the history: list
+                          (HistoryEntry from the columns, latest first, no 'recording' rows),
+                          get (decodes the record), delete (repeatable, never a 'recording'
+                          row); CompletedWorkoutId, CompletedWorkout. RecordFallback::keep:
+                          the record as a file beside the database; recover imports those
+                          files first (in place of their journal, or of what an earlier start
+                          recovered from it while the file couldn't be read; one the recorder
+                          finished stays) and removes them. StoreError is the recorder's
+                          JournalError (is_transient)
+  unsaved_records.rs      UnsavedRecords: the folder `<db file>.unsaved/` (so velo-dev.db and
+                          velo.db keep theirs apart); write (temp file, fsync, rename),
+                          read_all (skips .tmp), remove
+  codec/journal.rs        JournalCodec: (t_ms, RecordingEvent), frozen v1
+  codec/unsaved_record.rs UnsavedRecordCodec: a fallback file (recording id, library id, the
+                          completed workout v1), with format_version inside since no column
+                          holds it; frozen v1, golden file
+  codec/completed_workout.rs  CompletedWorkoutCodec: WorkoutRecord, frozen v1 (series as one
+                          array of times and one of values); intensity.rs, workout.rs: v1
+                          parts both embed
+  tests/kill.rs           (Unix) SIGKILLs a child that records, recovers, at most ~1 s lost
+  user_profiles.rs        UserProfiles: get (None before the first save), save (insert or
+                          update row 1; trims the name, refuses a weight or FTP of 0);
+                          UserProfile (weight in g, FTP in W)
 ```
 
 ### Dependencies between modules
@@ -174,11 +280,16 @@ graph TD
     ride[ride]
     fms[[velo-ftms crate]]
     wo[[velo-workout crate<br/>target, parser, plan, runner]]
+    store[[velo-store crate<br/>SQLite]]
 
     lib --> app
     lib --> cmd
+    lib --> store
+    app --> store
     cmd --> app
     cmd --> wo
+    cmd --> store
+    store --> wo
     cmd --> ride
     cmd --> fms
     cmd --> dc
@@ -191,9 +302,10 @@ graph TD
 ```
 
 Imports point down. Nothing below the app layer uses Tauri or imports from `app` or `commands`. For `bluetooth/` and `ride/`,
-`devtools/verify_backend.sh` checks that with a grep (its "layering" step). The two crates
-can't import the app crate or each other (the compiler enforces it), and the same script checks
-they don't depend on Tauri. Their test doubles (`testing.rs`) are behind a `testing` feature,
+`devtools/verify_backend.sh` checks that with a grep (its "layering" step). The crates
+can't import the app crate (the compiler enforces it), `velo-ftms` and `velo-workout` can't import
+each other, and the same script checks they don't depend on Tauri, that only `velo-store` uses
+`rusqlite`, and that `velo-store` doesn't use `velo-ftms`. Their test doubles (`testing.rs`) are behind a `testing` feature,
 which the app crate turns on in its dev-dependencies.
 
 ### Layers
@@ -204,15 +316,18 @@ which the app crate turns on in its dev-dependencies.
 | Domain | `ride`; `velo-workout` (knows only `Target`/`TargetSink`) | the layers below |
 | Platform | `bluetooth::device_context`, `bluetooth::discovery` | btleplug, `velo-ftms` |
 | Protocol | `velo-ftms` (control point, Indoor Bike Data, UUIDs, link) | btleplug |
+| Storage | `velo-store` (`Store`, the worker, migrations, codecs, `WorkoutLibrary`, `UserProfiles`) | rusqlite (SQLite compiled in), `velo-workout`'s types |
 
 ## App setup
 
-`lib.rs::run()` (`src-tauri/src/lib.rs:57`) runs once on the main thread:
+`lib.rs::run()` (`src-tauri/src/lib.rs`) runs once on the main thread:
 
 1. `fix_path_env::fix()`: gives a GUI-launched app the user's shell `PATH` (macOS/Linux).
 2. `install_panic_hook()`: panics are logged through `log` before the default hook runs. A panic
    in a spawned task ends only that task.
-3. `tauri::Builder`: plugins `fs`, `shell`, `dialog`, `log` (Debug level, webview + stdout).
+3. `tauri::Builder`: plugins `single-instance` (desktop only, registered first: a second start
+   only focuses the running window and exits, so two instances never record into the same
+   database), `fs`, `shell`, `dialog`, `log` (Debug level, webview + stdout).
 4. `.setup(...)` (runs before any command can be invoked):
    - `manage`s all state (see [App state](#app-state)). `manage_channels` (`app/channels.rs`)
      creates the bounded `mpsc` channels (ride data, heart rate, device info, app errors:
@@ -222,16 +337,28 @@ which the app crate turns on in its dev-dependencies.
    - `spawn_emitters` (`app/emitters.rs`) spawns the six emitter tasks (app error, workout
      status, ride data, heart rate, device info, Bluetooth status) on the receivers, and on
      `WorkoutState::progress_changes` for the workout status.
+   - The `RecorderSetup<WorkoutHistory>` every workout start records with: the store's
+     `WorkoutHistory`, `MeasurementChannel`'s sender and `AppErrorChannel::store_errors`.
+   - `open_store` (`lib.rs`) creates the `Store` for `velo.db` (`velo-dev.db` in debug builds)
+     in the app data folder (`~/.local/share/dev.ligr/` on Linux), and `manage`s its
+     repositories, `WorkoutLibrary`, `UserProfiles` and `WorkoutHistory`. It
+     returns at once; the `velo-db` worker opens the file on the first call. Without an app
+     data folder the store is unavailable. A one-shot task (`check_and_recover`) calls
+     `schema_version`, which opens and migrates the file, then `WorkoutHistory::recover`, and
+     sends each failure to the error channel. A damaged file set
+     aside while opening is reported through `AppErrorChannel::store_errors`.
    - Spawns a one-shot task that creates the `DeviceContext`, which starts following the
      adapter's state (task 5b). On failure it sets the Bluetooth status to `unavailable` or
      `unauthorized`, sends an `AppError` to the error channel, and the next Bluetooth command
      retries.
-5. `.invoke_handler(generate_handler![...])` registers 17 commands.
+5. `.invoke_handler(generate_handler![...])` registers 27 commands.
 6. `.build(generate_context!())`. An error is logged and the process exits with code 1.
 7. `app.run(...)` with the exit hook: on `RunEvent::Exit`, `on_exit` blocks the main thread on
    `session::shutdown` for at most 3 s (`EXIT_TIMEOUT`). It stops the running workout, shuts
    the trainer down with `disconnect = true` (which sends Reset, see below), meanwhile
-   disconnects the heart rate monitor, and then stops discovery. The main thread is outside the runtime there, so `block_on` is allowed.
+   disconnects the heart rate monitor and waits up to 2 s for the records (a record the
+   database didn't take by then goes to a file beside it, `WorkoutHistory`'s `RecordFallback`,
+   imported by the next start's `recover`), and then stops discovery. The main thread is outside the runtime there, so `block_on` is allowed.
 
 Tasks spawned in `setup`, including `spawn_emitters`, use `tauri::async_runtime::spawn`. `setup` runs on the main thread
 outside a tokio context, so `tokio::spawn` would panic there. Everywhere else (commands and the
@@ -249,11 +376,17 @@ of the same type).
 | `Slot<DeviceDiscovery>` | lazy, retried | `get_or_create_discovery` | `start/stop_device_discovery` |
 | `Slot<Trainer>` | replaced / cleared | `connect_to_device` (cleared first, then set) and `disconnect_from_device` (cleared), through `replace_trainer`. The only record of the connected trainer. | ride and workout commands, `get_devices`, device info emitter |
 | `Slot<HeartRateMonitor>` | replaced / cleared | `connect_to_heart_rate_monitor` (cleared first, then set) and `disconnect_from_heart_rate_monitor` (cleared), through `replace_heart_rate_monitor`. The only record of the connected monitor. Independent of the trainer slot and the workout. | `get_devices`, device info emitter, `shutdown` |
-| `WorkoutState` (`ride/workout.rs`, a `Mutex` inside, and a `watch` of the latest `WorkoutProgress`) | fixed | `parse_workout`, `start_workout`, `stop_workout`; the progress by task 8b | workout commands, `stop_running_workout`, task 2b |
+| `WorkoutState` (`ride/workout.rs`, a `Mutex` inside, and a `watch` of the latest `WorkoutProgress`) | fixed | `select_workout`, `start_workout`, `stop_workout`; the progress by task 8b | workout commands, `stop_running_workout`, task 2b |
 | `RideDataChannel` | fixed | setup | `connect_to_device` |
+| `MeasurementChannel` (a `broadcast` of 64) | fixed | setup; sent to by tasks 3 and 3b | `RecorderSetup` (each workout's recorder subscribes) |
+| `RecordingChannel` | fixed | setup; sent to by each recorder (`try_send`) | task 4c |
+| `RecorderSetup<WorkoutHistory>` | fixed | setup | `start_workout` |
 | `HeartRateChannel` | fixed | setup | `connect_to_heart_rate_monitor` |
 | `DiscoveredDeviceChannel` | fixed | setup | `start_device_discovery` |
 | `AppErrorChannel` | fixed | setup | `connect_to_device` (the trainer's `ErrorSink`) |
+| `WorkoutLibrary` (`velo-store`) | fixed (unavailable instead of missing; a clone of the `Store`'s) | setup (`open_store`) | the library commands |
+| `UserProfiles` (`velo-store`) | fixed, like `WorkoutLibrary` | setup (`open_store`) | `get_user_profile`, `save_user_profile` |
+| `WorkoutHistory` (`velo-store`) | fixed, like `WorkoutLibrary` (the same one is `RecorderSetup`'s journal) | setup (`open_store`) | the history commands |
 | `BluetoothStatusChannel` (a `watch`) | fixed | setup; written by `get_or_create_context` and task 5b | `get_bluetooth_status`, `get_usable_context`, `get_or_create_discovery`, task 4b |
 
 ### `Slot<T>` (`app/state.rs`)
@@ -337,18 +470,21 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | # | Task | Spawned in | Spawn API | Lives until | Stopped by |
 |---|---|---|---|---|---|
 | 1 | Bluetooth init | `setup` (`lib.rs:92`) | `tauri::async_runtime` | `DeviceContext` created or failed | finishes |
+| 1b | Database check | `setup` (`lib.rs`) | `tauri::async_runtime` | the database opened or failed | finishes |
 | 2 | APP_ERROR emitter | `setup` → `spawn_emitters` (`app/emitters.rs`) | `tauri::async_runtime` | app exit | channel never closes |
 | 2b | WORKOUT_STATUS emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | the `watch` sender is never dropped |
 | 3 | RIDE_DATA emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 3b | HEART_RATE emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 4 | DEVICES_UPDATED emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 4b | BLUETOOTH_STATUS emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | the `watch` sender is never dropped |
+| 4c | RECORDING_UPDATE emitter | `setup` → `spawn_emitters` | `tauri::async_runtime` | app exit | channel never closes |
 | 5 | Central event loop | `DeviceContext::start_event_listener` (`device_context.rs:348`) | `tokio::spawn` | cancel, or the next start | `CancellationToken` (`select!`) |
 | 5b | Adapter state follower | `DeviceContext::watch_adapter_state` → `follow_adapter_state` (`adapter_state.rs`), once per created context | `tokio::spawn` | the adapter's event stream ends (status becomes `unknown`), or the next `watch_adapter_state` | `CancellationToken` (`select!`) |
 | 6 | Discovery filter | `DeviceDiscovery::start` (`discovery.rs`) | `tokio::spawn` | cancel or channel close | `CancellationToken` (`select!`) |
 | 7 | Indoor Bike Data stream | `RideDataProvider::start_stream` → `FitnessMachineService::get_indoor_bike_data` | `tokio::spawn` | `stop_stream` or `Trainer::shutdown`. Survives link loss: takes the next session's channel and subscribes again after every new link | `CancellationToken` (child of the trainer token, `select!`); the provider keeps the `JoinHandle` |
 | 8 | Workout runner | `WorkoutHandle::start` (`velo-workout/src/runner.rs`) | `tokio::spawn` | all segments done, or Stop | `Command::Stop`, then `JoinHandle::abort` after 1 s (`WorkoutHandle::stop`); abort on drop |
 | 8b | Per-workout task | `WorkoutState::start` → `follow_workout` (`ride/workout.rs`) | `tokio::spawn` | a terminal phase, or the runner is gone | ends by itself |
+| 8c | Workout recorder | `WorkoutState::start` → `WorkoutRecorder::start` (`velo-workout/src/recorder.rs`) | `tokio::spawn` | the record is in the journal (the runner's end, or its events channel closing, ends the recording; after that it retries, waiting 1 s doubling to 60 s) | ends by itself; `WorkoutState` keeps the handle until then and `session::shutdown` awaits it (`recordings_finished`) |
 | 9 | Notification session (one per link) | `GattLink::adopt_link` (the FMS's) (on connect, or when a link without a session is found) | `tokio::spawn` | reset (connect, disconnect, link down, close), or stream end | `CancellationToken` in `LinkState` (`select!`) |
 | 10 | Link supervisor | `Trainer::setup` → `link_supervisor::supervise_link` | `tokio::spawn` | `Trainer::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
 | 11 | Target writer | `Trainer::setup` → `TargetWriter::start` (`ride/target.rs`) | `tokio::spawn` | `Trainer::shutdown`, or the `TargetWriter` is dropped | `CancellationToken` (`select!`, also during a write); `shutdown` awaits it, aborts after 2 s |
@@ -356,6 +492,10 @@ it. There is no second runtime. `tokio` is a direct dependency (feature `full`) 
 | 13 | Heart rate session (one per link) | `GattLink::adopt_link` (the HRS's; on connect, or when the supervisor finds a link without a session) | `tokio::spawn` | reset (connect, disconnect, link down, close), or stream end | `CancellationToken` in its `LinkState` (`select!`) |
 | 14 | Heart rate link supervisor | `HeartRateMonitor::setup` → `link_supervisor::supervise_link` | `tokio::spawn` | `HeartRateMonitor::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
 | 15 | Heart rate forwarder | `HeartRateMonitor::setup` → `forward_measurements` (`ride/heart_rate_monitor.rs`) | `tokio::spawn` | `HeartRateMonitor::shutdown` | `CancellationToken` (`select!`); `shutdown` awaits it, aborts after 2 s |
+
+Besides the tasks, `velo-store` runs one OS thread, `velo-db`, that owns the database
+connection and runs one job at a time. It starts on the first call and ends when the last
+`Store` clone is dropped. A thread that died is replaced on the next call.
 
 Tasks 7, 8, 10–12, 14 and 15 keep their `JoinHandle`s: `HeartRateMonitor::shutdown` awaits 14
 and 15, `Trainer::shutdown` awaits 7 and 10–12, and
@@ -441,6 +581,12 @@ flowchart LR
     CE -- "DeviceInfo (mpsc 32,<br/>per subscriber)" --> FP
     FP -- "DiscoveredDevice (mpsc 32)" --> E4[DEVICES_UPDATED emitter<br/>task 4]
     IBD -- "RideData (mpsc 32)" --> E3[RIDE_DATA emitter<br/>task 3]
+    E3 -- "Measurement (broadcast 64)" --> REC[workout recorder<br/>task 8c]
+    E3b -- "Measurement (broadcast 64)" --> REC
+    WT -- "WorkoutEvent (unbounded mpsc)" --> REC
+    REC -- "journal calls (velo-db thread)" --> DB[(velo.db)]
+    REC -- "LiveUpdate (mpsc 64, try_send)" --> E4c[RECORDING_UPDATE emitter<br/>task 4c]
+    E4c -- "recording_update<br/>RecordingUpdate" --> UI
     HRS[heart rate session<br/>task 13] -- "HeartRateMeasurement (broadcast 16)" --> HF[heart rate forwarder<br/>task 15]
     HF -- "HeartRateData (mpsc 32)" --> E3b[HEART_RATE emitter<br/>task 3b]
     WT -- "Target (watch)" --> TW
@@ -465,10 +611,11 @@ flowchart LR
 | Event (`app/events.rs`) | Name | Payload | Producer |
 |---|---|---|---|
 | `DEVICES_UPDATED` | `devices_updated` | `Vec<BluetoothDevice>` (trainers and heart rate monitors, by `kind`) | task 4: keeps a `DeviceList` and emits it when a `DiscoveredDevice` changes it, or the trainer's or the heart rate monitor's device connects or disconnects |
-| `RIDE_DATA` | `indoor_bike_data` | `RideData` | task 3 |
+| `RIDE_DATA` | `indoor_bike_data` | `RideData` (`{ speed, power, cadence, resistance, distance, timestamp }`, each value null when the trainer didn't send it) | task 3 |
 | `HEART_RATE` | `heart_rate` | `HeartRateData` (`{ heartRate, timestamp }`, `heartRate` null without skin contact) | task 3b, for each measurement, about once a second while a monitor is connected |
 | `APP_ERROR` | `app_error` | `AppError` (`{ kind, message }`) | task 2 |
 | `WORKOUT_STATUS` | `workout_status` | `WorkoutProgress` (`{ phase, elapsedMs, totalMs, targetPower, ftp, intensity }`) | task 2b, on each change of the latest workout's progress: about once a second while it runs, and when it pauses, resumes, finishes or is stopped (also by `replace_trainer`). A `watch` keeps the latest. |
+| `RECORDING_UPDATE` | `recording_update` | `RecordingUpdate` (`{ recordingId, seq, tMs, workoutMs, event: { kind, ... } }`) | task 4c, for each event the recorder collects, right away (before any flush). A full channel drops one; the frontend sees the gap in `seq` and fetches `get_live_recording` again. |
 | `BLUETOOTH_STATUS` | `bluetooth_status` | `BluetoothStatus` (`"on" \| "off" \| "unknown" \| "unavailable" \| "unauthorized"`) | task 4b, on each change. A `watch` keeps only the latest value, so a quick off and on can arrive as just `on`. |
 
 ## Data flows
@@ -588,15 +735,23 @@ Velo keeps control.
 ### Workout
 
 ```
-parse_workout(file)   WorkoutParser: XML -> Vec<Block> (before taking the lock), stored in
-                      WorkoutState unless a workout is active. Warmup and Cooldown are
-                      ramps, MaxEffort a free ride, text events are ignored. Any other
-                      element, or a missing or invalid attribute, fails the file
-                      (UnsupportedBlock / InvalidAttribute, with the line)
+import_workout(file)  session::import_workout: reads the file once, WorkoutParser: text ->
+                      Workout { name, blocks }. Warmup and Cooldown are ramps, MaxEffort a
+                      free ride, text events are ignored. Any other element, or a missing
+                      or invalid attribute (a power must be a finite number), fails the
+                      file (UnsupportedBlock / InvalidAttribute, with the line). Then
+                      WorkoutLibrary::import stores it under the SHA-256 of the same
+                      bytes, or returns the entry imported from them before
+select_workout(id)    session::select_workout: WorkoutLibrary::get (decodes the blocks),
+                      then stored in WorkoutState as a Selection (library id, name,
+                      blocks) unless a workout is active
 start_workout(ftp)    session::start_workout, holding the trainer slot (see Trainer above):
-                      rejects ftp 0, no selected workout, then no trainer, then
-                      WorkoutHandle::start(WorkoutPlan::new(blocks, ftp), the trainer's
-                      TargetWriter), through WorkoutTrainer::from(&trainer)
+                      rejects ftp 0, no selected workout, then no trainer, then starts
+                      the recorder (task 8c: subscribes to the measurements, gets the
+                      runner's events channel) and only then
+                      WorkoutHandle::start_observed(WorkoutPlan::new(blocks, ftp), the
+                      trainer's TargetWriter, the events), through
+                      WorkoutTrainer::from(&trainer)
                         └ task 8: segment_at(clock.elapsed()) -> set the segment's Target,
                           adjusted by the intensity (PAUSE_TARGET = Free while paused),
                           sleep until the segment ends (or 1 s for progress), handle
@@ -610,6 +765,23 @@ set_workout_intensity like pause/resume, after rejecting an intensity that would
 stop_workout          take the handle out under the lock, then WorkoutHandle::stop: Stop,
                       wait up to 1 s, abort, and set Free either way
 ```
+
+Recording (task 8c): each measurement and runner event gets the next `seq` and its ms since
+the start, goes into the recorder's `RecordBuilder` and a pending list, and the pending list
+goes to `WorkoutHistory::append` every second and right after a pause, resume or intensity
+change, beside the collecting. While the database fails, the events stay pending (same `seq`s),
+the first failure of a streak is an `APP_ERROR` (`storage`), and the recorder calls less often:
+1 s after a failure, doubling up to 60 s, and 60 s right away for an error retrying can't fix
+(a database from a newer Velo, no app data folder). On the end the recorder writes
+the `WorkoutRecord` with `finish`. If the app dies first, the journal holds everything up to the
+last flush, and the next start's `WorkoutHistory::recover` rebuilds it with the same
+`RecordBuilder`. A workout never waits for the database and starts while it is unavailable.
+
+The recorder also sends each event as a `LiveUpdate` (with its workout time) to
+`RecordingChannel` the moment it collects it, whether or not the database is up, and never
+waits for it. `get_live_recording` asks the latest recorder for a snapshot over a one-shot reply
+(`Snapshots::get`), so the snapshot and its `lastSeq` match; the frontend skips updates up to
+`lastSeq` and appends the rest.
 
 The runner has one clock (`Clock`: time banked before the last pause plus time since the
 resume, on tokio's `Instant`). Targets change exactly at segment boundaries, which are
@@ -640,7 +812,7 @@ workout stopped by connecting a trainer show up. A runner that was aborted witho
 an end is published as stopped. Each workout gets a number, and only the latest workout's task
 publishes, so one that ends late can't overwrite a newer one. The status is terminal before an
 end is published, so `WorkoutHandle::is_active` is already false when the frontend hears it,
-and the next `parse_workout` / `start_workout` works without `stop_workout`.
+and the next `select_workout` / `start_workout` works without `stop_workout`.
 
 The runner only calls `TargetSink::set`, which never blocks. Retries and errors are task 11's
 job. The command logic lives in `WorkoutState` (`ride/workout.rs`: `select`, `start`,
@@ -649,11 +821,55 @@ job. The command logic lives in `WorkoutState` (`ride/workout.rs`: `select`, `st
 (`app/error.rs`) maps that one to `AppError::NoTrainer`, so the frontend gets `noTrainer`. Runner tests use a
 recording sink under paused tokio time.
 
+## Database
+
+`velo-store` keeps the workout library, the rider's profile and the completed workouts in one
+SQLite file in the app data folder (`velo.db`, `velo-dev.db` in debug builds). Its modules are
+under [Modules](#modules) and a recording's way into it under [Workout](#workout). This section
+keeps why it is built this way and what it protects against.
+
+A database problem never panics or exits the app, and never holds a workout up: the error is
+reported, the ride goes on, and the call is repeated. If the app dies anyway, the recording up
+to the last flush survives, so a hard kill loses about the last second.
+
+### Decisions
+
+| Question | Decision | Why |
+|---|---|---|
+| Driver | `rusqlite` with `bundled` | SQLite is compiled in, so every platform, mobile included, runs the same version without a system library (needs Rust 1.89). `sqlx` runs its SQLite driver on a thread anyway and needs macros or an offline setup and many more dependencies. `tauri-plugin-sql` runs SQL from the frontend, which spreads database access through the code. |
+| Connections | One, owned by the `velo-db` worker thread | SQLite has a single writer anyway, and every access goes through one place. |
+| Migrations | Hand-written, tracked with `PRAGMA user_version` | `rusqlite_migration` 2.6 needs Rust 1.95 and rusqlite 0.40, not our 0.41. Ours is about 40 lines and takes a backup (`VACUUM INTO`) before migrating. |
+| Stored format | JSON beside a `format_version` column | `serde_json` was already a dependency, the data stays readable, and a one-hour ride is about 150 to 200 KB. |
+| Three representations | A domain type, a storage DTO and an IPC DTO for the same data | The frontend never sees a storage DTO, and domain types carry no storage serde attributes, so neither the code nor the IPC contract can change a stored format by accident. (IPC still sends some domain types as they are; see "Structure" in `KNOWN_ISSUES.md`.) |
+| Duplicate imports | `source_hash`: SHA-256 of the file's bytes | It doesn't change when the workout is renamed or stored in a new format, unlike a key on the name or on the encoded blocks. |
+| Recorded series | Power, cadence, heart rate, speed, distance and target power | An export to Strava, Garmin or intervals.icu needs speed and distance, and they can't be filled in afterwards. |
+| Missing values | `None`, and no point in the series | A recorded 0 W or 0 rpm the trainer never sent is wrong data. |
+| Short recordings | Kept, however short | The rider deletes them from the history. |
+| Riders | One (`user_profile` has only row 1) | Several would be a migration: a `riders` table and a `rider_id` on `completed_workouts`. |
+| A completed workout's name | The name as ridden, kept on rename and delete | It records what happened. `workout_id` still links it to the library (`ON DELETE SET NULL`), and a `LEFT JOIN workouts` could show the current name without a schema change. |
+| Live charts | The recording itself, streamed (`get_live_recording` plus `recording_update`) | Charts built from `indoor_bike_data` and `heart_rate` would lose their history when the page mounts again, and know nothing of pauses or workout time. |
+| Chart time | Workout time (`workoutMs`), computed in Rust | Points line up with the planned blocks, whose offsets are workout time. Storage keeps only `t_ms` and the pauses. |
+
+### What survives a failure
+
+| What happens | What survives |
+|---|---|
+| The database fails during the ride | Everything: the recorder keeps it in memory and calls again (`RetryPolicy::Background` within a call, the recorder's backoff between calls) |
+| A database job panics | Everything: rolled back and repeated |
+| A panic in the recorder, a crash, SIGKILL | The journal up to the last flush (about 1 s lost, `tests/kill.rs`), recovered on the next start |
+| A power cut | Everything up to the last commit (`synchronous=FULL`) |
+| A damaged file | Renamed to `<file>.corrupt-<unix ms>` and reported; a new database takes its place. Never deleted. |
+| A database from a newer Velo, or another program's file | Left as it is; the store is unavailable |
+| A failed migration | The copy taken just before, `<file>.bak-v<N>`; each migration is its own transaction |
+| The database still down at exit | The record, in a fallback file in `<file>.unsaved/`, imported on the next start. If even that can't be written, the journal up to the last flush |
+
 ## Error handling
 
+- A library workout stored in a format this Velo can't read (a newer one) still lists, since
+  the list reads only columns. Selecting it fails with `storage`, and the row stays as it is.
 - Module errors are `thiserror` enums (`BluetoothError`, `ConnectionError`, `SubscriptionError`,
-  `ControlPointError`, `RideControllerError`, `WorkoutParserError`, `WorkoutError`) and
-  convert into `AppError` with `?`. `Trainer::setup` only logs a `RideDataProviderError`.
+  `ControlPointError`, `RideControllerError`, `WorkoutParserError`, `WorkoutError`,
+  `StoreError`) and convert into `AppError` with `?`. `Trainer::setup` only logs a `RideDataProviderError`.
 - `AppError` serializes as `{ kind, message }`. `kind` is a stable string the frontend matches on
   (`src/errors.ts`), `message` is the `Display` text including the cause.
 - Commands that use Bluetooth (`get_devices`, `start_device_discovery`,
@@ -664,6 +880,10 @@ recording sink under paused tokio time.
   failures on the trainer's link `connection`.
 - Commands return errors. Spawned tasks have no caller, so they log and, when the user should
   know, send an `AppError` to `AppErrorChannel` (→ `app_error` event).
+- Database calls retry transient errors (busy, locked, I/O, disk full, can't open, a panicked
+  job or a dead worker) by their `RetryPolicy` and then return `StoreError`, which reaches the
+  frontend as `storage`. A panic in a database job is caught and rolled back, so it never ends
+  the worker thread (this needs `panic = "unwind"`, pinned in the root `Cargo.toml`).
 - `unwrap`/`expect`/`panic!`/`todo!` are denied by clippy outside tests (root `Cargo.toml`,
   `[workspace.lints.clippy]`, for every crate).
   The panic hook is a last resort that logs.
@@ -682,11 +902,21 @@ recording sink under paused tokio time.
 | `disconnect_from_heart_rate_monitor` | device | – (disconnects the heart rate monitor; nothing without one) | – | yes |
 | `get_connected_fms_device` | device | – | `BluetoothDevice` | no |
 | `set_target_power` | trainer (POC) | `power` (returns at once, failures as `APP_ERROR`) | – | no |
-| `parse_workout` | workout | `file` | `Block[]` | yes |
+| `import_workout` | library | `file` (adds it to the library, or finds it there) | `WorkoutSummary` (`{ id, name, importedAt }`) | yes |
+| `list_workouts` | library | – | `WorkoutSummary[]` (by name) | yes |
+| `rename_workout` | library | `id`, `name` (trimmed, not empty) | `WorkoutSummary` | yes |
+| `select_workout` | library | `id` (the workout `start_workout` runs) | `SelectedWorkout` (`{ id, name, blocks: Block[] }`) | yes |
+| `delete_workout` | library | `id` | – | yes |
+| `get_user_profile` | profile | – | `UserProfile \| null` (`{ name, weightKg, ftp }`; null before the first save) | yes |
+| `save_user_profile` | profile | `profile` (`UserProfile`; the weight is stored to the gram, a weight or FTP of 0 is refused) | `UserProfile` as saved (name trimmed) | yes |
 | `start_workout` | workout | `baseFtp` | – | yes |
 | `stop_workout` / `pause_workout` / `resume_workout` | workout | – | – | yes |
 | `set_workout_intensity` | workout | `intensity` (`{ kind: 'offset' \| 'percent', value }`, applied to each power target) | – | yes |
 | `get_workout_status` | workout | – | `WorkoutProgress \| null` (latest; changes come as `workout_status`) | yes |
+| `get_live_recording` | workout | – | `LiveRecording \| null` (the recording so far and its `lastSeq`, answered by the recorder task so they match; null when no workout records) | yes |
+| `list_completed_workouts` | history | – | `CompletedWorkoutSummary[]` (`{ id, workoutName, startedAt, endedAt, end: 'finished' \| 'stopped' \| 'recovered', elapsedMs, pausedMs, workoutMs }`, the latest first, from the columns; not the one recording) | yes |
+| `get_completed_workout` | history | `id` | `CompletedWorkoutDetail` (the summary plus `ftp`, `pauses`, `intensities`, `series` as in `LiveRecording`) | yes |
+| `delete_completed_workout` | history | `id` (repeatable; a recording one is left alone) | – | yes |
 
 Capabilities: `src-tauri/capabilities/migrated.json` (core, fs read, dialog, shell open, log).
 Adding a command end to end: `.claude/skills/add-tauri-command/SKILL.md`.

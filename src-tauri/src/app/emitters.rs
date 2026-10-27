@@ -1,18 +1,22 @@
 use tauri::{AppHandle, Emitter as _, Manager as _};
 use tokio::sync::{mpsc::Receiver, watch};
 use velo_ftms::gatt::GattPeripheral;
+use velo_workout::record::Measurement;
 
 use crate::{
     bluetooth::{device_list::DeviceList, discovery::DiscoveredDevice, dto::BluetoothDevice},
     ride::{
-        connected_devices::ConnectedDevice, heart_rate_monitor::HeartRateMonitor, trainer::Trainer,
-        workout::WorkoutState,
+        connected_devices::ConnectedDevice, heart_rate_monitor::HeartRateMonitor,
+        recording_dto::RecordingUpdate, trainer::Trainer, workout::WorkoutState,
     },
 };
 
 use super::{
-    channels::Receivers,
-    events::{APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, RIDE_DATA, WORKOUT_STATUS},
+    channels::{MeasurementChannel, Receivers},
+    events::{
+        APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, RECORDING_UPDATE, RIDE_DATA,
+        WORKOUT_STATUS,
+    },
     session::connected_devices,
     state::Slot,
 };
@@ -29,6 +33,7 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
         discovered,
         mut app_errors,
         mut bluetooth_status,
+        mut recording_updates,
     } = receivers;
 
     let app_error_handle = handle.clone();
@@ -67,9 +72,14 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
         }
     });
 
+    // Ride data and heart rates also go to the workout recorder. A send without a recorder
+    // listening fails, which is fine.
+    let measurements = handle.state::<MeasurementChannel>().sender.clone();
     let ride_data_handle = handle.clone();
+    let ride_measurements = measurements.clone();
     tauri::async_runtime::spawn(async move {
         while let Some(ride_data) = ride_data.recv().await {
+            let _ = ride_measurements.send(Measurement::from(&ride_data));
             if let Err(e) = ride_data_handle.emit(RIDE_DATA, ride_data) {
                 log::error!("Failed to emit ride data: {e}");
             }
@@ -79,8 +89,18 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
     let heart_rate_handle = handle.clone();
     tauri::async_runtime::spawn(async move {
         while let Some(heart_rate) = heart_rate.recv().await {
+            let _ = measurements.send(Measurement::from(&heart_rate));
             if let Err(e) = heart_rate_handle.emit(HEART_RATE, heart_rate) {
                 log::error!("Failed to emit the heart rate: {e}");
+            }
+        }
+    });
+
+    let recording_handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        while let Some(update) = recording_updates.recv().await {
+            if let Err(e) = recording_handle.emit(RECORDING_UPDATE, RecordingUpdate::from(update)) {
+                log::error!("Failed to emit a recording update: {e}");
             }
         }
     });

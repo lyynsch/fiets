@@ -1,21 +1,42 @@
 import { Box, Button, Flex, Heading, Stack, StackSeparator, Text } from '@chakra-ui/react';
-import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useCallback, useMemo, useState } from 'react';
-import { asWorkoutBlock, WorkoutBlock } from './workoutBlocks.models';
+import { errorMessage, showError } from '@/errors';
+import { asWorkoutBlock } from './workoutBlocks.models';
 import { Block } from './WorkoutBlocks';
-import { showError } from '@/errors';
+import { WorkoutLibraryList } from './WorkoutLibraryList';
+import { SelectedWorkout, WorkoutSummary } from './workoutLibrary.models';
+import { useImportWorkout, useSelectWorkout, useWorkouts } from './useWorkoutLibrary';
 
 export type WorkoutSelectionProps = {
   onIsValidChanged: (isValid: boolean) => void;
 };
 
+/**
+ * The workout library: import a workout file into it, and select the workout to ride.
+ */
 export const WorkoutSelection = ({ onIsValidChanged }: WorkoutSelectionProps) => {
-  const [blocks, setBlocks] = useState<WorkoutBlock[]>([]);
+  const [selected, setSelected] = useState<SelectedWorkout | null>(null);
+  const workouts = useWorkouts();
+  const importWorkout = useImportWorkout();
+  const selectWorkout = useSelectWorkout();
 
-  const parseWorkoutFile = useCallback(async () => {
+  const select = useCallback(
+    (id: number) => {
+      selectWorkout.mutate(id, {
+        onSuccess: (workout) => {
+          setSelected(workout);
+          onIsValidChanged(workout.blocks.length > 0);
+        },
+        onError: (e) => showError('Failed to select the workout', e),
+      });
+    },
+    [selectWorkout.mutate, onIsValidChanged]
+  );
+
+  const importWorkoutFile = useCallback(async () => {
     const file = await open({
-      title: 'Select a workout',
+      title: 'Import a workout',
       multiple: false,
       filters: [
         {
@@ -24,41 +45,64 @@ export const WorkoutSelection = ({ onIsValidChanged }: WorkoutSelectionProps) =>
         },
       ],
     });
-
     if (file === null) {
-      console.log('No file was selected');
       return;
     }
 
-    invoke<Record<string, unknown>[]>('parse_workout', { file })
-      .then((result) => {
-        console.log(result);
-        const workoutBlocks = result.map((block) => asWorkoutBlock(block));
-        setBlocks(workoutBlocks);
-        onIsValidChanged(workoutBlocks?.length > 0);
-      })
-      .catch((e) => showError('Failed to parse the workout', e));
-  }, [setBlocks]);
+    importWorkout.mutate(file, {
+      onSuccess: (workout) => select(workout.id),
+      onError: (e) => showError('Failed to import the workout', e),
+    });
+  }, [importWorkout.mutate, select]);
 
-  const mappedBlocks = useMemo(() => blocks?.map((b, i) => <Block key={i} block={b} />), [blocks]);
+  const onDeleted = useCallback(
+    (workout: WorkoutSummary) => {
+      if (workout.id === selected?.id) {
+        setSelected(null);
+        onIsValidChanged(false);
+      }
+    },
+    [selected, onIsValidChanged]
+  );
+
+  const blocks = useMemo(
+    () => selected?.blocks.map((block, i) => <Block key={i} block={asWorkoutBlock(block)} />) ?? [],
+    [selected]
+  );
 
   return (
     <Flex direction="column" rowGap={16}>
-      <Box>
+      <Flex direction="column" rowGap={4}>
         <Heading size="md">Workouts</Heading>
-        <Button size="md" onClick={parseWorkoutFile}>
-          Open workout file
-        </Button>
-      </Box>
-      {blocks ? (
+        {workouts.isError ? (
+          <Text color="fg.error">
+            The workouts could not be loaded. {errorMessage(workouts.error)}
+          </Text>
+        ) : (
+          <WorkoutLibraryList
+            workouts={workouts.data ?? []}
+            selectedId={selected?.id ?? null}
+            onSelect={(workout) => select(workout.id)}
+            onDeleted={onDeleted}
+          />
+        )}
+        <Box>
+          <Button size="md" onClick={importWorkoutFile} loading={importWorkout.isPending}>
+            Import workout file
+          </Button>
+        </Box>
+      </Flex>
+      {selected && (
         <Flex flexDirection="column" rowGap={8}>
-          <Heading size="md">Your workout</Heading>
-          <Stack separator={<StackSeparator />} gap="4">
-            {mappedBlocks}
-          </Stack>
+          <Heading size="md">{selected.name}</Heading>
+          {blocks.length > 0 ? (
+            <Stack separator={<StackSeparator />} gap="4">
+              {blocks}
+            </Stack>
+          ) : (
+            <Text>No workout blocks found</Text>
+          )}
         </Flex>
-      ) : (
-        <Text>{'No workout blocks found'}</Text>
       )}
     </Flex>
   );

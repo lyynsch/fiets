@@ -1,19 +1,22 @@
 import { Flex, Heading, NumberInput, Button, Field, Text } from '@chakra-ui/react';
 import { WorkoutSelection } from './WorkoutSelection';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { showError } from '@/errors';
+import { useUserProfile } from '@/profile';
 import { RideDataDisplay } from '@/ride';
 import { useWorkoutProgress } from './useWorkoutProgress';
 import { IntensityControl } from './IntensityControl';
+import { RecordingChart } from './RecordingChart';
+import { useLiveRecording } from './useLiveRecording';
 import { WorkoutProgress } from './workoutProgress.models';
 
 type WorkoutSettingsProps = {
+  initialFtp: number;
   onBaseFtpChange: (ftp: number) => void;
 };
 
-const WorkoutSettings = ({ onBaseFtpChange }: WorkoutSettingsProps) => {
-  const [baseFtp, setBaseFtp] = useState(100);
+const WorkoutSettings = ({ initialFtp, onBaseFtpChange }: WorkoutSettingsProps) => {
   const [isValid, setIsValid] = useState(true);
 
   const isValidInput = (asNumber: number) =>
@@ -23,7 +26,7 @@ const WorkoutSettings = ({ onBaseFtpChange }: WorkoutSettingsProps) => {
     <Field.Root invalid={!isValid}>
       <Field.Label>Base watts (FTP)</Field.Label>
       <NumberInput.Root
-        defaultValue={`${baseFtp}`}
+        defaultValue={`${initialFtp}`}
         min={10}
         max={800}
         onValueChange={(e) => {
@@ -31,7 +34,6 @@ const WorkoutSettings = ({ onBaseFtpChange }: WorkoutSettingsProps) => {
           const valid = isValidInput(e.valueAsNumber);
           setIsValid(valid);
           if (valid) {
-            setBaseFtp(value);
             onBaseFtpChange(value);
           }
         }}>
@@ -59,6 +61,9 @@ const statusOf = (progress: WorkoutProgress | null | undefined): WorkoutStatus =
   }
 };
 
+/** The FTP the workout page starts with when the profile has none */
+const DEFAULT_FTP = 100;
+
 /** m:ss */
 const formatTime = (ms: number): string => {
   const seconds = Math.floor(ms / 1000);
@@ -67,10 +72,18 @@ const formatTime = (ms: number): string => {
 
 export const WorkoutPage = () => {
   const [isWorkoutValid, setIsWorkoutValid] = useState(false);
-  const [baseFtp, setBaseFtp] = useState(100);
+  // The profile's FTP once it has loaded; it can still be changed for this workout.
+  const profileFtp = useUserProfile().data?.ftp ?? null;
+  const [baseFtp, setBaseFtp] = useState(profileFtp ?? DEFAULT_FTP);
+  useEffect(() => {
+    if (profileFtp !== null) {
+      setBaseFtp(profileFtp);
+    }
+  }, [profileFtp]);
   // The backend's, so pauses on the trainer and a workout that ends or is stopped show here.
   const { data: progress } = useWorkoutProgress();
   const status = statusOf(progress);
+  const { data: liveRecording } = useLiveRecording();
 
   const startWorkout = useCallback(() => {
     invoke('start_workout', { baseFtp }).catch((e) => {
@@ -100,7 +113,11 @@ export const WorkoutPage = () => {
     <Flex direction="column" rowGap={16}>
       <Heading size="xl">Workout</Heading>
       <Flex direction="column" rowGap={8}>
-        <WorkoutSettings onBaseFtpChange={setBaseFtp} />
+        <WorkoutSettings
+          key={profileFtp ?? 'default'}
+          initialFtp={profileFtp ?? DEFAULT_FTP}
+          onBaseFtpChange={setBaseFtp}
+        />
         <WorkoutSelection onIsValidChanged={setIsWorkoutValid} />
       </Flex>
       <Flex>
@@ -130,6 +147,7 @@ export const WorkoutPage = () => {
         </Flex>
       )}
       <RideDataDisplay />
+      {liveRecording && <RecordingChart series={liveRecording.series} />}
     </Flex>
   );
 };

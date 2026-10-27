@@ -6,14 +6,19 @@ mod bluetooth;
 mod commands;
 mod ride;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use log::LevelFilter;
-use tauri::{AppHandle, Manager, RunEvent};
+use tauri::{App, AppHandle, Manager, RunEvent};
 use tauri_plugin_log::{self, Target, TargetKind};
+use velo_store::{error::StoreError, workout_history::WorkoutHistory, Store};
 
 use app::{
-    channels::{manage_channels, AppErrorChannel, BluetoothStatusChannel},
+    channels::{
+        manage_channels, AppErrorChannel, BluetoothStatusChannel, MeasurementChannel,
+        RecordingChannel,
+    },
     emitters::spawn_emitters,
     session::{self, get_or_create_context},
     state::Slot,
@@ -25,19 +30,36 @@ use commands::{
         disconnect_from_heart_rate_monitor, get_bluetooth_status, get_connected_fms_device,
         get_devices, start_device_discovery, stop_device_discovery,
     },
+    history::{delete_completed_workout, get_completed_workout, list_completed_workouts},
+    library::{delete_workout, import_workout, list_workouts, rename_workout, select_workout},
+    profile::{get_user_profile, save_user_profile},
     trainer::set_target_power,
     workout::{
-        get_workout_status, parse_workout, pause_workout, resume_workout, set_workout_intensity,
-        start_workout, stop_workout,
+        get_live_recording, get_workout_status, pause_workout, resume_workout,
+        set_workout_intensity, start_workout, stop_workout,
     },
 };
-use ride::{heart_rate_monitor::HeartRateMonitor, trainer::Trainer, workout::WorkoutState};
+use ride::{
+    heart_rate_monitor::HeartRateMonitor,
+    trainer::Trainer,
+    workout::{RecorderSetup, WorkoutState},
+};
 
 /**
  * How long the exit hook may take to stop the workout, release the trainer and disconnect it
  * and the heart rate monitor.
  */
 const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/**
+ * The database file in the app data folder. Debug builds use their own, so `tauri dev` never
+ * migrates the real one.
+ */
+const DATABASE_FILE: &str = if cfg!(debug_assertions) {
+    "velo-dev.db"
+} else {
+    "velo.db"
+};
 
 /**
  * Panics in spawned tasks don't exit the app, they end the task. Log them through the log
@@ -56,7 +78,14 @@ pub fn run() {
     let _ = fix_path_env::fix();
     install_panic_hook();
 
-    let result = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // First, so a second start never opens the database or Bluetooth: it only brings the
+    // running app forward and exits. Two instances would record into the same database.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        focus_main_window(app);
+    }));
+    let result = builder
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
@@ -83,6 +112,29 @@ pub fn run() {
             app.manage(Slot::<HeartRateMonitor>::default());
 
             spawn_emitters(app.handle(), receivers);
+
+            // Opening the database happens on its worker thread and never fails setup. Ask for
+            // its schema version once, so a problem with it is reported right away, then
+            // recover the recordings an earlier run left behind.
+            let store = open_store(app);
+            app.manage(store.library.clone());
+            app.manage(store.profiles.clone());
+            app.manage(store.history.clone());
+            app.manage(RecorderSetup {
+                journal: Arc::new(store.history.clone()),
+                measurements: app.state::<MeasurementChannel>().sender.clone(),
+                errors: app.state::<AppErrorChannel>().store_errors(),
+                live_updates: app.state::<RecordingChannel>().sender.clone(),
+            });
+            let store_errors = app.state::<AppErrorChannel>().sender.clone();
+            tauri::async_runtime::spawn(async move {
+                for e in check_and_recover(&store).await {
+                    log::error!("{e}");
+                    if store_errors.send(e.into()).await.is_err() {
+                        log::warn!("Could not report the error, error channel closed");
+                    }
+                }
+            });
 
             // Set up Bluetooth eagerly, which also starts following its status. If it fails
             // the app keeps running and the next Bluetooth command tries again.
@@ -114,13 +166,23 @@ pub fn run() {
             get_connected_fms_device,
             start_device_discovery,
             stop_device_discovery,
-            parse_workout,
+            import_workout,
+            list_workouts,
+            rename_workout,
+            select_workout,
+            delete_workout,
+            get_user_profile,
+            save_user_profile,
             start_workout,
             stop_workout,
             pause_workout,
             resume_workout,
             set_workout_intensity,
-            get_workout_status
+            get_workout_status,
+            get_live_recording,
+            list_completed_workouts,
+            get_completed_workout,
+            delete_completed_workout
         ])
         .build(tauri::generate_context!());
 
@@ -139,6 +201,62 @@ pub fn run() {
 }
 
 /**
+ * Brings the running app forward when it is started again.
+ */
+#[cfg(desktop)]
+fn focus_main_window(app: &AppHandle) {
+    log::info!("Velo was started again; showing the running one instead.");
+    let Some(window) = app.get_webview_window("main") else {
+        log::warn!("There is no main window to show");
+        return;
+    };
+    let shown = window
+        .unminimize()
+        .and_then(|()| window.show())
+        .and_then(|()| window.set_focus());
+    if let Err(e) = shown {
+        log::warn!("Could not show the main window: {e}");
+    }
+}
+
+/**
+ * The store at `DATABASE_FILE` in the app data folder. Without that folder it is unavailable:
+ * every call fails, saying why, and the rest of the app works as before.
+ */
+fn open_store(app: &App) -> Store {
+    match app.path().app_data_dir() {
+        Ok(folder) => Store::open(
+            folder.join(DATABASE_FILE),
+            app.state::<AppErrorChannel>().store_errors(),
+        ),
+        Err(e) => {
+            log::error!("No app data folder for the database: {e}");
+            Store::unavailable(e.to_string())
+        }
+    }
+}
+
+/**
+ * Opens the database and recovers the workouts an earlier run was recording when it ended.
+ * Returns what went wrong.
+ */
+async fn check_and_recover(store: &Store) -> Vec<StoreError> {
+    match store.schema_version().await {
+        Ok(version) => log::info!("Opened the database, schema version {version}"),
+        Err(e) => return vec![e],
+    }
+    match store.history.recover().await {
+        Ok(recovery) => {
+            if !recovery.recovered.is_empty() {
+                log::info!("Recovered {} workouts", recovery.recovered.len());
+            }
+            recovery.failed
+        }
+        Err(e) => vec![e],
+    }
+}
+
+/**
  * Leaves the trainer as another app would expect it: no workout setting targets, out of ERG,
  * not controlled and disconnected. Disconnects the heart rate monitor too. Runs on the main
  * thread, outside the async runtime, so it may block on it. Gives up after `EXIT_TIMEOUT`, so a
@@ -150,7 +268,14 @@ fn on_exit(handle: &AppHandle) {
     let trainer = handle.state::<Slot<Trainer>>();
     let heart_rate_monitor = handle.state::<Slot<HeartRateMonitor>>();
     let discovery = handle.state::<Slot<DeviceDiscovery>>();
-    let shutdown = session::shutdown(&workout_state, &trainer, &heart_rate_monitor, &discovery);
+    let history = handle.state::<WorkoutHistory>();
+    let shutdown = session::shutdown(
+        &workout_state,
+        &trainer,
+        &heart_rate_monitor,
+        &discovery,
+        &*history,
+    );
 
     let result = tauri::async_runtime::block_on(tokio::time::timeout(EXIT_TIMEOUT, shutdown));
     if result.is_err() {

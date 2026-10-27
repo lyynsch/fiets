@@ -7,15 +7,22 @@ use thiserror::Error;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::{watch, Mutex};
+use tokio::time::{timeout_at, Instant};
 use velo_ftms::gatt::GattPeripheral;
 use velo_workout::{
     intensity::Intensity,
     plan::WorkoutPlan,
-    runner::{Command, Phase, WorkoutHandle, WorkoutStatus},
+    record::{Measurement, RecordingStart},
+    recorder::{
+        JournalErrors, LiveUpdate, RecorderInputs, RecordingJournal, RecordingSnapshot,
+        UnsavedRecord, WorkoutRecorder,
+    },
+    runner::{Command, Phase, WorkoutEvent, WorkoutHandle, WorkoutStatus},
     target::{Target, TargetSink},
-    workout_parser::Block,
+    workout_parser::Workout,
 };
 
+use super::ride_data::unix_time_ms;
 use super::trainer::{Trainer, TrainerEvent};
 
 const LOGGER_TARGET: &str = "Workout";
@@ -43,6 +50,28 @@ pub enum WorkoutError {
     InvalidIntensity,
     #[error("No trainer is set up. Connect to a trainer first.")]
     NoTrainer,
+}
+
+/**
+ * The workout the next start runs: what the library holds of it.
+ */
+#[derive(Debug, Clone, PartialEq)]
+pub struct Selection {
+    /** The library workout's id, linked from its completed workouts */
+    pub library_id: Option<i64>,
+    pub workout: Workout,
+}
+
+/**
+ * How each workout is recorded: where the recording goes (the database's `WorkoutHistory` in
+ * the app), the measurements to record, and where the journal's failures are reported.
+ */
+pub struct RecorderSetup<J: RecordingJournal> {
+    pub journal: Arc<J>,
+    pub measurements: broadcast::Sender<Measurement>,
+    pub errors: JournalErrors<J::Error>,
+    /** Where each recorder sends its live updates (`RecordingChannel` in the app) */
+    pub live_updates: mpsc::Sender<LiveUpdate>,
 }
 
 /**
@@ -82,8 +111,10 @@ pub struct WorkoutProgress {
 
 #[derive(Default)]
 struct WorkoutStateInner {
-    blocks: Vec<Block>,
+    selected: Option<Selection>,
     running: Option<WorkoutHandle>,
+    /** Every workout's recorder until its record is in the journal, for `recordings_finished` */
+    recorders: Vec<WorkoutRecorder>,
 }
 
 /**
@@ -110,25 +141,28 @@ impl Default for WorkoutState {
 
 impl WorkoutState {
     /**
-     * Makes `blocks` the workout the next `start` runs. Rejected while a workout is active.
+     * Makes `selection` the workout the next `start` runs. Rejected while a workout is active.
      */
-    pub async fn select(&self, blocks: Vec<Block>) -> Result<(), WorkoutError> {
+    pub async fn select(&self, selection: Selection) -> Result<(), WorkoutError> {
         let mut state = self.inner.lock().await;
         if state.active().is_some() {
             return Err(WorkoutError::AlreadyRunning);
         }
-        state.blocks = blocks;
+        state.selected = Some(selection);
         Ok(())
     }
 
     /**
-     * Starts the runner on the trainer (None if there is none), and the per-workout task that
-     * publishes its progress and follows the trainer's pauses.
+     * Starts the runner on the trainer (None if there is none), its recorder, and the
+     * per-workout task that publishes its progress and follows the trainer's pauses. The
+     * recorder listens before the runner starts, so it misses nothing; it never holds the
+     * workout up.
      */
-    pub async fn start(
+    pub async fn start<J: RecordingJournal>(
         &self,
         ftp: u16,
         trainer: Option<WorkoutTrainer>,
+        recorder: &RecorderSetup<J>,
     ) -> Result<(), WorkoutError> {
         if ftp == 0 {
             return Err(WorkoutError::InvalidFtp);
@@ -137,13 +171,23 @@ impl WorkoutState {
         let mut state = self.inner.lock().await;
         if state.active().is_some() {
             return Err(WorkoutError::AlreadyRunning);
-        } else if state.blocks.is_empty() {
-            return Err(WorkoutError::NoWorkoutSelected);
         }
+        let Some(selection) = state
+            .selected
+            .clone()
+            .filter(|selection| !selection.workout.blocks.is_empty())
+        else {
+            return Err(WorkoutError::NoWorkoutSelected);
+        };
         let trainer = trainer.ok_or(WorkoutError::NoTrainer)?;
 
         log::debug!(target: &LOGGER_TARGET, "Starting workout with an FTP of {ftp} W.");
-        let handle = WorkoutHandle::start(WorkoutPlan::new(&state.blocks, ftp), trainer.sink);
+        let plan = WorkoutPlan::new(&selection.workout.blocks, ftp);
+        let (events, workout_events) = mpsc::unbounded_channel();
+        let recording = recorder.start(selection, ftp, workout_events);
+        state.recorders.retain(|recorder| !recorder.is_finished());
+        state.recorders.push(recording);
+        let handle = WorkoutHandle::start_observed(plan, trainer.sink, events);
         tokio::spawn(follow_workout(
             handle.status(),
             Some(trainer.events),
@@ -220,6 +264,34 @@ impl WorkoutState {
     }
 
     /**
+     * The latest workout's recording so far, None once it has ended or before the first one.
+     */
+    pub async fn live_recording(&self) -> Option<RecordingSnapshot> {
+        let snapshots = self.inner.lock().await.recorders.last()?.snapshots();
+        snapshots.get().await
+    }
+
+    /**
+     * Waits up to `limit` until every workout's record is in the journal. A workout that is
+     * still running is recorded until it ends, so stop it first. Returns the records that
+     * didn't make it in time (the recorder tries for as long as the journal fails), for a
+     * `RecordFallback`. A recording that hasn't even ended has no record yet; the next start
+     * recovers it from the journal.
+     */
+    pub async fn recordings_finished(&self, limit: Duration) -> Vec<UnsavedRecord> {
+        let recorders = std::mem::take(&mut self.inner.lock().await.recorders);
+        let deadline = Instant::now() + limit;
+        let mut unsaved = vec![];
+        for recorder in recorders {
+            let record = recorder.unsaved();
+            if timeout_at(deadline, recorder.finished()).await.is_err() {
+                unsaved.extend(record.borrow().clone());
+            }
+        }
+        unsaved
+    }
+
+    /**
      * Takes the workout out, whether it is still active or not.
      */
     pub async fn take_running(&self) -> Option<WorkoutHandle> {
@@ -232,6 +304,36 @@ impl WorkoutState {
     #[cfg(test)]
     pub async fn set_running(&self, handle: WorkoutHandle) {
         self.inner.lock().await.running = Some(handle);
+    }
+}
+
+impl<J: RecordingJournal> RecorderSetup<J> {
+    /**
+     * Starts recording `selection` at `ftp` from now on, with the runner's events.
+     */
+    fn start(
+        &self,
+        selection: Selection,
+        ftp: u16,
+        workout_events: mpsc::UnboundedReceiver<WorkoutEvent>,
+    ) -> WorkoutRecorder {
+        let start = RecordingStart {
+            workout: selection.workout,
+            ftp_w: ftp,
+            started_at: i64::try_from(unix_time_ms()).unwrap_or(i64::MAX),
+        };
+        let inputs = RecorderInputs {
+            workout_events,
+            measurements: self.measurements.subscribe(),
+            live_updates: Some(self.live_updates.clone()),
+        };
+        WorkoutRecorder::start(
+            Arc::clone(&self.journal),
+            start,
+            selection.library_id,
+            inputs,
+            Arc::clone(&self.errors),
+        )
     }
 }
 
@@ -377,7 +479,13 @@ mod tests {
     use std::time::Duration;
 
     use tokio::time::{sleep, timeout};
-    use velo_workout::{runner::PAUSE_TARGET, target::Target, testing::RecordingSink};
+    use velo_workout::{
+        record::{RecordEnd, TrainerMeasurement},
+        runner::PAUSE_TARGET,
+        target::Target,
+        testing::{MemoryJournal, RecordingSink},
+        workout_parser::Block,
+    };
 
     use super::*;
 
@@ -387,7 +495,7 @@ mod tests {
             let state = selected(vec![steady(2)]).await;
             let mut progress = state.progress_changes();
 
-            state.start(200, trainer()).await.unwrap();
+            state.start(200, trainer(), &recorder()).await.unwrap();
 
             let running = wait_for_phase(&mut progress, Phase::Running).await;
             assert_eq!((running.total_ms, running.target_power), (2_000, Some(100)));
@@ -404,7 +512,7 @@ mod tests {
         guard(async {
             let state = selected(vec![steady(60)]).await;
             let mut progress = state.progress_changes();
-            state.start(200, trainer()).await.unwrap();
+            state.start(200, trainer(), &recorder()).await.unwrap();
 
             state.stop().await.unwrap();
 
@@ -450,7 +558,7 @@ mod tests {
         guard(async {
             let state = selected(vec![steady(60)]).await;
             let mut progress = state.progress_changes();
-            state.start(200, trainer()).await.unwrap();
+            state.start(200, trainer(), &recorder()).await.unwrap();
 
             state.set_intensity(Intensity::Offset(15)).await.unwrap();
 
@@ -470,7 +578,7 @@ mod tests {
     async fn an_intensity_that_leaves_no_power_at_ftp_is_rejected() {
         guard(async {
             let state = selected(vec![steady(60)]).await;
-            state.start(200, trainer()).await.unwrap();
+            state.start(200, trainer(), &recorder()).await.unwrap();
 
             for intensity in [Intensity::Offset(-200), Intensity::Percent(0)] {
                 let result = state.set_intensity(intensity).await;
@@ -531,12 +639,111 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_started_workout_is_recorded_until_it_ends() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            let (measurements, _) = broadcast::channel(16);
+            let recorder = recorder_on(journal.clone(), measurements.clone());
+            let state = selected(vec![steady(60)]).await;
+            state.start(200, trainer(), &recorder).await.unwrap();
+            sleep(Duration::from_secs(5)).await;
+            let power = Measurement::Trainer(TrainerMeasurement {
+                power_w: Some(98),
+                ..TrainerMeasurement::default()
+            });
+            measurements.send(power).unwrap();
+            sleep(Duration::from_secs(5)).await;
+
+            state.stop().await.unwrap();
+            assert_eq!(state.recordings_finished(Duration::from_secs(60)).await, []);
+
+            let id = state_recording_id(&journal);
+            let header = journal.header(&id).unwrap();
+            assert_eq!(header.library_id, Some(3));
+            assert_eq!(header.workout_name, "Steady");
+            let record = journal.record(&id).unwrap();
+            assert_eq!(record.end, RecordEnd::Stopped);
+            assert_eq!(record.recording.ftp_w, 200);
+            assert_eq!(record.recording.series.power_w.values(), [98]);
+            assert_eq!(
+                record.recording.series.target_power_w.values(),
+                [Some(100), None]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_live_recording_is_there_while_the_workout_records() {
+        guard(async {
+            let state = selected(vec![steady(2)]).await;
+            let mut progress = state.progress_changes();
+            assert_eq!(
+                state.live_recording().await,
+                None,
+                "before the first workout"
+            );
+
+            state.start(200, trainer(), &recorder()).await.unwrap();
+            sleep(Duration::from_millis(500)).await;
+            let live = state.live_recording().await.unwrap();
+            assert_eq!(live.recording.workout.name, "Steady");
+            assert_eq!(live.recording.series.target_power_w.values(), [Some(100)]);
+
+            wait_for_phase(&mut progress, Phase::Finished).await;
+            sleep(Duration::from_millis(1)).await;
+            assert_eq!(state.live_recording().await, None, "after the end");
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_workout_that_ends_by_itself_is_recorded_as_finished() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            let recorder = recorder_on(journal.clone(), broadcast::channel(16).0);
+            let state = selected(vec![steady(2)]).await;
+            let mut progress = state.progress_changes();
+            state.start(200, trainer(), &recorder).await.unwrap();
+
+            wait_for_phase(&mut progress, Phase::Finished).await;
+            assert_eq!(state.recordings_finished(Duration::from_secs(60)).await, []);
+
+            let record = journal.record(&state_recording_id(&journal)).unwrap();
+            assert_eq!(record.end, RecordEnd::Finished);
+            assert_eq!(record.elapsed_ms, 2_000);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_record_the_journal_does_not_take_in_time_comes_back() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            journal.fail(true);
+            let recorder = recorder_on(journal.clone(), broadcast::channel(16).0);
+            let state = selected(vec![steady(60)]).await;
+            state.start(200, trainer(), &recorder).await.unwrap();
+            sleep(Duration::from_secs(5)).await;
+            state.stop().await.unwrap();
+
+            let unsaved = state.recordings_finished(Duration::from_secs(2)).await;
+
+            assert_eq!(unsaved.len(), 1);
+            assert_eq!(unsaved[0].header.workout_name, "Steady");
+            assert_eq!(unsaved[0].record.end, RecordEnd::Stopped);
+            assert_eq!(journal.recording_ids(), [], "never got through");
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn starting_while_active_is_rejected() {
         guard(async {
             let state = selected(vec![steady(60)]).await;
-            state.start(200, trainer()).await.unwrap();
+            state.start(200, trainer(), &recorder()).await.unwrap();
 
-            let result = state.start(200, trainer()).await;
+            let result = state.start(200, trainer(), &recorder()).await;
 
             assert!(matches!(result, Err(WorkoutError::AlreadyRunning)));
         })
@@ -548,7 +755,7 @@ mod tests {
         guard(async {
             let state = selected(vec![steady(60)]).await;
 
-            let result = state.start(200, None).await;
+            let result = state.start(200, None, &recorder()).await;
 
             assert!(matches!(result, Err(WorkoutError::NoTrainer)));
             assert!(state.inner.lock().await.running.is_none());
@@ -561,7 +768,7 @@ mod tests {
         guard(async {
             let state = WorkoutState::default();
 
-            let result = state.start(200, None).await;
+            let result = state.start(200, None, &recorder()).await;
 
             assert!(matches!(result, Err(WorkoutError::NoWorkoutSelected)));
         })
@@ -636,7 +843,7 @@ mod tests {
     async fn many_presses_never_block() {
         guard(async {
             let state = selected(vec![steady(600)]).await;
-            state.start(200, trainer()).await.unwrap();
+            state.start(200, trainer(), &recorder()).await.unwrap();
             let status = state.inner.lock().await.running.as_ref().unwrap().status();
 
             timeout(Duration::from_secs(1), async {
@@ -659,6 +866,13 @@ mod tests {
             assert_eq!(status.borrow().phase, Phase::Paused);
         })
         .await;
+    }
+
+    /// The one recording the journal has.
+    fn state_recording_id(journal: &MemoryJournal) -> velo_workout::recorder::RecordingId {
+        let ids = journal.recording_ids();
+        assert_eq!(ids.len(), 1, "{ids:?}");
+        ids[0].clone()
     }
 
     fn trainer() -> Option<WorkoutTrainer> {
@@ -723,8 +937,35 @@ mod tests {
 
     async fn selected(blocks: Vec<Block>) -> WorkoutState {
         let state = WorkoutState::default();
-        state.select(blocks).await.unwrap();
+        state.select(selection(blocks)).await.unwrap();
         state
+    }
+
+    fn selection(blocks: Vec<Block>) -> Selection {
+        Selection {
+            library_id: Some(3),
+            workout: Workout {
+                name: "Steady".into(),
+                blocks,
+            },
+        }
+    }
+
+    /// Records into a `MemoryJournal`, without measurements.
+    fn recorder() -> RecorderSetup<MemoryJournal> {
+        recorder_on(MemoryJournal::new(), broadcast::channel(16).0)
+    }
+
+    fn recorder_on(
+        journal: Arc<MemoryJournal>,
+        measurements: broadcast::Sender<Measurement>,
+    ) -> RecorderSetup<MemoryJournal> {
+        RecorderSetup {
+            journal,
+            measurements,
+            errors: Arc::new(|_| {}),
+            live_updates: mpsc::channel(64).0,
+        }
     }
 
     fn steady(duration_secs: u64) -> Block {
