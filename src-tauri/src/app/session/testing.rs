@@ -1,0 +1,272 @@
+//! The fakes and helpers the session's tests share.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use btleplug::api::Service;
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio::time::{sleep, timeout};
+use uuid::Uuid;
+use velo_ftms::connectivity::ConnectionError;
+use velo_ftms::fitness_machine_service::FitnessMachineService;
+use velo_ftms::gatt::GattPeripheral as _;
+use velo_ftms::testing::{fitness_machine_service, heart_rate_service, Call, FakePeripheral};
+use velo_ftms::uuids::FMC_CONTROL_POINT_UUID;
+use velo_store::workout_library::WorkoutLibrary;
+use velo_workout::{
+    plan::WorkoutPlan,
+    record::Measurement,
+    runner::{WorkoutHandle, WorkoutStatus},
+    target::TargetSink,
+    testing::MemoryJournal,
+    workout_parser::{Block, Workout},
+};
+
+use crate::{
+    app::{
+        channels::{AppErrorChannel, MeasurementChannel},
+        error::AppResult,
+        state::Slot,
+    },
+    bluetooth::{
+        device_context::DeviceConnector, discovery::DeviceDiscovery, error::BluetoothError,
+        testing::FakeDeviceEvents,
+    },
+    ride::{
+        heart_rate_monitor::HeartRateMonitor,
+        recordings::{RecorderSetup, Recordings},
+        trainer::Trainer,
+        workout::{Selection, WorkoutState, WorkoutTrainer},
+    },
+};
+
+use super::{connect_heart_rate_monitor, connect_trainer};
+
+/**
+ * Connects its one fake, whatever the id, which has an FMS and a Heart Rate Service unless
+ * `without` or `with_failing_discovery` say otherwise.
+ */
+pub(crate) struct FakeConnector {
+    peripheral: FakePeripheral,
+    /** None: discovering the services times out */
+    services: Option<BTreeSet<Service>>,
+}
+
+impl FakeConnector {
+    pub(crate) fn new(peripheral: &FakePeripheral) -> FakeConnector {
+        FakeConnector {
+            peripheral: peripheral.clone(),
+            services: Some(BTreeSet::from([
+                fitness_machine_service(),
+                heart_rate_service(),
+            ])),
+        }
+    }
+
+    pub(crate) fn without(mut self, uuid: Uuid) -> FakeConnector {
+        if let Some(services) = self.services.as_mut() {
+            services.retain(|service| service.uuid != uuid);
+        }
+        self
+    }
+
+    pub(crate) fn with_failing_discovery(self) -> FakeConnector {
+        FakeConnector {
+            services: None,
+            ..self
+        }
+    }
+}
+
+#[async_trait]
+impl DeviceConnector for FakeConnector {
+    type Peripheral = FakePeripheral;
+
+    async fn connect(&self, _device_id: &str) -> Result<FakePeripheral, BluetoothError> {
+        self.peripheral
+            .connect()
+            .await
+            .map_err(|e| BluetoothError::DeviceConnectionFailed(e.to_string()))?;
+        Ok(self.peripheral.clone())
+    }
+
+    async fn discover_services(
+        &self,
+        _peripheral: &FakePeripheral,
+    ) -> Result<BTreeSet<Service>, ConnectionError> {
+        self.services.clone().ok_or(ConnectionError::Timeout)
+    }
+}
+
+/**
+ * `connect_trainer` through `connector`, with channels nobody reads.
+ */
+pub(crate) async fn connect(
+    connector: &FakeConnector,
+    trainer: &Slot<Trainer<FakePeripheral>>,
+    workout_state: &WorkoutState,
+) -> AppResult<()> {
+    let measurements = MeasurementChannel {
+        sender: broadcast::channel(8).0,
+    };
+    let app_errors = AppErrorChannel {
+        sender: mpsc::channel(8).0,
+    };
+    connect_trainer(
+        "fake-trainer",
+        connector,
+        trainer,
+        workout_state,
+        &measurements,
+        &app_errors,
+    )
+    .await
+}
+
+/**
+ * `connect_heart_rate_monitor` through `connector`, with a channel nobody reads.
+ */
+pub(crate) async fn connect_monitor(
+    connector: &FakeConnector,
+    monitors: &Slot<HeartRateMonitor<FakePeripheral>>,
+) -> AppResult<()> {
+    let measurements = MeasurementChannel {
+        sender: broadcast::channel(8).0,
+    };
+    connect_heart_rate_monitor("fake-hrm", connector, monitors, &measurements).await
+}
+
+/**
+ * A trainer set up on `peripheral`, which has to answer the control point.
+ */
+pub(crate) async fn trainer_on(peripheral: &FakePeripheral) -> Trainer<FakePeripheral> {
+    let fms = FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
+    Trainer::setup(fms, broadcast::channel(8).0, Arc::new(|_| {}))
+        .await
+        .unwrap()
+}
+
+pub(crate) fn no_discovery() -> Slot<DeviceDiscovery<FakeDeviceEvents>> {
+    Slot::default()
+}
+
+pub(crate) async fn slot_with(peripheral: &FakePeripheral) -> Slot<Trainer<FakePeripheral>> {
+    let slot = Slot::default();
+    slot.replace(Some(trainer_on(peripheral).await)).await;
+    slot
+}
+
+/**
+ * Where a workout on the trainer in `slot` sets its targets.
+ */
+pub(crate) async fn targets_of(slot: &Slot<Trainer<FakePeripheral>>) -> Arc<dyn TargetSink> {
+    WorkoutTrainer::from(&slot.get().await.unwrap()).sink
+}
+
+/**
+ * A workout state with a running workout that sets 200 W on `sink`, and its status.
+ */
+pub(crate) async fn running_workout(
+    sink: Arc<dyn TargetSink>,
+) -> (WorkoutState, watch::Receiver<WorkoutStatus>) {
+    let block = Block::SteadyState {
+        duration_ms: 600_000,
+        power: 1.0,
+    };
+    let handle = WorkoutHandle::start(WorkoutPlan::new(&[block], 200), sink);
+    let status = handle.status();
+    let workout_state = WorkoutState::default();
+    workout_state.set_running(handle).await;
+    (workout_state, status)
+}
+
+/**
+ * A library in a new database in a temp dir. Real time: the database runs on a thread.
+ */
+pub(crate) fn library() -> (tempfile::TempDir, WorkoutLibrary) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = velo_store::Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
+    (dir, store.library)
+}
+
+pub(crate) fn workout_file(
+    dir: &tempfile::TempDir,
+    file_name: &str,
+    xml: &str,
+) -> std::path::PathBuf {
+    let path = dir.path().join(file_name);
+    std::fs::write(&path, xml).unwrap();
+    path
+}
+
+/**
+ * Records into a `MemoryJournal`, without measurements.
+ */
+pub(crate) fn recorder() -> Recordings<MemoryJournal> {
+    recorder_into(MemoryJournal::new())
+}
+
+pub(crate) fn recorder_into(journal: Arc<MemoryJournal>) -> Recordings<MemoryJournal> {
+    recorder_of(journal, broadcast::channel(16).0)
+}
+
+pub(crate) fn recorder_of(
+    journal: Arc<MemoryJournal>,
+    measurements: broadcast::Sender<Measurement>,
+) -> Recordings<MemoryJournal> {
+    Recordings::new(RecorderSetup {
+        journal,
+        measurements,
+        errors: Arc::new(|_| {}),
+        live_updates: mpsc::channel(64).0,
+    })
+}
+
+/**
+ * A workout state with a 10 minute workout selected at 100 % FTP, not started.
+ */
+pub(crate) async fn selected_workout() -> WorkoutState {
+    let workout_state = WorkoutState::default();
+    let block = Block::SteadyState {
+        duration_ms: 600_000,
+        power: 1.0,
+    };
+    let selection = Selection {
+        library_id: None,
+        workout: Workout {
+            name: "Ten minutes".into(),
+            blocks: vec![block],
+        },
+    };
+    workout_state.select(selection).await.unwrap();
+    workout_state
+}
+
+pub(crate) fn request_control() -> Call {
+    Call::Write(FMC_CONTROL_POINT_UUID, vec![0x00])
+}
+
+pub(crate) fn reset() -> Call {
+    Call::Write(FMC_CONTROL_POINT_UUID, vec![0x01])
+}
+
+pub(crate) fn set_power_200() -> Call {
+    Call::Write(FMC_CONTROL_POINT_UUID, vec![0x05, 0xC8, 0x00])
+}
+
+pub(crate) async fn until(condition: impl Fn() -> bool) {
+    while !condition() {
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/**
+ * Fails a test that deadlocks instead of hanging the suite.
+ */
+pub(crate) async fn guard(test: impl std::future::Future<Output = ()>) {
+    timeout(Duration::from_secs(60), test)
+        .await
+        .expect("deadlock or hang");
+}

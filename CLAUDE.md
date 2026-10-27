@@ -46,14 +46,15 @@ src-tauri/src/
                    Measurements to; RecordingChannel: the recorders' live updates),
                    emitters.rs (tasks that emit channel messages as events; the measurement
                    one subscribes to the broadcast beside the recorders), device_list.rs
-                   (DeviceList: what DEVICES_UPDATED emits), session.rs (get_or_create_context/
-                   _discovery, get_usable_context (fails fast while Bluetooth is off),
-                   connect_trainer, replace_trainer, connect_heart_rate_monitor,
-                   replace_heart_rate_monitor, import_workout (reads the file once for the
-                   parser and the library), select_workout, start_workout (also starts the
-                   recording), stop_running_workout, shutdown (also waits up to 2 s
-                   for the recordings, then hands the records still unsaved to a
-                   RecordFallback: Recovery in the app)),
+                   (DeviceList: what DEVICES_UPDATED emits), session/ (the flows that span
+                   services, by area: devices.rs (get_or_create_context/_discovery,
+                   get_usable_context (fails fast while Bluetooth is off), connect_trainer,
+                   replace_trainer, connect_heart_rate_monitor, replace_heart_rate_monitor),
+                   workouts.rs (import_workout (reads the file once for the parser and the
+                   library), select_workout, start_workout (also starts the recording),
+                   stop_running_workout), shutdown.rs (shutdown: also waits up to 2 s for the
+                   recordings, then hands the records still unsaved to a RecordFallback:
+                   Recovery in the app), testing.rs (the tests' FakeConnector and helpers)),
                    error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>),
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECORDING_UPDATE)
@@ -180,7 +181,7 @@ src/
 
 Data flow: frontend `invoke`s a command (`commands/`), which reads services from `tauri::State`
 and leaves orchestration across services (connecting, setting up or replacing the trainer) to
-`app/session.rs`. Everything is managed once in `setup`. Services that may be missing or replaced live in a `Slot<T>`:
+`app/session/`. Everything is managed once in `setup`. Services that may be missing or replaced live in a `Slot<T>`:
 `DeviceContext` and `DeviceDiscovery` (created on first use, retried if Bluetooth is unavailable),
 `Trainer` (set by `connect_to_device`, the only record of the connected trainer) and
 `HeartRateMonitor` (set by `connect_to_heart_rate_monitor`, the same for the monitor).
@@ -217,7 +218,7 @@ serde, and that `velo-store` doesn't use `velo-ftms`.
   (against a fake `TrainerControl`), the link
   supervisor (reconnect/backoff against a fake `Link`), scan start/stop/restart counting
   (`device_context.rs::ScanState`), following the adapter's on/off state
-  (`bluetooth/adapter_state.rs`), the session (`app/session.rs`: connecting, replacing and
+  (`bluetooth/adapter_state.rs`), the session (`app/session/`: connecting, replacing and
   shutting down the trainer and the heart rate monitor, against `FakePeripheral` and a fake
   `DeviceConnector`), the heart rate monitor (`ride/heart_rate_monitor.rs`), discovery
   (`DeviceDiscovery` against `bluetooth::testing::FakeDeviceEvents`), the FTMS protocol

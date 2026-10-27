@@ -180,7 +180,7 @@ Why it is built this way, and what it protects against: the Database section of
   isn't in the slot yet, so nothing shuts it down. The 3 s exit limit ends the process anyway,
   and the OS drops the link then. A trainer only gets a target after setup, so it isn't left
   in ERG. Pinned by the ignored test `an_exit_during_a_connect_leaves_no_trainer_and_no_link`
-  in `app/session.rs`.
+  in `app/session/shutdown.rs`.
 - **Discovery can look started after the adapter's event stream ended.** Found by reading
   the code. Whether btleplug's `central.events()` stream ever ends (e.g. when bluetoothd
   restarts) isn't verified. If it does, the central event loop (task 5) stops, but
@@ -188,14 +188,3 @@ Why it is built this way, and what it protects against: the Database section of
   (task 6) never sees its channel close. `DeviceDiscovery`'s token stays set, and
   `start_device_discovery` returns `Ok` without scanning until
   `stop_device_discovery` runs.
-
-## Structure
-
-Separation-of-concerns debt found in a review. Nothing is broken by it; fix an entry when its
-area changes anyway.
-
-- **`app/session.rs` holds every flow that spans services:** the Bluetooth context and
-  discovery, connecting and replacing the trainer and the heart rate monitor, importing and
-  selecting workouts, starting a workout, and shutting down, about 365 lines before its tests.
-  Splitting it by area (`session/devices.rs`, `session/workouts.rs`, `session/shutdown.rs`)
-  keeps the commands thin without one large module.
