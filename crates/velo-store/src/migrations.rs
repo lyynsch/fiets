@@ -15,10 +15,16 @@ pub(crate) const APPLICATION_ID: i32 = 0x5645_4C4F;
  * edited: a change is a new migration appended to the list. `user_version` in the file header
  * holds the version a database is at.
  */
-pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    sql: SCHEMA_V1,
-}];
+pub(crate) const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: SCHEMA_V1,
+    },
+    Migration {
+        version: 2,
+        sql: SCHEMA_V2,
+    },
+];
 
 /**
  * Brings a database from the previous version to `version`. Runs in a transaction with the
@@ -180,23 +186,34 @@ CREATE TABLE recording_journal (                       -- append-only while a wo
 ) WITHOUT ROWID;
 ";
 
+/** Released: never edit, append a migration instead. */
+const SCHEMA_V2: &str = "
+CREATE TABLE last_devices (                            -- reconnected when the app starts
+  role TEXT PRIMARY KEY CHECK (role IN ('trainer','heart_rate_monitor')),
+  device_id TEXT NOT NULL,                             -- the platform's peripheral id
+  connected_at INTEGER NOT NULL                        -- unix ms
+);
+";
+
 #[cfg(test)]
 mod tests {
     use tempfile::TempDir;
 
     use super::*;
 
-    const WITH_V2: &[Migration] = &[
+    const WITH_V3: &[Migration] = &[
         MIGRATIONS[0],
+        MIGRATIONS[1],
         Migration {
-            version: 2,
+            version: 3,
             sql: "ALTER TABLE user_profile ADD COLUMN max_hr_bpm INTEGER;",
         },
     ];
-    const WITH_BROKEN_V2: &[Migration] = &[
+    const WITH_BROKEN_V3: &[Migration] = &[
         MIGRATIONS[0],
+        MIGRATIONS[1],
         Migration {
-            version: 2,
+            version: 3,
             sql: "CREATE TABLE gears (id INTEGER PRIMARY KEY); ALTER TABLE no_such_table ADD x;",
         },
     ];
@@ -218,7 +235,7 @@ mod tests {
 
         migrate(&mut connection, &path, MIGRATIONS).unwrap();
 
-        assert_eq!(user_version(&connection).unwrap(), 1);
+        assert_eq!(user_version(&connection).unwrap(), 2);
         let application_id: i32 = connection
             .pragma_query_value(None, "application_id", |row| row.get(0))
             .unwrap();
@@ -227,6 +244,7 @@ mod tests {
             tables(&connection),
             [
                 "completed_workouts",
+                "last_devices",
                 "recording_journal",
                 "user_profile",
                 "workouts"
@@ -242,8 +260,8 @@ mod tests {
 
         migrate(&mut connection, &path, MIGRATIONS).unwrap();
 
-        assert_eq!(user_version(&connection).unwrap(), 1);
-        assert!(!sibling(&path, ".bak-v1").exists());
+        assert_eq!(user_version(&connection).unwrap(), 2);
+        assert!(!sibling(&path, ".bak-v2").exists());
     }
 
     #[test]
@@ -252,13 +270,13 @@ mod tests {
         migrate(&mut connection, &path, MIGRATIONS).unwrap();
         insert_profile(&connection);
 
-        migrate(&mut connection, &path, WITH_V2).unwrap();
+        migrate(&mut connection, &path, WITH_V3).unwrap();
 
-        assert_eq!(user_version(&connection).unwrap(), 2);
-        let backup = Connection::open(sibling(&path, ".bak-v1")).unwrap();
-        assert_eq!(user_version(&backup).unwrap(), 1);
+        assert_eq!(user_version(&connection).unwrap(), 3);
+        let backup = Connection::open(sibling(&path, ".bak-v2")).unwrap();
+        assert_eq!(user_version(&backup).unwrap(), 2);
         assert_eq!(profile_name(&backup), "Lyn");
-        assert!(!sibling(&path, ".bak-v1.partial").exists());
+        assert!(!sibling(&path, ".bak-v2.partial").exists());
     }
 
     #[test]
@@ -267,22 +285,22 @@ mod tests {
         migrate(&mut connection, &path, MIGRATIONS).unwrap();
         insert_profile(&connection);
 
-        let error = migrate(&mut connection, &path, WITH_BROKEN_V2).unwrap_err();
+        let error = migrate(&mut connection, &path, WITH_BROKEN_V3).unwrap_err();
 
         assert!(
-            matches!(error, StoreError::Migration { version: 2, .. }),
+            matches!(error, StoreError::Migration { version: 3, .. }),
             "{error}"
         );
-        assert_eq!(user_version(&connection).unwrap(), 1);
+        assert_eq!(user_version(&connection).unwrap(), 2);
         assert!(!tables(&connection).contains(&"gears".to_string()));
         assert_eq!(profile_name(&connection), "Lyn");
-        assert!(sibling(&path, ".bak-v1").exists());
+        assert!(sibling(&path, ".bak-v2").exists());
     }
 
     #[test]
     fn a_newer_schema_is_refused() {
         let (_dir, path, mut connection) = new_database();
-        migrate(&mut connection, &path, WITH_V2).unwrap();
+        migrate(&mut connection, &path, WITH_V3).unwrap();
 
         let error = migrate(&mut connection, &path, MIGRATIONS).unwrap_err();
 
@@ -290,13 +308,13 @@ mod tests {
             matches!(
                 error,
                 StoreError::NewerSchema {
-                    found: 2,
-                    supported: 1
+                    found: 3,
+                    supported: 2
                 }
             ),
             "{error}"
         );
-        assert_eq!(user_version(&connection).unwrap(), 2);
+        assert_eq!(user_version(&connection).unwrap(), 3);
     }
 
     #[test]
@@ -362,6 +380,22 @@ mod tests {
             constraint_code(second),
             Some(rusqlite::ErrorCode::ConstraintViolation)
         );
+    }
+
+    #[test]
+    fn a_last_device_is_a_trainer_or_a_heart_rate_monitor_once_each() {
+        let connection = migrated();
+        let insert = |role: &str| {
+            connection.execute(
+                "INSERT INTO last_devices (role, device_id, connected_at) VALUES (?1, 'id', 0)",
+                [role],
+            )
+        };
+
+        insert("trainer").unwrap();
+        insert("heart_rate_monitor").unwrap();
+        assert!(constraint_code(insert("trainer")).is_some());
+        assert!(constraint_code(insert("power_meter")).is_some());
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use tauri::State;
+use velo_store::last_devices::LastDevices;
 
 use crate::{
     app::{
@@ -7,9 +8,9 @@ use crate::{
         },
         error::{AppError, AppResult},
         session::{
-            connect_heart_rate_monitor, connect_trainer, connected_devices,
-            get_or_create_discovery, get_usable_context, replace_heart_rate_monitor,
-            replace_trainer,
+            connect_heart_rate_monitor, connect_trainer, connected_devices, forget_device,
+            get_or_create_discovery, get_usable_context, remember_device,
+            replace_heart_rate_monitor, replace_trainer,
         },
         state::Slot,
     },
@@ -113,7 +114,7 @@ pub async fn get_connected_fms_device(
 
 /**
  * Connect to a device by its id (`BluetoothDevice::id`) and set it up as the trainer, replacing
- * the old one
+ * the old one. The next start connects it again.
  */
 #[tauri::command(async)]
 #[expect(
@@ -129,6 +130,7 @@ pub async fn connect_to_device(
     workout_state: State<'_, WorkoutState>,
     measurements: State<'_, MeasurementChannel>,
     app_errors: State<'_, AppErrorChannel>,
+    last_devices: State<'_, LastDevices>,
 ) -> AppResult<()> {
     let device_context = get_usable_context(&device_context, &bluetooth_status).await?;
     connect_trainer(
@@ -140,20 +142,24 @@ pub async fn connect_to_device(
         &measurements,
         &app_errors,
     )
-    .await
+    .await?;
+    remember_device(&last_devices, DeviceKind::Trainer, &device_id).await;
+    Ok(())
 }
 
 /**
  * Stops the workout, takes the trainer out of ERG, gives up control and disconnects it. Does
- * nothing without a trainer.
+ * nothing without a trainer. The next start connects none.
  */
 #[tauri::command(async)]
 pub async fn disconnect_from_device(
     trainer: State<'_, Slot<Trainer>>,
     workout_state: State<'_, WorkoutState>,
+    last_devices: State<'_, LastDevices>,
 ) -> AppResult<()> {
     log::info!(target: &LOGGER_TARGET, "Disconnecting the trainer");
     replace_trainer(&trainer, &workout_state, None).await;
+    forget_device(&last_devices, DeviceKind::Trainer).await;
     Ok(())
 }
 
@@ -161,7 +167,7 @@ pub async fn disconnect_from_device(
  * Connect to a device by its id (`BluetoothDevice::id`) and use it as the heart rate monitor,
  * replacing the old one. It stays connected, reconnecting whenever the link drops, until
  * `disconnect_from_heart_rate_monitor`, another monitor or the app's exit. Its measurements
- * come as HEART_RATE.
+ * come as HEART_RATE. The next start connects it again.
  */
 #[tauri::command(async)]
 pub async fn connect_to_heart_rate_monitor(
@@ -171,6 +177,7 @@ pub async fn connect_to_heart_rate_monitor(
     heart_rate_monitor: State<'_, Slot<HeartRateMonitor>>,
     trainer: State<'_, Slot<Trainer>>,
     measurements: State<'_, MeasurementChannel>,
+    last_devices: State<'_, LastDevices>,
 ) -> AppResult<()> {
     let device_context = get_usable_context(&device_context, &bluetooth_status).await?;
     connect_heart_rate_monitor(
@@ -180,17 +187,21 @@ pub async fn connect_to_heart_rate_monitor(
         &trainer,
         &measurements,
     )
-    .await
+    .await?;
+    remember_device(&last_devices, DeviceKind::HeartRateMonitor, &device_id).await;
+    Ok(())
 }
 
 /**
- * Disconnects the heart rate monitor. Does nothing without one.
+ * Disconnects the heart rate monitor. Does nothing without one. The next start connects none.
  */
 #[tauri::command(async)]
 pub async fn disconnect_from_heart_rate_monitor(
     heart_rate_monitor: State<'_, Slot<HeartRateMonitor>>,
+    last_devices: State<'_, LastDevices>,
 ) -> AppResult<()> {
     log::info!(target: &LOGGER_TARGET, "Disconnecting the heart rate monitor");
     replace_heart_rate_monitor(&heart_rate_monitor, None).await;
+    forget_device(&last_devices, DeviceKind::HeartRateMonitor).await;
     Ok(())
 }
