@@ -27,8 +27,7 @@ pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 const COMMAND_BUFFER: usize = 8;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Running,
     Paused,

@@ -1,1 +1,12 @@
+//! Every type the frontend sends or receives, and how it is made from the domain types (or
+//! back, for a command's arguments). Renaming a domain type or variant doesn't change the IPC
+//! contract; changing one here does, and needs the same change in the frontend's models. Only
+//! `app/` and `commands/` use it.
+
+pub mod device;
+pub mod history;
+pub mod library;
+pub mod profile;
+pub mod recording;
 pub mod ride;
+pub mod workout;

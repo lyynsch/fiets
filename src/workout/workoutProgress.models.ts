@@ -1,7 +1,7 @@
-/** `Phase` in crates/velo-workout/src/runner.rs */
+/** `PhaseDto` in src-tauri/src/ipc/workout.rs */
 export type WorkoutPhase = 'running' | 'paused' | 'finished' | 'stopped';
 
-/** `Intensity` in crates/velo-workout/src/intensity.rs */
+/** `IntensityDto` in src-tauri/src/ipc/workout.rs */
 export type Intensity =
   /** W added to each power target, negative makes the workout easier */
   | { kind: 'offset'; value: number }
@@ -10,7 +10,7 @@ export type Intensity =
 
 export type IntensityKind = Intensity['kind'];
 
-/** `WorkoutProgress` in src-tauri/src/ride/workout.rs */
+/** `WorkoutProgressDto` in src-tauri/src/ipc/workout.rs */
 export interface WorkoutProgress {
   phase: WorkoutPhase;
   /** Workout time, frozen while paused */

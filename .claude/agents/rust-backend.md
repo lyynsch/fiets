@@ -16,8 +16,9 @@ Before changing code:
 
 While working:
 - Follow the existing module layout and its layers (`.claude/rules/rust.md`, "Layers"): commands
-  in `commands/<area>.rs`, app state, channels, emitters and orchestration in `app/`, and no
-  Tauri in `bluetooth/`, `ride/` or the `crates/` (`velo-ftms`, `velo-workout`). Run
+  in `commands/<area>.rs`, wire types in `ipc/`, app state, channels, emitters and
+  orchestration in `app/`, and no Tauri in `bluetooth/`, `ride/` or the `crates/`
+  (`velo-ftms`, `velo-workout`). Run
   `devtools/verify_backend.sh`, which checks the layering.
 - When a command or event payload changes, list exactly what the frontend must change (command
   name, argument keys in camelCase, payload shape). The caller needs this to update TS.

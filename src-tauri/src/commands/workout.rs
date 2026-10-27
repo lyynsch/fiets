@@ -1,15 +1,14 @@
 use tauri::State;
 use velo_store::recording_journal::WorkoutJournal;
-use velo_workout::{intensity::Intensity, runner::Command};
+use velo_workout::runner::Command;
 
 use crate::{
     app::{error::AppResult, session, state::Slot},
-    ride::{
-        recording_dto::LiveRecording,
-        recordings::Recordings,
-        trainer::Trainer,
-        workout::{WorkoutProgress, WorkoutState},
+    ipc::{
+        recording::LiveRecording,
+        workout::{IntensityDto, WorkoutProgressDto},
     },
+    ride::{recordings::Recordings, trainer::Trainer, workout::WorkoutState},
 };
 
 /**
@@ -52,10 +51,10 @@ pub async fn resume_workout(workout_state: State<'_, WorkoutState>) -> AppResult
  */
 #[tauri::command(async)]
 pub async fn set_workout_intensity(
-    intensity: Intensity,
+    intensity: IntensityDto,
     workout_state: State<'_, WorkoutState>,
 ) -> AppResult<()> {
-    workout_state.set_intensity(intensity).await?;
+    workout_state.set_intensity(intensity.into()).await?;
     Ok(())
 }
 
@@ -65,8 +64,11 @@ pub async fn set_workout_intensity(
 #[tauri::command(async)]
 pub async fn get_workout_status(
     workout_state: State<'_, WorkoutState>,
-) -> AppResult<Option<WorkoutProgress>> {
-    Ok(workout_state.progress())
+) -> AppResult<Option<WorkoutProgressDto>> {
+    Ok(workout_state
+        .progress()
+        .as_ref()
+        .map(WorkoutProgressDto::from))
 }
 
 /**

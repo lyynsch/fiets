@@ -8,10 +8,26 @@ use objc2_core_bluetooth::{CBManager, CBManagerAuthorization};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use super::dto::BluetoothStatus;
 use super::error::BluetoothError;
 
 static LOGGER_TARGET: &str = "AdapterState";
+
+/**
+ * Whether Bluetooth can be used. `Unavailable` and `Unauthorized` mean the adapter couldn't be
+ * set up. `Unknown` is the state before that, after the adapter's event stream ended, and
+ * whatever the platform doesn't report as on or off.
+ */
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BluetoothStatus {
+    On,
+    Off,
+    #[default]
+    Unknown,
+    /** No adapter, or the platform's Bluetooth service didn't answer */
+    Unavailable,
+    /** The OS denied Velo access to Bluetooth */
+    Unauthorized,
+}
 
 /**
  * The status for an adapter state. btleplug reports every CoreBluetooth state other than on

@@ -4,17 +4,22 @@ use tokio::sync::{mpsc::Receiver, watch};
 use velo_ftms::gatt::GattPeripheral;
 
 use crate::{
-    bluetooth::{device_list::DeviceList, discovery::DiscoveredDevice, dto::BluetoothDevice},
-    ipc::ride::MeasurementEvent,
+    bluetooth::discovery::DiscoveredDevice,
+    ipc::{
+        device::{BluetoothDevice, BluetoothStatusDto},
+        recording::RecordingUpdate,
+        ride::MeasurementEvent,
+        workout::WorkoutProgressDto,
+    },
     ride::{
         connected_devices::ConnectedDevice, heart_rate_monitor::HeartRateMonitor,
-        measurement::unix_time_ms, recording_dto::RecordingUpdate, trainer::Trainer,
-        workout::WorkoutState,
+        measurement::unix_time_ms, trainer::Trainer, workout::WorkoutState,
     },
 };
 
 use super::{
     channels::Receivers,
+    device_list::DeviceList,
     events::{
         APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, RECORDING_UPDATE, RIDE_DATA,
         WORKOUT_STATUS,
@@ -55,6 +60,7 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
             let Some(progress) = workout_progress.borrow_and_update().clone() else {
                 continue;
             };
+            let progress = WorkoutProgressDto::from(&progress);
             if let Err(e) = workout_handle.emit(WORKOUT_STATUS, progress) {
                 log::error!("Failed to emit the workout status: {e}");
             }
@@ -66,7 +72,7 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
     let bluetooth_status_handle = handle.clone();
     tauri::async_runtime::spawn(async move {
         while bluetooth_status.changed().await.is_ok() {
-            let status = *bluetooth_status.borrow_and_update();
+            let status = BluetoothStatusDto::from(*bluetooth_status.borrow_and_update());
             if let Err(e) = bluetooth_status_handle.emit(BLUETOOTH_STATUS, status) {
                 log::error!("Failed to emit the Bluetooth status: {e}");
             }
@@ -154,7 +160,7 @@ async fn follow_devices<P: GattPeripheral>(
         if let Some(found) = found {
             let is_connected = connected.is_connected(found.kind, &found.info.id);
             let device = BluetoothDevice::from_discovered(&found, is_connected);
-            changed |= devices.update(found.info.id, device);
+            changed |= devices.update(found.info.id, found.kind, device);
         }
         changed |= devices.set_connected(|kind, id| connected.is_connected(kind, id));
         if changed {
@@ -239,7 +245,7 @@ mod tests {
 
     use super::*;
     use crate::bluetooth::device_context::DeviceInfo;
-    use crate::bluetooth::dto::DeviceKind;
+    use crate::ipc::device::DeviceKindDto;
 
     /** Every list `follow_devices` emitted. */
     type Emitted = Arc<Mutex<Vec<Vec<BluetoothDevice>>>>;
@@ -296,7 +302,7 @@ mod tests {
                 .await
                 .unwrap();
             until(|| connected(&emitted) == Some(false)).await;
-            assert_eq!(kind(&emitted), Some(DeviceKind::HeartRateMonitor));
+            assert_eq!(kind(&emitted), Some(DeviceKindDto::HeartRateMonitor));
 
             monitors.replace(Some(monitor_on(&peripheral).await)).await;
             until(|| connected(&emitted) == Some(true)).await;
@@ -351,7 +357,7 @@ mod tests {
     /**
      * The kind of the one device in the last emitted list.
      */
-    fn kind(emitted: &Mutex<Vec<Vec<BluetoothDevice>>>) -> Option<DeviceKind> {
+    fn kind(emitted: &Mutex<Vec<Vec<BluetoothDevice>>>) -> Option<DeviceKindDto> {
         let emitted = emitted.lock().unwrap();
         Some(emitted.last()?.first()?.kind)
     }

@@ -45,9 +45,9 @@ src-tauri/src/
                    the broadcast the trainer and the heart rate monitor publish their
                    Measurements to; RecordingChannel: the recorders' live updates),
                    emitters.rs (tasks that emit channel messages as events; the measurement
-                   one subscribes to the broadcast beside the recorders), session.rs
-                   (get_or_create_context/_discovery, get_usable_context (fails fast while
-                   Bluetooth is off),
+                   one subscribes to the broadcast beside the recorders), device_list.rs
+                   (DeviceList: what DEVICES_UPDATED emits), session.rs (get_or_create_context/
+                   _discovery, get_usable_context (fails fast while Bluetooth is off),
                    connect_trainer, replace_trainer, connect_heart_rate_monitor,
                    replace_heart_rate_monitor, import_workout (reads the file once for the
                    parser and the library), select_workout, start_workout (also starts the
@@ -57,22 +57,26 @@ src-tauri/src/
                    error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>),
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECORDING_UPDATE)
-  commands/        #[tauri::command]s: library.rs (import/list/rename/select/delete_workout,
-                   WorkoutSummary and SelectedWorkout IPC types), history.rs
-                   (list/get/delete_completed_workout, CompletedWorkoutSummary and
-                   CompletedWorkoutDetail IPC types, the series as in the live recording), profile.rs
-                   (get/save_user_profile, UserProfile IPC type with the weight in kg),
-                   device.rs (Bluetooth status, scan, connect, which also
+  commands/        #[tauri::command]s: library.rs (import/list/rename/select/delete_workout),
+                   history.rs (list/get/delete_completed_workout), profile.rs
+                   (get/save_user_profile), device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor), trainer.rs (POC set_target_power), workout.rs
                    (start/stop/pause/resume, set_workout_intensity, get_workout_status,
                    get_live_recording)
-  ipc/             wire types made from the domain values: ride.rs (RideData and
-                   HeartRateData, the payloads of RIDE_DATA and HEART_RATE, from a Measurement)
+  ipc/             every wire type (serde lives only here and in AppError), each with explicit
+                   conversions from the domain type (or back, for an argument): device.rs
+                   (BluetoothDevice, DeviceKindDto, BluetoothStatusDto), ride.rs (RideData,
+                   HeartRateData from a Measurement), workout.rs (WorkoutProgressDto,
+                   PhaseDto, IntensityDto, BlockDto), recording.rs (the live stream:
+                   LiveRecording, RecordingUpdate, SeriesDto with tMs and workoutMs on every
+                   point), library.rs (WorkoutSummary, SelectedWorkout), history.rs
+                   (CompletedWorkoutSummary/Detail, the series as in the live recording),
+                   profile.rs (UserProfile with the weight in kg)
   bluetooth/       BLE discovery/connection (DeviceContext), adapter_state.rs (BluetoothStatus
                    on/off/unknown/unavailable/unauthorized, followed by a DeviceContext task
                    that also restarts the scan when Bluetooth comes back on),
                    discovery.rs (DeviceDiscovery of FTMS indoor bikes and heart rate
-                   monitors as DiscoveredDevice { kind, info }, on top of a
+                   monitors as DiscoveredDevice { kind: DeviceKind, info }, on top of a
                    DeviceEventSource: DeviceContext in the app), testing.rs
                    (FakeDeviceEvents, tests only)
   ride/            measurement.rs (Measurements: the broadcast both devices publish to;
@@ -93,8 +97,6 @@ src-tauri/src/
                    journal, WorkoutJournal in the app, the measurements and error sink) and
                    keeps it until its record is saved; live_recording: the latest one's
                    snapshot; finished: what didn't reach the journal in time, at exit),
-                   recording_dto.rs (IPC types of the live stream: LiveRecording,
-                   RecordingUpdate, SeriesDto with tMs and workoutMs on every point),
                    HeartRateMonitor (heart_rate_monitor.rs: HRS + link supervisor + forwarder
                    that publishes each measurement, independent of the trainer and the workout),
                    ConnectedDevice (connected_devices.rs: is_connected_to/link_up_changes of
@@ -190,10 +192,13 @@ Streaming data goes through tokio `mpsc` channels (the Bluetooth status through 
 which `get_bluetooth_status` also reads; the measurements through the `MeasurementChannel`
 broadcast, which the recorders read too) to an
 emitter task (`app/emitters.rs`), which calls `handle.emit(EVENT, payload)`. The frontend
-`listen`s. Only `lib.rs`, `app/` and `commands/` may use Tauri or `AppError`;
-`devtools/verify_backend.sh` checks that `bluetooth/` and `ride/` don't. The crates in
+`listen`s. Only `lib.rs`, `app/` and `commands/` may use Tauri or `AppError`, and they send and
+receive `ipc/` types, never a domain type as it is;
+`devtools/verify_backend.sh` checks that `bluetooth/` and `ride/` use none of these, and that
+only `ipc/` (and `AppError`) uses serde. The crates in
 `crates/` can't see the app crate at all, and the same script checks they don't depend on
-Tauri, that only `velo-store` uses `rusqlite`, and that `velo-store` doesn't use `velo-ftms`.
+Tauri, that only `velo-store` uses `rusqlite`, that `velo-ftms` and `velo-workout` don't use
+serde, and that `velo-store` doesn't use `velo-ftms`.
 
 ## Current state / gotchas
 

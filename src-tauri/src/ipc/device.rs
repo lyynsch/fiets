@@ -1,10 +1,19 @@
 use std::fmt::Display;
 
-use super::discovery::DiscoveredDevice;
+use serde::Serialize;
+
+use crate::bluetooth::{
+    adapter_state::BluetoothStatus,
+    discovery::{DeviceKind, DiscoveredDevice},
+};
 
 const UNKNOWN_DEVICE_NAME: &str = "unknown device";
 
-#[derive(serde::Serialize, Debug, Clone, PartialEq)]
+/**
+ * A discovered trainer or heart rate monitor (`get_devices`, DEVICES_UPDATED).
+ * `BluetoothDevice` in src/device/device.models.ts.
+ */
+#[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BluetoothDevice {
     /**
@@ -13,39 +22,27 @@ pub struct BluetoothDevice {
      */
     pub id: String,
     pub name: String,
-    pub kind: DeviceKind,
+    pub kind: DeviceKindDto,
     pub is_connected: bool,
     pub address: String,
 }
 
-/**
- * What Velo can use a discovered device as, by what it advertises.
- */
-#[derive(serde::Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+/** `DeviceKind` */
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub enum DeviceKind {
-    /** An FTMS indoor bike */
+pub enum DeviceKindDto {
     Trainer,
-    /** A device with the Heart Rate Service */
     HeartRateMonitor,
 }
 
-/**
- * Whether Bluetooth can be used, for the frontend (`get_bluetooth_status`, BLUETOOTH_STATUS).
- * `Unavailable` and `Unauthorized` mean the adapter couldn't be set up. `Unknown` is the state
- * before that, after the adapter's event stream ended, and whatever the platform doesn't
- * report as on or off.
- */
-#[derive(serde::Serialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+/** `BluetoothStatus` (`get_bluetooth_status`, BLUETOOTH_STATUS) */
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub enum BluetoothStatus {
+pub enum BluetoothStatusDto {
     On,
     Off,
-    #[default]
     Unknown,
-    /** No adapter, or the platform's Bluetooth service didn't answer */
     Unavailable,
-    /** The OS denied Velo access to Bluetooth */
     Unauthorized,
 }
 
@@ -65,9 +62,30 @@ impl BluetoothDevice {
                 .name
                 .clone()
                 .unwrap_or_else(|| String::from(UNKNOWN_DEVICE_NAME)),
-            kind: device.kind,
+            kind: device.kind.into(),
             is_connected,
             address: info.address.to_string(),
+        }
+    }
+}
+
+impl From<DeviceKind> for DeviceKindDto {
+    fn from(kind: DeviceKind) -> DeviceKindDto {
+        match kind {
+            DeviceKind::Trainer => DeviceKindDto::Trainer,
+            DeviceKind::HeartRateMonitor => DeviceKindDto::HeartRateMonitor,
+        }
+    }
+}
+
+impl From<BluetoothStatus> for BluetoothStatusDto {
+    fn from(status: BluetoothStatus) -> BluetoothStatusDto {
+        match status {
+            BluetoothStatus::On => BluetoothStatusDto::On,
+            BluetoothStatus::Off => BluetoothStatusDto::Off,
+            BluetoothStatus::Unknown => BluetoothStatusDto::Unknown,
+            BluetoothStatus::Unavailable => BluetoothStatusDto::Unavailable,
+            BluetoothStatus::Unauthorized => BluetoothStatusDto::Unauthorized,
         }
     }
 }
@@ -107,5 +125,12 @@ mod tests {
                 "address": "00:00:00:00:00:00",
             })
         );
+    }
+
+    #[test]
+    fn a_status_is_camel_case() {
+        let json = serde_json::to_value(BluetoothStatusDto::from(BluetoothStatus::Unauthorized));
+
+        assert_eq!(json.unwrap(), serde_json::json!("unauthorized"));
     }
 }
