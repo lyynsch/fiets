@@ -55,12 +55,14 @@ src-tauri/src/
                    stop_running_workout), shutdown.rs (shutdown: closes the device slots, waits up
                    to 2 s for a connect in progress and for the recordings, then hands the
                    records still unsaved to a RecordFallback: Recovery in the app), testing.rs (the tests' FakeConnector and helpers)),
-                   error.rs (AppError, serialized as { kind, message }), state.rs (Slot<T>;
+                   pending_errors.rs (PendingAppErrors: the APP_ERRORs held until the
+                   frontend listens and takes them), error.rs (AppError, serialized as
+                   { kind, message }), state.rs (Slot<T>;
                    begin_change/close: what the exit waits for),
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECORDING_UPDATE)
-  commands/        #[tauri::command]s: library.rs (import/list/rename/select/delete_workout),
-                   history.rs (list/get/delete_completed_workout), profile.rs
+  commands/        #[tauri::command]s: app_errors.rs (take_pending_app_errors), library.rs
+                   (import/list/rename/select/delete_workout), history.rs (list/get/delete_completed_workout), profile.rs
                    (get/save_user_profile), device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor), trainer.rs (POC set_target_power), workout.rs
                    (start/stop/pause/resume, set_workout_intensity, get_workout_status,

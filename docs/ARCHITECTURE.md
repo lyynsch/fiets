@@ -79,7 +79,8 @@ The app crate is layered:
 - **Events** carry everything the backend starts on its own: measurements, device lists,
   workout progress, recording updates, the Bluetooth status and errors from background work.
 - For state the UI needs on mount, there is both a command that returns the current value and
-  an event for changes. For a growing stream (the live recording) the command returns a
+  an event for changes. Errors from background work are held until the frontend, already
+  listening, takes them once, since an event sent before anyone listens is lost. For a growing stream (the live recording) the command returns a
   snapshot with a sequence number, and the frontend applies only the updates after it.
 
 ### Inside the backend
