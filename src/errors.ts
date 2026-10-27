@@ -7,6 +7,8 @@ export type AppErrorKind =
   | 'notConnected'
   | 'noTrainer'
   | 'unsupportedDevice'
+  | 'deviceInUse'
+  | 'shuttingDown'
   | 'bluetooth'
   | 'connection'
   | 'subscription'

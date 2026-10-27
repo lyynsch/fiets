@@ -29,16 +29,14 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   strap yet. Check that discovery lists it (it must advertise `0x180D`, which the Heart Rate
   Profile only recommends), that `heart_rate` arrives about once a second, that it comes back
   after walking out of range, and how a strap without skin contact reports itself.
-- **Connecting one device as the other kind can drop its link for a moment.** The connect
-  commands don't check the other slot. `connect_to_device` on the heart rate monitor's device
-  finds no FMS and disconnects it, and `connect_to_heart_rate_monitor` on the trainer's device
-  does the same if it has no Heart Rate Service. The other supervisor reconnects within about
-  2 s. The UI picks the command by the device's `kind`, so it doesn't happen from there, but a
-  trainer that also advertises the Heart Rate Service is listed only as a trainer and can't be
-  used as the monitor.
-- **An exit during `connect_to_heart_rate_monitor` can leave the new link up**, as for
-  `connect_to_device` (see "Async / lifecycle"): `shutdown` only sees the monitor once it is in
-  its slot.
+- **A trainer that also advertises the Heart Rate Service can't be the heart rate monitor.**
+  Discovery lists it only as a trainer, and `connect_to_heart_rate_monitor` refuses the
+  trainer's device (`deviceInUse`), as `connect_to_device` refuses the monitor's, so neither
+  link drops. Using one peripheral as both would need two `GattLink`s on it, and a device with
+  both kinds in the IPC and the UI.
+- **Two connects of the same device as both kinds at once aren't refused.** The check reads
+  the other slot, which a connect still in progress isn't in yet. The UI picks the command by
+  the device's `kind`, so it doesn't happen from there. Found by reading the code.
 
 ## Bluetooth status
 
@@ -175,12 +173,11 @@ Why it is built this way, and what it protects against: the Database section of
   Indoor Bike Data stops until the next link change, and the next command gets Control Not
   Permitted and requests control again. The adapter's `DeviceDisconnected`/`DeviceConnected`
   events (central event loop, task 5) would catch it.
-- **An exit during `connect_to_device` can leave the new link up.** `session::shutdown` runs
-  `replace_trainer(None)`, but a `connect_trainer` that is still connecting or setting up
-  isn't in the slot yet, so nothing shuts it down. The 3 s exit limit ends the process anyway,
-  and the OS drops the link then. A trainer only gets a target after setup, so it isn't left
-  in ERG. Pinned by the ignored test `an_exit_during_a_connect_leaves_no_trainer_and_no_link`
-  in `app/session/shutdown.rs`.
+- **A connect that takes longer than the exit waits can leave its link up.** `session::shutdown`
+  closes both device slots and waits up to 2 s (`CONNECTS_LIMIT`) for a connect in progress,
+  which then shuts its device down (Reset for a trainer) instead of setting it. One that takes
+  longer is still running when the exit hook's 3 s end the process, and the OS drops the link
+  then. A trainer only gets a target after setup, so it isn't left in ERG.
 - **Discovery can look started after the adapter's event stream ended.** Found by reading
   the code. Whether btleplug's `central.events()` stream ever ends (e.g. when bluetoothd
   restarts) isn't verified. If it does, the central event loop (task 5) stops, but

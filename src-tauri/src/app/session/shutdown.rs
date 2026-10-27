@@ -22,13 +22,21 @@ const LOGGER_TARGET: &str = "Session";
  * them in the fallback instead. Within the exit hook's 3 s (`EXIT_TIMEOUT` in lib.rs).
  */
 const RECORDINGS_LIMIT: Duration = Duration::from_secs(2);
+/**
+ * How long `shutdown` waits for a device that is still connecting, so it can shut it down
+ * (`connect_trainer`, `connect_heart_rate_monitor`). Beside the recordings, within the exit
+ * hook's 3 s.
+ */
+const CONNECTS_LIMIT: Duration = Duration::from_secs(2);
 
 /**
  * Ends the session when the app exits: stops the workout, shuts the trainer down (which takes
  * it out of ERG, gives up control and disconnects), and meanwhile disconnects the heart rate
  * monitor and waits for the workout's record to reach the database. Then stops discovery. A
  * record that doesn't make it within `RECORDINGS_LIMIT` goes to `fallback` (a file beside the
- * database in the app), which the next start imports.
+ * database in the app), which the next start imports. Both device slots are closed first: no
+ * connect starts after that, and one in progress shuts its device down when it is set up,
+ * which `shutdown` waits for up to `CONNECTS_LIMIT`.
  */
 pub async fn shutdown<
     P: GattPeripheral,
@@ -45,14 +53,34 @@ pub async fn shutdown<
 ) {
     // At the same time, to stay within the exit hook's limit.
     tokio::join!(
-        replace_trainer(trainer, workout_state, None),
-        replace_heart_rate_monitor(heart_rate_monitor, None),
+        async {
+            close(trainer, "trainer").await;
+            replace_trainer(trainer, workout_state, None).await;
+        },
+        async {
+            close(heart_rate_monitor, "heart rate monitor").await;
+            replace_heart_rate_monitor(heart_rate_monitor, None).await;
+        },
         keep_recordings(recordings, fallback),
     );
     if let Some(discovery) = discovery.get().await {
         discovery.stop().await;
     }
     log::info!(target: &LOGGER_TARGET, "Session shut down.");
+}
+
+/**
+ * Closes `slot` and waits up to `CONNECTS_LIMIT` for a connect in progress. One that takes
+ * longer still shuts its device down if the process lives long enough; otherwise the OS drops
+ * the link when it ends.
+ */
+async fn close<T: Clone>(slot: &Slot<T>, device: &str) {
+    if tokio::time::timeout(CONNECTS_LIMIT, slot.close())
+        .await
+        .is_err()
+    {
+        log::warn!(target: &LOGGER_TARGET, "The {device} is still connecting, not waiting for it.");
+    }
 }
 
 /**
@@ -83,6 +111,7 @@ mod tests {
     use velo_workout::{record::RecordEnd, runner::Phase, testing::MemoryJournal};
 
     use super::*;
+    use crate::app::error::AppError;
     use crate::app::session::{start_workout, testing::*};
     use crate::bluetooth::testing::FakeDeviceEvents;
 
@@ -243,8 +272,39 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    #[ignore = "KNOWN_ISSUES: An exit during `connect_to_device` can leave the new link up"]
-    async fn an_exit_during_a_connect_leaves_no_trainer_and_no_link() {
+    async fn an_exit_waits_for_a_trainer_still_connecting_and_shuts_it_down() {
+        guard(async {
+            let peripheral = FakePeripheral::new().with_control_point_responder();
+            peripheral.set_connect(ConnectBehaviour::Hang);
+            let connector = FakeConnector::new(&peripheral);
+            let slot = Slot::default();
+            let no_monitor = Slot::default();
+            let workout_state = WorkoutState::default();
+            let exit = async {
+                until(|| peripheral.count(&Call::Connect) == 1).await;
+                let release = async {
+                    sleep(Duration::from_millis(100)).await;
+                    peripheral.release_connect();
+                };
+                tokio::join!(exit_with(&workout_state, &slot, &no_monitor), release);
+                // Before the process would end.
+                assert_eq!(peripheral.count(&reset()), 1);
+                assert!(!peripheral.is_connected().await.unwrap());
+            };
+
+            let (connected, ()) = tokio::join!(connect(&connector, &slot, &workout_state), exit);
+
+            assert!(
+                matches!(connected, Err(AppError::ShuttingDown)),
+                "{connected:?}"
+            );
+            assert!(slot.get().await.is_none());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_trainer_connecting_longer_than_the_exit_waits_is_shut_down_when_it_is_set_up() {
         guard(async {
             let peripheral = FakePeripheral::new().with_control_point_responder();
             peripheral.set_connect(ConnectBehaviour::Hang);
@@ -253,23 +313,92 @@ mod tests {
             let workout_state = WorkoutState::default();
             let exit = async {
                 until(|| peripheral.count(&Call::Connect) == 1).await;
-                shutdown(
-                    &workout_state,
-                    &recorder(),
-                    &slot,
-                    &Slot::default(),
-                    &no_discovery(),
-                    &*MemoryJournal::new(),
-                )
-                .await;
+                exit_with(&workout_state, &slot, &Slot::default()).await;
                 peripheral.release_connect();
             };
 
-            let (_connected, ()) = tokio::join!(connect(&connector, &slot, &workout_state), exit);
+            let (connected, ()) = tokio::join!(connect(&connector, &slot, &workout_state), exit);
 
+            assert!(
+                matches!(connected, Err(AppError::ShuttingDown)),
+                "{connected:?}"
+            );
             assert!(slot.get().await.is_none());
             assert!(!peripheral.is_connected().await.unwrap());
         })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_exit_waits_for_a_heart_rate_monitor_still_connecting_and_disconnects_it() {
+        guard(async {
+            let hrm = FakePeripheral::new().with_id("fake-hrm");
+            hrm.set_connect(ConnectBehaviour::Hang);
+            let monitors = Slot::default();
+            let (no_trainer, workout_state) = (Slot::default(), WorkoutState::default());
+            let exit = async {
+                until(|| hrm.count(&Call::Connect) == 1).await;
+                let release = async {
+                    sleep(Duration::from_millis(100)).await;
+                    hrm.release_connect();
+                };
+                tokio::join!(exit_with(&workout_state, &no_trainer, &monitors), release);
+                assert!(!hrm.is_connected().await.unwrap());
+            };
+
+            let connector = FakeConnector::new(&hrm);
+            let (connected, ()) = tokio::join!(connect_monitor(&connector, &monitors), exit);
+
+            assert!(
+                matches!(connected, Err(AppError::ShuttingDown)),
+                "{connected:?}"
+            );
+            assert!(monitors.get().await.is_none());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_device_connects_after_the_exit() {
+        guard(async {
+            let peripheral = FakePeripheral::new().with_control_point_responder();
+            let connector = FakeConnector::new(&peripheral);
+            let (trainers, monitors) = (Slot::default(), Slot::default());
+            let workout_state = WorkoutState::default();
+            exit_with(&workout_state, &trainers, &monitors).await;
+
+            let trainer = connect(&connector, &trainers, &workout_state).await;
+            let monitor = connect_monitor(&connector, &monitors).await;
+
+            assert!(
+                matches!(trainer, Err(AppError::ShuttingDown)),
+                "{trainer:?}"
+            );
+            assert!(
+                matches!(monitor, Err(AppError::ShuttingDown)),
+                "{monitor:?}"
+            );
+            assert_eq!(peripheral.count(&Call::Connect), 0);
+        })
+        .await;
+    }
+
+    /**
+     * `shutdown` without recordings or discovery.
+     */
+    async fn exit_with(
+        workout_state: &WorkoutState,
+        trainers: &Slot<Trainer<FakePeripheral>>,
+        monitors: &Slot<HeartRateMonitor<FakePeripheral>>,
+    ) {
+        shutdown(
+            workout_state,
+            &recorder(),
+            trainers,
+            monitors,
+            &no_discovery(),
+            &*MemoryJournal::new(),
+        )
         .await;
     }
 }

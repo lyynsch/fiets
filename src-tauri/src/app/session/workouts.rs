@@ -260,6 +260,7 @@ mod tests {
                 "fake-trainer",
                 &connector,
                 &slot,
+                &Slot::default(),
                 &workout_state,
                 &measurements,
                 &app_errors,
