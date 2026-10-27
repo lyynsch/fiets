@@ -27,7 +27,7 @@ use crate::{
 };
 
 use super::{
-    channels::{AppErrorChannel, BluetoothStatusChannel, HeartRateChannel, RideDataChannel},
+    channels::{AppErrorChannel, BluetoothStatusChannel, MeasurementChannel},
     error::{AppError, AppResult},
     state::Slot,
 };
@@ -122,14 +122,18 @@ pub async fn connect_trainer<C: DeviceConnector>(
     connector: &C,
     trainer: &Slot<Trainer<C::Peripheral>>,
     workout_state: &WorkoutState,
-    ride_data: &RideDataChannel,
+    measurements: &MeasurementChannel,
     app_errors: &AppErrorChannel,
 ) -> AppResult<()> {
     // It may be the same peripheral, so shut down before connecting.
     replace_trainer(trainer, workout_state, None).await;
 
     let new_trainer = connect_and_set_up(device_id, connector, |fms| {
-        Trainer::setup(fms, ride_data.sender.clone(), app_errors.trainer_errors())
+        Trainer::setup(
+            fms,
+            measurements.sender.clone(),
+            app_errors.trainer_errors(),
+        )
     })
     .await?;
     replace_trainer(trainer, workout_state, Some(new_trainer)).await;
@@ -170,13 +174,13 @@ pub async fn connect_heart_rate_monitor<C: DeviceConnector>(
     device_id: &str,
     connector: &C,
     monitor: &Slot<HeartRateMonitor<C::Peripheral>>,
-    heart_rate: &HeartRateChannel,
+    measurements: &MeasurementChannel,
 ) -> AppResult<()> {
     // It may be the same peripheral, so shut down before connecting.
     replace_heart_rate_monitor(monitor, None).await;
 
     let new_monitor = connect_and_set_up(device_id, connector, |hrs| {
-        HeartRateMonitor::setup(hrs, heart_rate.sender.clone())
+        HeartRateMonitor::setup(hrs, measurements.sender.clone())
     })
     .await?;
     replace_heart_rate_monitor(monitor, Some(new_monitor)).await;
@@ -370,7 +374,7 @@ mod tests {
 
     use async_trait::async_trait;
     use btleplug::api::Service;
-    use tokio::sync::{mpsc, watch};
+    use tokio::sync::{broadcast, mpsc, watch};
     use tokio::time::{sleep, timeout};
     use uuid::Uuid;
     use velo_ftms::connectivity::ConnectionError;
@@ -380,8 +384,8 @@ mod tests {
         fitness_machine_service, heart_rate_service, Call, ConnectBehaviour, FakePeripheral,
     };
     use velo_ftms::uuids::{
-        FITNESS_MACHINE_SERVICE_UUID, FMC_CONTROL_POINT_UUID, HEART_RATE_SERVICE_UUID,
-        HRC_MEASUREMENT_UUID,
+        FITNESS_MACHINE_SERVICE_UUID, FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID,
+        HEART_RATE_SERVICE_UUID, HRC_MEASUREMENT_UUID,
     };
     use velo_workout::{
         plan::WorkoutPlan,
@@ -612,6 +616,54 @@ mod tests {
 
             assert_eq!(peripheral.count(&request_control()), 1);
             assert!(slot.get().await.unwrap().has_control());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connected_trainer_s_measurements_are_recorded() {
+        guard(async {
+            let peripheral = FakePeripheral::new().with_control_point_responder();
+            let slot = Slot::default();
+            let workout_state = selected_workout().await;
+            let measurements = MeasurementChannel {
+                sender: broadcast::channel(16).0,
+            };
+            let app_errors = AppErrorChannel {
+                sender: mpsc::channel(8).0,
+            };
+            let connector = FakeConnector::new(&peripheral);
+            connect_trainer(
+                "fake-trainer",
+                &connector,
+                &slot,
+                &workout_state,
+                &measurements,
+                &app_errors,
+            )
+            .await
+            .unwrap();
+            let journal = MemoryJournal::new();
+            let mut recorder = recorder_into(journal.clone());
+            recorder.measurements = measurements.sender.clone();
+            start_workout(200, &workout_state, &slot, &recorder)
+                .await
+                .unwrap();
+
+            // More Data 0, speed 10 km/h, power 180 W
+            peripheral.notify(
+                FMC_INDOOR_BIKE_DATA_UUID,
+                &[0x40, 0x00, 0xE8, 0x03, 0xB4, 0x00],
+            );
+            sleep(Duration::from_secs(1)).await;
+            workout_state.stop().await.unwrap();
+            workout_state
+                .recordings_finished(Duration::from_secs(5))
+                .await;
+
+            let ids = journal.recording_ids();
+            let record = journal.record(&ids[0]).unwrap();
+            assert_eq!(record.recording.series.power_w.values(), [180]);
         })
         .await;
     }
@@ -1078,8 +1130,8 @@ mod tests {
         trainer: &Slot<Trainer<FakePeripheral>>,
         workout_state: &WorkoutState,
     ) -> AppResult<()> {
-        let ride_data = RideDataChannel {
-            sender: mpsc::channel(8).0,
+        let measurements = MeasurementChannel {
+            sender: broadcast::channel(8).0,
         };
         let app_errors = AppErrorChannel {
             sender: mpsc::channel(8).0,
@@ -1089,7 +1141,7 @@ mod tests {
             connector,
             trainer,
             workout_state,
-            &ride_data,
+            &measurements,
             &app_errors,
         )
         .await
@@ -1102,10 +1154,10 @@ mod tests {
         connector: &FakeConnector,
         monitors: &Slot<HeartRateMonitor<FakePeripheral>>,
     ) -> AppResult<()> {
-        let heart_rate = HeartRateChannel {
-            sender: mpsc::channel(8).0,
+        let measurements = MeasurementChannel {
+            sender: broadcast::channel(8).0,
         };
-        connect_heart_rate_monitor("fake-hrm", connector, monitors, &heart_rate).await
+        connect_heart_rate_monitor("fake-hrm", connector, monitors, &measurements).await
     }
 
     /**
@@ -1114,7 +1166,7 @@ mod tests {
     async fn trainer_on(peripheral: &FakePeripheral) -> Trainer<FakePeripheral> {
         let fms =
             FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
-        Trainer::setup(fms, mpsc::channel(8).0, Arc::new(|_| {}))
+        Trainer::setup(fms, broadcast::channel(8).0, Arc::new(|_| {}))
             .await
             .unwrap()
     }
