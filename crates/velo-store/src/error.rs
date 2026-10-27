@@ -45,6 +45,12 @@ pub enum StoreError {
     /** A job panicked. Its transaction was rolled back. */
     #[error("A database job failed unexpectedly: {0}")]
     Panicked(String),
+    /**
+     * The worker didn't answer an interactive call in time, most likely busy with a slow job.
+     * The call may still go through.
+     */
+    #[error("The database didn't answer within {0:?}. It may still finish the change; try again.")]
+    Timeout(std::time::Duration),
     /** The worker thread stopped before it answered. The next call starts a new one. */
     #[error("The database worker stopped.")]
     WorkerGone,
@@ -99,7 +105,10 @@ impl StoreError {
             StoreError::Sqlite(error) | StoreError::Migration { source: error, .. } => {
                 is_transient_sqlite(error)
             }
-            StoreError::Io(_) | StoreError::Panicked(_) | StoreError::WorkerGone => true,
+            StoreError::Io(_)
+            | StoreError::Panicked(_)
+            | StoreError::Timeout(_)
+            | StoreError::WorkerGone => true,
             StoreError::NoLocation(_)
             | StoreError::ForeignFile { .. }
             | StoreError::NewerSchema { .. }
@@ -187,8 +196,9 @@ mod tests {
     }
 
     #[test]
-    fn a_panicked_or_stopped_worker_is_transient() {
+    fn a_panicked_slow_or_stopped_worker_is_transient() {
         assert!(StoreError::Panicked("boom".into()).is_transient());
+        assert!(StoreError::Timeout(std::time::Duration::from_secs(3)).is_transient());
         assert!(StoreError::WorkerGone.is_transient());
     }
 
