@@ -48,10 +48,10 @@ pub struct HistoryEntry {
     pub paused_ms: u64,
 }
 
-const ENTRY_COLUMNS: &str =
+pub(crate) const ENTRY_COLUMNS: &str =
     "c.id, w.name, c.started_at, c.ended_at, c.status, c.elapsed_ms, c.paused_ms";
 /** A completed workout `c` with its library workout `w`, if it is still there */
-const WITH_WORKOUT: &str = "completed_workouts c LEFT JOIN workouts w ON w.id = c.workout_id";
+pub(crate) const WITH_WORKOUT: &str = "completed_workouts c LEFT JOIN workouts w ON w.id = c.workout_id";
 const STORED_COLUMNS: &str = "c.id, w.name, c.format_version, c.data";
 
 impl WorkoutHistory {
@@ -158,7 +158,7 @@ fn decode(
 }
 
 /** `ENTRY_COLUMNS` of a completed workout: they are all set once it isn't recording. */
-fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
+pub(crate) fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
     let status: String = row.get(4)?;
     let end = match status.as_str() {
         "finished" => RecordEnd::Finished,

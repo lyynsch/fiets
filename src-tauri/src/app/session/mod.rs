@@ -14,4 +14,4 @@ pub use devices::{
 };
 pub use last_devices::{forget_device, reconnect_last_devices, remember_device};
 pub use shutdown::shutdown;
-pub use workouts::{import_workout, select_workout, start_workout};
+pub use workouts::{import_workout, select_planned_workout, select_workout, start_workout};

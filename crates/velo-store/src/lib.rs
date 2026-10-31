@@ -6,6 +6,7 @@ mod completed_workouts;
 mod database;
 pub mod error;
 pub mod last_devices;
+pub mod planned_workouts;
 pub mod recording_journal;
 pub mod recovery;
 pub mod retry;
@@ -25,6 +26,7 @@ use uuid::Uuid;
 use database::Database;
 use error::{ErrorSink, StoreError};
 use last_devices::LastDevices;
+use planned_workouts::PlannedWorkouts;
 use recording_journal::WorkoutJournal;
 use recovery::Recovery;
 use retry::RetryPolicy;
@@ -41,6 +43,8 @@ pub struct Store {
     database: Database,
     pub library: WorkoutLibrary,
     pub profiles: UserProfiles,
+    /** When the rider means to ride which workout */
+    pub plans: PlannedWorkouts,
     /** The completed workouts, for the history */
     pub history: WorkoutHistory,
     /** Where the recorder records each workout */
@@ -87,6 +91,7 @@ impl Store {
         Store {
             library: WorkoutLibrary::new(database.clone()),
             profiles: UserProfiles::new(database.clone()),
+            plans: PlannedWorkouts::new(database.clone()),
             history: WorkoutHistory::new(database.clone()),
             journal: WorkoutJournal::new(database.clone(), run_id.clone()),
             recovery: Recovery::new(database.clone(), run_id),

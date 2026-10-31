@@ -64,6 +64,11 @@ pub enum StoreError {
     RecordingNotFound(String),
     #[error("The completed workout isn't in the history (any more).")]
     CompletedWorkoutNotFound(i64),
+    #[error("The planned workout isn't in the plan (any more).")]
+    PlannedWorkoutNotFound(i64),
+    /** A plan whose library workout was deleted, so there is nothing to ride */
+    #[error("The planned workout was deleted from the library.")]
+    PlannedWorkoutDeleted(i64),
     /** A recording's journal that doesn't start with `Started`, so it can't be rebuilt */
     #[error("The journal of recording {0} has no start, so it can't be recovered.")]
     JournalWithoutStart(i64),
@@ -113,6 +118,8 @@ impl StoreError {
             | StoreError::InvalidProfile(_)
             | StoreError::RecordingNotFound(_)
             | StoreError::CompletedWorkoutNotFound(_)
+            | StoreError::PlannedWorkoutNotFound(_)
+            | StoreError::PlannedWorkoutDeleted(_)
             | StoreError::JournalWithoutStart(_) => false,
         }
     }

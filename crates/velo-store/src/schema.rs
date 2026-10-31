@@ -93,6 +93,7 @@ CREATE TABLE workouts (                                -- available workouts
 
 CREATE TABLE planned_workouts (                        -- when the rider means to ride which workout
   id INTEGER PRIMARY KEY,
+  plan_key TEXT NOT NULL UNIQUE,                       -- UUID made before the insert: a retried insert can't duplicate
   planned_for INTEGER NOT NULL,                        -- unix ms
   workout_id INTEGER REFERENCES workouts(id) ON DELETE SET NULL,
   note TEXT,
@@ -321,8 +322,8 @@ mod tests {
             .execute_batch(
                 "INSERT INTO workouts (id, name, source_hash, format_version, blocks, imported_at)
                  VALUES (1, 'Sweet spot', 'hash', 1, '[]', 0);
-                 INSERT INTO planned_workouts (id, planned_for, workout_id, created_at)
-                 VALUES (1, 0, 1, 0);
+                 INSERT INTO planned_workouts (id, plan_key, planned_for, workout_id, created_at)
+                 VALUES (1, 'p1', 0, 1, 0);
                  INSERT INTO completed_workouts
                    (recording_id, run_id, workout_id, planned_workout_id, started_at, status)
                  VALUES ('r1', 'run', 1, 1, 0, 'recording');
@@ -346,7 +347,8 @@ mod tests {
         let connection = created();
         connection
             .execute_batch(
-                "INSERT INTO planned_workouts (id, planned_for, created_at) VALUES (1, 0, 0);
+                "INSERT INTO planned_workouts (id, plan_key, planned_for, created_at)
+                 VALUES (1, 'p1', 0, 0);
                  INSERT INTO completed_workouts
                    (recording_id, run_id, planned_workout_id, started_at, status)
                  VALUES ('r1', 'run', 1, 0, 'recording');

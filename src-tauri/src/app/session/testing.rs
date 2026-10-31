@@ -236,9 +236,14 @@ pub(crate) async fn running_workout(
  * A library in a new database in a temp dir. Real time: the database runs on a thread.
  */
 pub(crate) fn library() -> (tempfile::TempDir, WorkoutLibrary) {
+    let (dir, store) = store();
+    (dir, store.library)
+}
+
+pub(crate) fn store() -> (tempfile::TempDir, velo_store::Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = velo_store::Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
-    (dir, store.library)
+    (dir, store)
 }
 
 pub(crate) fn workout_file(

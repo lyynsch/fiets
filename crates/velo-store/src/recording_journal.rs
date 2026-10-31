@@ -212,7 +212,8 @@ mod tests {
         store.schema_version().await.unwrap();
         connection(&dir)
             .execute(
-                "INSERT INTO planned_workouts (id, planned_for, created_at) VALUES (5, 0, 0)",
+                "INSERT INTO planned_workouts (id, plan_key, planned_for, created_at)
+                 VALUES (5, 'p5', 0, 0)",
                 [],
             )
             .unwrap();

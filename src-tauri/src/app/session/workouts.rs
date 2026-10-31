@@ -3,6 +3,8 @@
 use std::path::Path;
 
 use velo_ftms::gatt::GattPeripheral;
+use velo_store::error::StoreError;
+use velo_store::planned_workouts::{PlannedWorkoutId, PlannedWorkouts};
 use velo_store::workout_library::{LibraryEntry, LibraryWorkout, WorkoutId, WorkoutLibrary};
 use velo_workout::recorder::RecordingJournal;
 use velo_workout::workout_parser::{Workout, WorkoutParser, WorkoutParserError};
@@ -65,10 +67,36 @@ pub async fn select_workout(
     library: &WorkoutLibrary,
     workout_state: &WorkoutState,
 ) -> AppResult<LibraryWorkout> {
+    select(id, None, library, workout_state).await
+}
+
+/**
+ * Makes a plan's library workout the one the next start runs, ridden for the plan, and returns
+ * it. A plan whose workout was deleted has nothing to ride. Rejected while a workout is running.
+ */
+pub async fn select_planned_workout(
+    id: PlannedWorkoutId,
+    plans: &PlannedWorkouts,
+    library: &WorkoutLibrary,
+    workout_state: &WorkoutState,
+) -> AppResult<LibraryWorkout> {
+    let plan = plans.get(id).await?;
+    let workout_id = plan
+        .workout_id
+        .ok_or(StoreError::PlannedWorkoutDeleted(id.0))?;
+    select(workout_id, Some(id), library, workout_state).await
+}
+
+async fn select(
+    id: WorkoutId,
+    planned_id: Option<PlannedWorkoutId>,
+    library: &WorkoutLibrary,
+    workout_state: &WorkoutState,
+) -> AppResult<LibraryWorkout> {
     let workout = library.get(id).await?;
     let selection = Selection {
         library_id: Some(id.0),
-        planned_id: None,
+        planned_id: planned_id.map(|id| id.0),
         workout: Workout {
             name: workout.entry.name.clone(),
             blocks: workout.blocks.clone(),
@@ -188,6 +216,66 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn a_planned_workout_is_ridden_for_its_plan() {
+        guard(async {
+            // The store in real time (see velo-store), the trainer in paused time.
+            let (_dir, store) = store();
+            let entry = sample_in(&store).await;
+            let plan = store.plans.plan(entry.id, 0, None).await.unwrap();
+            let workout_state = WorkoutState::default();
+            let selected =
+                select_planned_workout(plan.id, &store.plans, &store.library, &workout_state)
+                    .await
+                    .unwrap();
+            tokio::time::pause();
+            let journal = MemoryJournal::new();
+            let recorder = recorder_into(journal.clone());
+            let peripheral = FakePeripheral::new().with_control_point_responder();
+            let slot = slot_with(&peripheral).await;
+
+            start_workout(200, &workout_state, &slot, &recorder)
+                .await
+                .unwrap();
+            until(|| !journal.recording_ids().is_empty()).await;
+
+            assert_eq!(selected.entry, entry);
+            let ids = journal.recording_ids();
+            let header = journal.header(&ids[0]).unwrap();
+            assert_eq!(
+                (header.library_id, header.planned_id),
+                (Some(entry.id.0), Some(plan.id.0))
+            );
+            stop_running_workout(&workout_state).await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_plan_whose_workout_was_deleted_keeps_the_selection() {
+        let (_dir, store) = store();
+        let entry = sample_in(&store).await;
+        let plan = store.plans.plan(entry.id, 0, None).await.unwrap();
+        store.library.delete(entry.id).await.unwrap();
+        let workout_state = selected_workout().await;
+
+        let error = select_planned_workout(plan.id, &store.plans, &store.library, &workout_state)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                AppError::Storage(StoreError::PlannedWorkoutDeleted(id)) if id == plan.id.0
+            ),
+            "{error}"
+        );
+        assert!(matches!(
+            workout_state.start(200, None, &recorder()).await,
+            Err(WorkoutError::NoTrainer)
+        ));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn stopping_the_running_workout_stops_it_and_clears_it() {
         guard(async {
@@ -288,5 +376,14 @@ mod tests {
             assert_eq!(record.recording.series.power_w.values(), [180]);
         })
         .await;
+    }
+
+    async fn sample_in(store: &velo_store::Store) -> LibraryEntry {
+        let workout = WorkoutParser::new().parse(SAMPLE, "sample").unwrap();
+        store
+            .library
+            .import(SAMPLE.as_bytes(), &workout)
+            .await
+            .unwrap()
     }
 }

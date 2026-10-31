@@ -55,7 +55,8 @@ src-tauri/src/
                    disconnect, reconnect_last_devices at startup: scans, tries each remembered
                    device every 5 s for 2 min),
                    workouts.rs (import_workout (reads the file once for the parser and the
-                   library), select_workout, start_workout (also starts the recording),
+                   library), select_workout, select_planned_workout (the plan's workout,
+                   ridden for the plan), start_workout (also starts the recording),
                    stop_running_workout), shutdown.rs (shutdown: closes the device slots, waits up
                    to 2 s for a connect in progress and for the recordings, then hands the
                    records still unsaved to a RecordFallback: Recovery in the app), testing.rs (the tests' FakeConnector and helpers)),
@@ -66,7 +67,9 @@ src-tauri/src/
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECORDING_UPDATE)
   commands/        #[tauri::command]s: app_errors.rs (take_pending_app_errors), library.rs
-                   (import/list/rename/select/delete_workout), history.rs (list/get/delete_completed_workout), profile.rs
+                   (import/list/rename/select/delete_workout), plan.rs (plan_workout,
+                   list/reschedule/delete/select_planned_workout, set_planned_workout_note),
+                   history.rs (list/get/delete_completed_workout), profile.rs
                    (get/save_user_profile), device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor), trainer.rs (POC set_target_power), workout.rs
                    (start/stop/pause/resume, set_workout_intensity, get_workout_status,
@@ -77,7 +80,8 @@ src-tauri/src/
                    HeartRateData from a Measurement), workout.rs (WorkoutProgressDto,
                    PhaseDto, IntensityDto, BlockDto), recording.rs (the live stream:
                    LiveRecording, RecordingUpdate, SeriesDto with tMs and workoutMs on every
-                   point), library.rs (WorkoutSummary, SelectedWorkout), history.rs
+                   point), library.rs (WorkoutSummary, SelectedWorkout), plan.rs
+                   (PlannedWorkoutDto with its rides), history.rs
                    (CompletedWorkoutSummary/Detail, the series as in the live recording),
                    profile.rs (UserProfile with the weight in kg)
   bluetooth/       BLE discovery/connection (DeviceContext), adapter_state.rs (BluetoothStatus
@@ -157,6 +161,8 @@ crates/
                    tests/fixtures/), workout_library.rs (WorkoutLibrary: import by
                    source_hash (SHA-256 of the file), list, get, rename, delete),
                    user_profiles.rs (UserProfiles: get, save over row 1; weight in g),
+                   planned_workouts.rs (PlannedWorkouts: plan (idempotent by plan_key), list a
+                   time range, get, reschedule, set_note, delete; each plan with its rides),
                    last_devices.rs (LastDevices: the device id last connected per DeviceRole,
                    get, remember, forget),
                    workout_history.rs (WorkoutHistory: the history's read model: list (from
@@ -174,7 +180,8 @@ crates/
                    with a golden file; tests/kill.rs: SIGKILL a recording child,
                    recover, at most ~1 s lost
 src/
-  routing.tsx      routes: /device, /workout, /history, /profile (children of App.tsx layout)
+  routing.tsx      routes: /device, /workout, /plan, /history, /profile (children of App.tsx
+                   layout)
   device/          scan + connect UI (trainers and heart rate monitors)
   workout/         workout library (useWorkoutLibrary hooks, WorkoutLibraryList: select,
                    rename, delete; import a file), block visualization, FTP pre-filled
@@ -182,6 +189,9 @@ src/
                    recording_update, applyUpdate in liveRecording.models.ts;
                    RecordingChart: power/target and heart rate over workout time,
                    recharts, shared with the history)
+  plan/            the plans (usePlannedWorkouts hooks), PlanPage: plan a library workout for a
+                   day, move, delete, Ride (/workout?plan=<id>, which WorkoutSelection selects);
+                   planStatus: done/missed/planned, worked out from the rides and today
   history/         the completed workouts (useHistory hooks), HistoryPage: list, delete, and
                    the chart of the one clicked
   profile/         the profile form (name, weight, FTP), useUserProfile
@@ -198,7 +208,7 @@ and leaves orchestration across services (connecting, setting up or replacing th
 `Trainer` (set by `connect_to_device`, the only record of the connected trainer) and
 `HeartRateMonitor` (set by `connect_to_heart_rate_monitor`, the same for the monitor).
 The store's repositories (`WorkoutLibrary`, `UserProfiles`, `WorkoutHistory`, `Recovery`,
-`LastDevices`; the
+`LastDevices`, `PlannedWorkouts`; the
 `WorkoutJournal` is `Recordings`') need no slot: they are always managed, and while
 the database can't be opened their calls fail with `StoreError::Unavailable`
 (`AppError::Storage`, kind `storage`) and try again.
