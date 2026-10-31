@@ -1,6 +1,7 @@
 import { Badge, Editable, Flex, IconButton, Text } from '@chakra-ui/react';
 import { useState } from 'react';
 import { LuPencil, LuTrash2 } from 'react-icons/lu';
+import { ConfirmDelete } from '@/components/ConfirmDelete';
 import { showError } from '@/errors';
 import { useDeleteWorkout, useRenameWorkout } from './useWorkoutLibrary';
 import { WorkoutSummary } from './workoutLibrary.models';
@@ -103,14 +104,18 @@ const WorkoutListItem = ({ workout, isSelected, onSelect, onDeleted }: WorkoutLi
         </Editable.Control>
       </Editable.Root>
       {isSelected && <Badge colorPalette="blue">Selected</Badge>}
-      <IconButton
-        variant="ghost"
-        size="xs"
-        aria-label="Delete workout"
-        disabled={remove.isPending}
-        onClick={deleteWorkout}>
-        <LuTrash2 />
-      </IconButton>
+      <ConfirmDelete
+        title={`Delete ${workout.name}?`}
+        description="The workout leaves the library. Its plans and rides stay in the calendar, without its name."
+        onConfirm={deleteWorkout}>
+        <IconButton
+          variant="ghost"
+          size="xs"
+          aria-label="Delete workout"
+          disabled={remove.isPending}>
+          <LuTrash2 />
+        </IconButton>
+      </ConfirmDelete>
     </Flex>
   );
 };
