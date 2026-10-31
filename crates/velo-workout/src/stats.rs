@@ -2,6 +2,11 @@ use crate::record::{Recording, TimeSeries, WorkoutRecord};
 
 /** How long a value stands for the seconds after it, when the next one is late or missing */
 const MAX_HOLD_MS: u64 = 3_000;
+/**
+ * The longest gap between two values bridged with a straight line, as intervals.icu does: a
+ * Bluetooth dropout, not a stop, since stops are pauses. A longer gap is left out.
+ */
+const MAX_INTERPOLATED_GAP_MS: u64 = 30_000;
 /** The rolling average normalized power is built from */
 const NP_WINDOW_S: usize = 30;
 /** Seconds looked at, at most: a longer workout time is a damaged record, not a ride */
@@ -12,7 +17,8 @@ const MAX_SECONDS: u64 = 7 * 24 * 3_600;
  * sent is None, not 0: a ride without a heart rate monitor has no heart rate.
  *
  * Averages are per second of workout time: each value stands until the next one, for at most
- * `MAX_HOLD_MS`, so a dropout doesn't count as riding on. Negative power counts as 0.
+ * `MAX_HOLD_MS`. A gap of up to `MAX_INTERPOLATED_GAP_MS` is bridged with a straight line
+ * after that; a longer one is left out, neither 0 nor ridden on. Negative power counts as 0.
  */
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RideStats {
@@ -108,22 +114,31 @@ fn is_paused(recording: &Recording, t_ms: u64) -> bool {
 }
 
 /**
- * The present values of `seconds` seconds of workout time, one per second: the latest value
- * at the middle of each second, unless it is older than `MAX_HOLD_MS` or None (a value known
- * to be missing, such as a heart rate without skin contact). `points` are in order.
+ * The present values of `seconds` seconds of workout time, one per second, at the middle of
+ * each second: the latest value while it is at most `MAX_HOLD_MS` old, then the straight line
+ * to the next value if that comes within `MAX_INTERPOLATED_GAP_MS`. None is a value known to
+ * be missing (a heart rate without skin contact): nothing stands for it, and no line leads
+ * from or to it. `points` are in order.
  */
 fn per_second(points: impl IntoIterator<Item = (u64, Option<f64>)>, seconds: u64) -> Vec<f64> {
     let mut values = Vec::new();
-    let mut next = points.into_iter().peekable();
+    let mut points = points.into_iter().peekable();
     let mut latest: Option<(u64, Option<f64>)> = None;
     for second in 0..seconds {
         let at = second.saturating_mul(1_000).saturating_add(500);
-        while let Some(point) = next.next_if(|(point_at, _)| *point_at <= at) {
+        while let Some(point) = points.next_if(|(point_at, _)| *point_at <= at) {
             latest = Some(point);
         }
-        if let Some((point_at, Some(value))) = latest {
-            if at - point_at <= MAX_HOLD_MS {
-                values.push(value);
+        let Some((from_at, Some(from))) = latest else {
+            continue;
+        };
+        if at - from_at <= MAX_HOLD_MS {
+            values.push(from);
+        } else if let Some(&(to_at, Some(to))) = points.peek() {
+            let gap = to_at - from_at;
+            if gap <= MAX_INTERPOLATED_GAP_MS {
+                let share = (at - from_at) as f64 / gap as f64;
+                values.push(from + (to - from) * share);
             }
         }
     }
@@ -275,7 +290,53 @@ mod tests {
     }
 
     #[test]
-    fn a_dropout_longer_than_the_hold_is_not_ridden_on() {
+    fn a_dropout_of_up_to_30_s_is_bridged() {
+        // 150 W with 20 s missing in the middle
+        let record = ride(60, |series| {
+            for second in (0..20).chain(40..60) {
+                series.power_w.push(second * 1_000, 150);
+            }
+        });
+
+        let stats = RideStats::of(&record);
+
+        assert_eq!(stats.average_power_w, Some(150.0));
+        assert_near(stats.work_kj, 60.0 * 150.0 / 1_000.0);
+    }
+
+    #[test]
+    fn a_bridged_dropout_follows_a_straight_line() {
+        // 100 W at 0 s, 300 W at 20 s: 3 s held, then the line
+        let record = ride(4, |series| {
+            series.power_w.push(0, 100);
+            series.power_w.push(20_000, 300);
+        });
+
+        let stats = RideStats::of(&record);
+
+        // 100, 100, 100, then 3.5 s along the line: 100 + 200 × 3.5 / 20
+        assert_near(stats.average_power_w, (300.0 + 135.0) / 4.0);
+    }
+
+    #[test]
+    fn no_line_leads_to_or_from_a_value_known_to_be_missing() {
+        let record = ride(30, |series| {
+            series.heart_rate_bpm.push(0, Some(120));
+            series.heart_rate_bpm.push(10_000, None);
+            series.heart_rate_bpm.push(20_000, Some(140));
+        });
+
+        let stats = RideStats::of(&record);
+
+        // 120 for 3 s (and nothing up to the None), nothing until 140, which holds 3 s
+        assert_eq!(
+            stats.average_heart_rate_bpm,
+            Some((3.0 * 120.0 + 3.0 * 140.0) / 6.0)
+        );
+    }
+
+    #[test]
+    fn a_dropout_longer_than_30_s_is_left_out() {
         // 200 W for 10 s, nothing for 50 s, then 100 W for 10 s.
         let record = ride(70, |series| {
             for second in 0..10 {
