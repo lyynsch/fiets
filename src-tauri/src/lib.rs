@@ -37,6 +37,10 @@ use commands::{
     },
     history::{delete_completed_workout, get_completed_workout, list_completed_workouts},
     library::{delete_workout, import_workout, list_workouts, rename_workout, select_workout},
+    plan::{
+        delete_planned_workout, list_planned_workouts, plan_workout, reschedule_planned_workout,
+        select_planned_workout, set_planned_workout_note,
+    },
     profile::{get_user_profile, save_user_profile},
     trainer::set_target_power,
     workout::{
@@ -59,7 +63,7 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /**
  * The database file in the app data folder. Debug builds use their own, so `tauri dev` never
- * migrates the real one.
+ * touches the real one.
  */
 const DATABASE_FILE: &str = if cfg!(debug_assertions) {
     "velo-dev.db"
@@ -125,6 +129,7 @@ pub fn run() {
             let store = open_store(app);
             app.manage(store.library.clone());
             app.manage(store.profiles.clone());
+            app.manage(store.plans.clone());
             app.manage(store.history.clone());
             app.manage(store.recovery.clone());
             app.manage(store.last_devices.clone());
@@ -190,6 +195,12 @@ pub fn run() {
             rename_workout,
             select_workout,
             delete_workout,
+            plan_workout,
+            list_planned_workouts,
+            reschedule_planned_workout,
+            set_planned_workout_note,
+            delete_planned_workout,
+            select_planned_workout,
             get_user_profile,
             save_user_profile,
             start_workout,

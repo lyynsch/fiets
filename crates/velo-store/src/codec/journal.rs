@@ -41,8 +41,8 @@ impl Codec for JournalCodec {
 }
 
 /**
- * Released: frozen. Every name is spelled out, and `tests/fixtures/journal.v1.json` must keep
- * decoding. A change is a `v2`.
+ * Frozen from the first release on. Every name is spelled out, and
+ * `tests/fixtures/journal.v1.json` must keep decoding. A change is a `v2`.
  */
 pub(crate) mod v1 {
     use serde::{Deserialize, Serialize};

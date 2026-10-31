@@ -53,6 +53,8 @@ pub enum WorkoutError {
 pub struct Selection {
     /** The library workout's id, linked from its completed workouts */
     pub library_id: Option<i64>,
+    /** The plan it is ridden for, linked from its completed workouts */
+    pub planned_id: Option<i64>,
     pub workout: Workout,
 }
 
@@ -578,7 +580,7 @@ mod tests {
 
             let id = state_recording_id(&journal);
             let header = journal.header(&id).unwrap();
-            assert_eq!(header.library_id, Some(3));
+            assert_eq!((header.library_id, header.planned_id), (Some(3), Some(4)));
             assert_eq!(header.workout_name, "Steady");
             let record = journal.record(&id).unwrap();
             assert_eq!(record.end, RecordEnd::Stopped);
@@ -915,6 +917,7 @@ mod tests {
     fn selection(blocks: Vec<Block>) -> Selection {
         Selection {
             library_id: Some(3),
+            planned_id: Some(4),
             workout: Workout {
                 name: "Steady".into(),
                 blocks,

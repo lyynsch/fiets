@@ -1,6 +1,7 @@
 use serde::Serialize;
-use velo_store::workout_history::{CompletedWorkout, HistoryEntry};
+use velo_store::workout_history::{CompletedWorkout, HistoryEntry, RideLinks};
 use velo_workout::record::RecordEnd;
+use velo_workout::stats::RideStats;
 
 use super::recording::{IntensityChangeDto, PauseDto, SeriesDto};
 
@@ -12,8 +13,8 @@ use super::recording::{IntensityChangeDto, PauseDto, SeriesDto};
 #[serde(rename_all = "camelCase")]
 pub struct CompletedWorkoutSummary {
     pub id: i64,
-    /** The name it was ridden under */
-    pub workout_name: String,
+    /** The library workout's name, null once it is deleted */
+    pub workout_name: Option<String>,
     /** Unix ms */
     pub started_at: i64,
     /** Unix ms */
@@ -24,6 +25,10 @@ pub struct CompletedWorkoutSummary {
     pub paused_ms: u64,
     /** Elapsed minus paused */
     pub workout_ms: u64,
+    /** The library workout it was ridden from, null once deleted */
+    pub workout_id: Option<i64>,
+    /** The plan it was ridden for, null if none or once deleted */
+    pub planned_workout_id: Option<i64>,
 }
 
 /**
@@ -37,9 +42,33 @@ pub struct CompletedWorkoutDetail {
     pub summary: CompletedWorkoutSummary,
     /** W */
     pub ftp: u16,
+    pub stats: RideStatsDto,
     pub pauses: Vec<PauseDto>,
     pub intensities: Vec<IntensityChangeDto>,
     pub series: SeriesDto,
+}
+
+/**
+ * What a ride amounts to over its workout time, null for what the devices never sent.
+ * `RideStats` in src/history/history.models.ts.
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RideStatsDto {
+    /** m */
+    pub distance_m: Option<u32>,
+    /** W */
+    pub average_power_w: Option<f64>,
+    /** W */
+    pub max_power_w: Option<i16>,
+    /** W */
+    pub normalized_power_w: Option<f64>,
+    pub intensity_factor: Option<f64>,
+    pub training_stress_score: Option<f64>,
+    pub work_kj: Option<f64>,
+    pub average_heart_rate_bpm: Option<f64>,
+    pub max_heart_rate_bpm: Option<u16>,
+    pub average_cadence_rpm: Option<f64>,
 }
 
 /** How a completed workout ended */
@@ -65,6 +94,33 @@ impl From<HistoryEntry> for CompletedWorkoutSummary {
             elapsed_ms: entry.elapsed_ms,
             paused_ms: entry.paused_ms,
             workout_ms: entry.elapsed_ms.saturating_sub(entry.paused_ms),
+            workout_id: workout_id(entry.links),
+            planned_workout_id: planned_workout_id(entry.links),
+        }
+    }
+}
+
+fn workout_id(links: RideLinks) -> Option<i64> {
+    links.workout_id.map(|id| id.0)
+}
+
+fn planned_workout_id(links: RideLinks) -> Option<i64> {
+    links.planned_workout_id.map(|id| id.0)
+}
+
+impl From<RideStats> for RideStatsDto {
+    fn from(stats: RideStats) -> RideStatsDto {
+        RideStatsDto {
+            distance_m: stats.distance_m,
+            average_power_w: stats.average_power_w,
+            max_power_w: stats.max_power_w,
+            normalized_power_w: stats.normalized_power_w,
+            intensity_factor: stats.intensity_factor,
+            training_stress_score: stats.training_stress_score,
+            work_kj: stats.work_kj,
+            average_heart_rate_bpm: stats.average_heart_rate_bpm,
+            max_heart_rate_bpm: stats.max_heart_rate_bpm,
+            average_cadence_rpm: stats.average_cadence_rpm,
         }
     }
 }
@@ -76,15 +132,18 @@ impl From<CompletedWorkout> for CompletedWorkoutDetail {
         CompletedWorkoutDetail {
             summary: CompletedWorkoutSummary {
                 id: completed.id.0,
-                workout_name: recording.workout.name.clone(),
+                workout_name: completed.workout_name,
                 started_at: recording.started_at,
                 ended_at: record.ended_at,
                 end: record.end.into(),
                 elapsed_ms: record.elapsed_ms,
                 paused_ms: record.paused_ms,
                 workout_ms: record.workout_ms(),
+                workout_id: workout_id(completed.links),
+                planned_workout_id: planned_workout_id(completed.links),
             },
             ftp: recording.ftp_w,
+            stats: RideStats::of(&record).into(),
             pauses: PauseDto::all(recording),
             intensities: IntensityChangeDto::all(recording),
             series: SeriesDto::from(recording),
@@ -104,7 +163,9 @@ impl From<RecordEnd> for WorkoutEnd {
 
 #[cfg(test)]
 mod tests {
+    use velo_store::planned_workouts::PlannedWorkoutId;
     use velo_store::workout_history::CompletedWorkoutId;
+    use velo_store::workout_library::WorkoutId;
     use velo_workout::{
         record::{Measurement, RecordBuilder, RecordingEvent, RecordingStart, TrainerMeasurement},
         runner::WorkoutEvent,
@@ -117,12 +178,16 @@ mod tests {
     fn a_summary_is_camel_case() {
         let summary = CompletedWorkoutSummary::from(HistoryEntry {
             id: CompletedWorkoutId(3),
-            workout_name: "Sweet spot".into(),
+            workout_name: Some("Sweet spot".into()),
             started_at: 1_000,
             ended_at: 61_000,
             end: RecordEnd::Recovered,
             elapsed_ms: 60_000,
             paused_ms: 15_000,
+            links: RideLinks {
+                workout_id: Some(WorkoutId(4)),
+                planned_workout_id: Some(PlannedWorkoutId(5)),
+            },
         });
 
         assert_eq!(
@@ -136,8 +201,29 @@ mod tests {
                 "elapsedMs": 60_000,
                 "pausedMs": 15_000,
                 "workoutMs": 45_000,
+                "workoutId": 4,
+                "plannedWorkoutId": 5,
             })
         );
+    }
+
+    #[test]
+    fn a_deleted_workout_has_no_name() {
+        let summary = CompletedWorkoutSummary::from(HistoryEntry {
+            id: CompletedWorkoutId(3),
+            workout_name: None,
+            started_at: 1_000,
+            ended_at: 61_000,
+            end: RecordEnd::Finished,
+            elapsed_ms: 60_000,
+            paused_ms: 0,
+            links: RideLinks::default(),
+        });
+
+        let json = serde_json::to_value(summary).unwrap();
+        for key in ["workoutName", "workoutId", "plannedWorkoutId"] {
+            assert_eq!(json[key], serde_json::Value::Null, "{key}");
+        }
     }
 
     #[test]
@@ -160,6 +246,8 @@ mod tests {
 
         let json = serde_json::to_value(CompletedWorkoutDetail::from(CompletedWorkout {
             id: CompletedWorkoutId(3),
+            workout_name: Some("Steady".into()),
+            links: RideLinks::default(),
             record,
         }))
         .unwrap();
@@ -169,6 +257,9 @@ mod tests {
         assert_eq!(json["end"], "finished");
         assert_eq!(json["workoutMs"], 4_000);
         assert_eq!(json["ftp"], 200);
+        assert_eq!(json["stats"]["maxPowerW"], 160);
+        assert_eq!(json["stats"]["maxHeartRateBpm"], serde_json::Value::Null);
+        assert!(json["stats"]["averagePowerW"].is_number());
         assert_eq!(
             json["pauses"],
             serde_json::json!([{ "startMs": 2_000, "endMs": 5_000, "workoutMs": 2_000 }])

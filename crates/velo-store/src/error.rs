@@ -24,7 +24,7 @@ pub enum StoreError {
     /** A SQLite file that another program wrote. It is never changed. */
     #[error("{} is not a Velo database (application id {application_id:#x}). It was left as it is.", path.display())]
     ForeignFile { path: PathBuf, application_id: i32 },
-    /** A database a newer Velo migrated. It is never changed. */
+    /** A database with a schema a newer Velo made. It is never changed. */
     #[error("The database was written by a newer version of Velo (schema {found}, this version knows up to {supported}). It was left as it is.")]
     NewerSchema { found: u32, supported: u32 },
     /** `PRAGMA quick_check` found problems. */
@@ -33,11 +33,6 @@ pub enum StoreError {
     /** A damaged file was renamed, and a new database created in its place. */
     #[error("The database file was damaged. It was kept as {} and a new database was created.", .0.display())]
     SetAside(PathBuf),
-    #[error("Migrating the database to version {version} failed. {source}")]
-    Migration {
-        version: u32,
-        source: rusqlite::Error,
-    },
     #[error("Database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("File error: {0}")]
@@ -69,6 +64,11 @@ pub enum StoreError {
     RecordingNotFound(String),
     #[error("The completed workout isn't in the history (any more).")]
     CompletedWorkoutNotFound(i64),
+    #[error("The planned workout isn't in the plan (any more).")]
+    PlannedWorkoutNotFound(i64),
+    /** A plan whose library workout was deleted, so there is nothing to ride */
+    #[error("The planned workout was deleted from the library.")]
+    PlannedWorkoutDeleted(i64),
     /** A recording's journal that doesn't start with `Started`, so it can't be rebuilt */
     #[error("The journal of recording {0} has no start, so it can't be recovered.")]
     JournalWithoutStart(i64),
@@ -102,9 +102,7 @@ impl StoreError {
     pub fn is_transient(&self) -> bool {
         match self {
             StoreError::Unavailable(cause) => cause.is_transient(),
-            StoreError::Sqlite(error) | StoreError::Migration { source: error, .. } => {
-                is_transient_sqlite(error)
-            }
+            StoreError::Sqlite(error) => is_transient_sqlite(error),
             StoreError::Io(_)
             | StoreError::Panicked(_)
             | StoreError::Timeout(_)
@@ -120,6 +118,8 @@ impl StoreError {
             | StoreError::InvalidProfile(_)
             | StoreError::RecordingNotFound(_)
             | StoreError::CompletedWorkoutNotFound(_)
+            | StoreError::PlannedWorkoutNotFound(_)
+            | StoreError::PlannedWorkoutDeleted(_)
             | StoreError::JournalWithoutStart(_) => false,
         }
     }

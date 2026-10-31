@@ -6,10 +6,11 @@ mod completed_workouts;
 mod database;
 pub mod error;
 pub mod last_devices;
-mod migrations;
+pub mod planned_workouts;
 pub mod recording_journal;
 pub mod recovery;
 pub mod retry;
+mod schema;
 #[cfg(test)]
 mod test_support;
 mod unsaved_records;
@@ -25,6 +26,7 @@ use uuid::Uuid;
 use database::Database;
 use error::{ErrorSink, StoreError};
 use last_devices::LastDevices;
+use planned_workouts::PlannedWorkouts;
 use recording_journal::WorkoutJournal;
 use recovery::Recovery;
 use retry::RetryPolicy;
@@ -41,6 +43,8 @@ pub struct Store {
     database: Database,
     pub library: WorkoutLibrary,
     pub profiles: UserProfiles,
+    /** When the rider means to ride which workout */
+    pub plans: PlannedWorkouts,
     /** The completed workouts, for the history */
     pub history: WorkoutHistory,
     /** Where the recorder records each workout */
@@ -53,7 +57,7 @@ pub struct Store {
 
 impl Store {
     /**
-     * Returns at once. The worker thread opens (and if needed creates and migrates) the file on
+     * Returns at once. The worker thread opens (and if needed creates) the file on
      * the first call, so a database problem never holds up or fails the app's setup. Calls
      * fail with `StoreError::Unavailable` until opening succeeds, and each one tries again. A
      * damaged file is renamed (never deleted), a new database takes its place, and `errors`
@@ -77,7 +81,7 @@ impl Store {
      */
     pub async fn schema_version(&self) -> Result<u32, StoreError> {
         self.database
-            .read(RetryPolicy::Interactive, |tx| migrations::user_version(tx))
+            .read(RetryPolicy::Interactive, |tx| schema::user_version(tx))
             .await
     }
 
@@ -87,6 +91,7 @@ impl Store {
         Store {
             library: WorkoutLibrary::new(database.clone()),
             profiles: UserProfiles::new(database.clone()),
+            plans: PlannedWorkouts::new(database.clone()),
             history: WorkoutHistory::new(database.clone()),
             journal: WorkoutJournal::new(database.clone(), run_id.clone()),
             recovery: Recovery::new(database.clone(), run_id),
@@ -104,34 +109,34 @@ mod tests {
     const V1_DATABASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/velo.v1.db");
 
     #[tokio::test]
-    async fn opens_a_new_database_at_the_latest_schema() {
+    async fn opens_a_new_database_at_the_schema_version() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
 
-        assert_eq!(store.schema_version().await.unwrap(), 2);
+        assert_eq!(store.schema_version().await.unwrap(), schema::SCHEMA_VERSION);
     }
 
     #[tokio::test]
-    async fn a_version_1_database_is_migrated_and_keeps_its_data() {
+    async fn a_version_1_database_keeps_its_data() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("velo.db");
         std::fs::copy(V1_DATABASE, &path).unwrap();
 
         let store = Store::open(path, Arc::new(|_| {}));
 
-        assert_eq!(store.schema_version().await.unwrap(), 2);
+        assert_eq!(store.schema_version().await.unwrap(), 1);
         assert_eq!(store.profiles.get().await.unwrap().unwrap().name, "Lyn");
         let workouts = store.library.list().await.unwrap();
         assert_eq!(workouts.len(), 1);
         assert_eq!(store.library.get(workouts[0].id).await.unwrap().blocks.len(), 6);
         let history = store.history.list().await.unwrap();
         assert_eq!(history.len(), 1);
+        assert_eq!(history[0].workout_name.as_deref(), Some(workouts[0].name.as_str()));
         store.history.get(history[0].id).await.unwrap();
         assert_eq!(
             store.last_devices.get().await.unwrap(),
             last_devices::RememberedDevices::default()
         );
-        assert!(dir.path().join("velo.db.bak-v1").exists());
     }
 
     #[tokio::test]

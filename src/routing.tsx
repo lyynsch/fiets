@@ -3,6 +3,7 @@ import { ErrorPage } from './ErrorPage';
 import App from './App';
 import { DevicePage } from './device';
 import { HistoryPage } from './history';
+import { PlanPage } from './plan';
 import { ProfilePage } from './profile';
 import { WorkoutPage } from './workout';
 
@@ -23,6 +24,10 @@ export const router = createBrowserRouter([
           {
             path: '/workout',
             element: <WorkoutPage />,
+          },
+          {
+            path: '/plan',
+            element: <PlanPage />,
           },
           {
             path: '/history',

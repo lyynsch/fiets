@@ -6,8 +6,8 @@ use tokio::time::{timeout_at, Instant};
 use velo_workout::{
     record::{Measurement, RecordingStart},
     recorder::{
-        JournalErrors, LiveUpdate, RecorderInputs, RecordingJournal, RecordingSnapshot,
-        UnsavedRecord, WorkoutRecorder,
+        JournalErrors, LiveUpdate, RecorderInputs, RecordingJournal, RecordingLinks,
+        RecordingSnapshot, UnsavedRecord, WorkoutRecorder,
     },
     runner::WorkoutEvent,
 };
@@ -68,7 +68,10 @@ impl<J: RecordingJournal> Recordings<J> {
         let recorder = WorkoutRecorder::start(
             Arc::clone(&self.setup.journal),
             start,
-            selection.library_id,
+            RecordingLinks {
+                library_id: selection.library_id,
+                planned_id: selection.planned_id,
+            },
             inputs,
             Arc::clone(&self.setup.errors),
         );

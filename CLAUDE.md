@@ -55,7 +55,8 @@ src-tauri/src/
                    disconnect, reconnect_last_devices at startup: scans, tries each remembered
                    device every 5 s for 2 min),
                    workouts.rs (import_workout (reads the file once for the parser and the
-                   library), select_workout, start_workout (also starts the recording),
+                   library), select_workout, select_planned_workout (the plan's workout,
+                   ridden for the plan), start_workout (also starts the recording),
                    stop_running_workout), shutdown.rs (shutdown: closes the device slots, waits up
                    to 2 s for a connect in progress and for the recordings, then hands the
                    records still unsaved to a RecordFallback: Recovery in the app), testing.rs (the tests' FakeConnector and helpers)),
@@ -66,7 +67,9 @@ src-tauri/src/
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECORDING_UPDATE)
   commands/        #[tauri::command]s: app_errors.rs (take_pending_app_errors), library.rs
-                   (import/list/rename/select/delete_workout), history.rs (list/get/delete_completed_workout), profile.rs
+                   (import/list/rename/select/delete_workout), plan.rs (plan_workout,
+                   list/reschedule/delete/select_planned_workout, set_planned_workout_note),
+                   history.rs (list/get/delete_completed_workout), profile.rs
                    (get/save_user_profile), device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor), trainer.rs (POC set_target_power), workout.rs
                    (start/stop/pause/resume, set_workout_intensity, get_workout_status,
@@ -77,8 +80,10 @@ src-tauri/src/
                    HeartRateData from a Measurement), workout.rs (WorkoutProgressDto,
                    PhaseDto, IntensityDto, BlockDto), recording.rs (the live stream:
                    LiveRecording, RecordingUpdate, SeriesDto with tMs and workoutMs on every
-                   point), library.rs (WorkoutSummary, SelectedWorkout), history.rs
-                   (CompletedWorkoutSummary/Detail, the series as in the live recording),
+                   point), library.rs (WorkoutSummary, SelectedWorkout), plan.rs
+                   (PlannedWorkoutDto with its rides), history.rs
+                   (CompletedWorkoutSummary with the workout and plan ids, Detail with
+                   RideStatsDto and the series as in the live recording),
                    profile.rs (UserProfile with the weight in kg)
   bluetooth/       BLE discovery/connection (DeviceContext), adapter_state.rs (BluetoothStatus
                    on/off/unknown/unavailable/unauthorized, followed by a DeviceContext task
@@ -98,7 +103,7 @@ src-tauri/src/
                    events(): TrainerEvent, pause/resume pressed on the trainer; shutdown
                    awaits its tasks, sends Reset when it disconnects, and closes the FMS,
                    so stale clones can't reconnect),
-                   WorkoutState (workout.rs: the Selection (library id + Workout) + running
+                   WorkoutState (workout.rs: the Selection (library and plan id + Workout) + running
                    WorkoutHandle, select/start/stop/send_command, WorkoutProgress;
                    follow_workout forwards trainer pauses), Recordings<J> (recordings.rs:
                    starts each workout's WorkoutRecorder from its RecorderSetup<J> (the
@@ -123,6 +128,9 @@ crates/
                    { name, blocks }; rejects powers that aren't finite numbers),
                    WorkoutPlan (blocks -> target segments at absolute offsets),
                    intensity.rs (Intensity: W added to each power target or a % of it),
+                   stats.rs (RideStats::of a WorkoutRecord: distance, average/max/normalized
+                   power, IF, TSS, kJ, heart rate, cadence; per second of workout time, a value
+                   held 3 s at most, None for what wasn't sent),
                    runner.rs (WorkoutHandle: runner task that sets each segment's Target,
                    adjusted by the Intensity, on a TargetSink, the trainer's TargetWriter
                    in the app; start_observed also sends each WorkoutEvent once: paused,
@@ -147,18 +155,24 @@ crates/
                    the `velo-db` worker thread owning the one Connection; read/write run a job
                    as one transaction under a RetryPolicy, catch its panics; opening checks the
                    application id and quick_check, sets a damaged file aside, applies WAL/
-                   synchronous=FULL/foreign keys, migrates), migrations.rs (schema v1, v2: last_devices; one
-                   transaction per migration, user_version, `.bak-v<N>` copy before migrating),
+                   synchronous=FULL/foreign keys, creates the tables), schema.rs (the one
+                   schema version, created in one transaction with user_version; no migrations
+                   until the first release; planned_workouts beside completed_workouts, which
+                   link a plan; a workout's name only in workouts),
                    retry.rs (RetryPolicy: Interactive, Background), error.rs (StoreError,
                    is_transient, CodecError; ErrorSink for files set aside), codec/ (Codec
                    trait; block.rs: BlocksCodec with the frozen `mod v1`, golden file in
                    tests/fixtures/), workout_library.rs (WorkoutLibrary: import by
                    source_hash (SHA-256 of the file), list, get, rename, delete),
                    user_profiles.rs (UserProfiles: get, save over row 1; weight in g),
+                   planned_workouts.rs (PlannedWorkouts: plan (idempotent by plan_key), list a
+                   time range, get, reschedule, set_note, delete; each plan with its rides),
                    last_devices.rs (LastDevices: the device id last connected per DeviceRole,
                    get, remember, forget),
-                   workout_history.rs (WorkoutHistory: the history's read model: list (from
-                   the columns, latest first), get, find, delete (never a recording one)),
+                   workout_history.rs (WorkoutHistory: the history's read model: list and
+                   list_between a time range (from the columns and the library workout's
+                   name, latest first), get, find, delete (never a recording one); RideLinks:
+                   the workout and plan ids),
                    recording_journal.rs (WorkoutJournal: the RecordingJournal, begin/append/
                    finish, each repeatable, Background retries), recovery.rs (Recovery:
                    recover (earlier runs' recordings -> recovered, with RecordBuilder); as
@@ -171,7 +185,8 @@ crates/
                    with a golden file; tests/kill.rs: SIGKILL a recording child,
                    recover, at most ~1 s lost
 src/
-  routing.tsx      routes: /device, /workout, /history, /profile (children of App.tsx layout)
+  routing.tsx      routes: /device, /workout, /plan, /history, /profile (children of App.tsx
+                   layout)
   device/          scan + connect UI (trainers and heart rate monitors)
   workout/         workout library (useWorkoutLibrary hooks, WorkoutLibraryList: select,
                    rename, delete; import a file), block visualization, FTP pre-filled
@@ -179,8 +194,11 @@ src/
                    recording_update, applyUpdate in liveRecording.models.ts;
                    RecordingChart: power/target and heart rate over workout time,
                    recharts, shared with the history)
+  plan/            the plans (usePlannedWorkouts hooks), PlanPage: plan a library workout for a
+                   day, move, delete, Ride (/workout?plan=<id>, which WorkoutSelection selects);
+                   planStatus: done/missed/planned, worked out from the rides and today
   history/         the completed workouts (useHistory hooks), HistoryPage: list, delete, and
-                   the chart of the one clicked
+                   the stats and chart of the one clicked, Ride again (/workout?workout=<id>)
   profile/         the profile form (name, weight, FTP), useUserProfile
   components/ui/   Chakra v3 snippets (provider, color-mode), imported via the `@/` alias
   errors.ts        AppError type + errorMessage() for rejected invokes
@@ -195,7 +213,7 @@ and leaves orchestration across services (connecting, setting up or replacing th
 `Trainer` (set by `connect_to_device`, the only record of the connected trainer) and
 `HeartRateMonitor` (set by `connect_to_heart_rate_monitor`, the same for the monitor).
 The store's repositories (`WorkoutLibrary`, `UserProfiles`, `WorkoutHistory`, `Recovery`,
-`LastDevices`; the
+`LastDevices`, `PlannedWorkouts`; the
 `WorkoutJournal` is `Recordings`') need no slot: they are always managed, and while
 the database can't be opened their calls fail with `StoreError::Unavailable`
 (`AppError::Storage`, kind `storage`) and try again.
@@ -224,6 +242,7 @@ serde, and that `velo-store` doesn't use `velo-ftms`.
   `unwrap`/`expect`/`panic!` outside tests.
 - Unit tests cover error, state, workout parser, workout plan, ride data, the workout runner
   (and its events), the recording (`RecordBuilder` with property tests, `workout_ms`), the
+  ride stats (`RideStats`, with a property test), the
   recorder (against `MemoryJournal`, paused tokio time) and `WorkoutState` (against a recording `TargetSink`, paused tokio time), the target writer
   (against a fake `TrainerControl`), the link
   supervisor (reconnect/backoff against a fake `Link`), scan start/stop/restart counting

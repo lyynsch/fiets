@@ -88,18 +88,20 @@ paths:
 - A write op may run more than once (a commit that failed with an I/O error may have gone
   through), so make it idempotent: `ON CONFLICT ... DO NOTHING`, an insert-or-update, an
   `UPDATE` of one row.
-- A released migration in `migrations.rs` is never edited. Change the schema by appending a
-  migration with the next version, and test migrating from a fixture database of every older
-  version (`tests/fixtures/velo.v<N>.db`, opened in `lib.rs`'s tests). Add the current
-  version's before appending the next migration, and never change a released one.
+- Velo isn't released yet, so there are no migrations: `schema.rs` creates the one schema
+  version, which is changed in place, with the fixture `tests/fixtures/velo.v1.db` rebuilt to
+  match. From the first release on a released schema is never edited: a change is a migration
+  with the next version, tested from a fixture database of every older version
+  (`tests/fixtures/velo.v<N>.db`, opened in `lib.rs`'s tests).
 - A stored format is a frozen `mod vN` storage DTO in `codec/`, separate from the domain type:
   every field and variant has an explicit `rename` (not the Rust name, not camelCase), and
-  structs use `deny_unknown_fields`. A released `vN` is never edited. A change is a new version
+  structs use `deny_unknown_fields`. A released `vN` is never edited (until the first release
+  the `v1`s change in place, with their golden files). A change is a new version
   that the previous one converts into on read; rows aren't rewritten in bulk. Each version has
   a golden file in `tests/fixtures/` that must keep decoding.
 - The database lives in the app data folder, which the bundle identifier (`dev.ligr` in
   `tauri.conf.json`) decides. Changing it makes every rider's data look lost unless the old
-  folder is moved along. Debug builds use `velo-dev.db`, so `tauri dev` never migrates the
+  folder is moved along. Debug builds use `velo-dev.db`, so `tauri dev` never touches the
   real file.
 - A recording's `distance_m` is the trainer's total as reported, and a trainer may start again
   from 0 after a reconnect. A ride's distance is the sum of the series' increases, not its last
