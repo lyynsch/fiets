@@ -5,8 +5,8 @@ use crate::error::CodecError;
 use super::block;
 
 /**
- * Released: frozen, part of the journal's and the completed workout's v1. A change is a `v2`
- * of those.
+ * Frozen from the first release on, part of the journal's and the completed workout's v1. A
+ * change is a `v2` of those.
  */
 pub(crate) mod v1 {
     use serde::{Deserialize, Serialize};

@@ -11,8 +11,8 @@ use crate::codec::Codec;
 use crate::error::StoreError;
 
 /**
- * Adds the recording's row unless it has one. A library workout deleted meanwhile is linked
- * as none.
+ * Adds the recording's row unless it has one. A library workout or plan deleted meanwhile is
+ * linked as none.
  */
 pub(crate) fn insert_recording(
     tx: &Transaction<'_>,
@@ -21,14 +21,15 @@ pub(crate) fn insert_recording(
 ) -> Result<(), StoreError> {
     tx.execute(
         "INSERT INTO completed_workouts
-           (recording_id, run_id, workout_id, workout_name, started_at, status)
-         VALUES (?1, ?2, (SELECT id FROM workouts WHERE id = ?3), ?4, ?5, 'recording')
+           (recording_id, run_id, workout_id, planned_workout_id, started_at, status)
+         VALUES (?1, ?2, (SELECT id FROM workouts WHERE id = ?3),
+                 (SELECT id FROM planned_workouts WHERE id = ?4), ?5, 'recording')
          ON CONFLICT (recording_id) DO NOTHING",
         params![
             header.recording_id.as_str(),
             run_id,
             header.library_id,
-            header.workout_name,
+            header.planned_id,
             header.started_at
         ],
     )?;

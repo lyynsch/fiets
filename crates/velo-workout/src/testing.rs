@@ -350,6 +350,7 @@ fn suite_header(name: &str) -> JournalHeader {
     JournalHeader {
         recording_id: RecordingId::random(),
         library_id: None,
+        planned_id: None,
         workout_name: name.into(),
         started_at: 1_761_475_200_000,
     }

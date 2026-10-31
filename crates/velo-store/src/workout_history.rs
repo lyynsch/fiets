@@ -6,7 +6,9 @@ use crate::codec::completed_workout::CompletedWorkoutCodec;
 use crate::codec::Codec;
 use crate::database::Database;
 use crate::error::StoreError;
+use crate::planned_workouts::PlannedWorkoutId;
 use crate::retry::RetryPolicy;
+use crate::workout_library::WorkoutId;
 
 /**
  * The completed workouts, for the history: the list, one with its series, and deleting one.
@@ -25,7 +27,20 @@ pub struct CompletedWorkoutId(pub i64);
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompletedWorkout {
     pub id: CompletedWorkoutId,
+    /** The library workout's name, None once it is deleted */
+    pub workout_name: Option<String>,
+    pub links: RideLinks,
     pub record: WorkoutRecord,
+}
+
+/**
+ * What a completed workout was ridden from: the library workout and the plan, None once
+ * deleted (or never there).
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RideLinks {
+    pub workout_id: Option<WorkoutId>,
+    pub planned_workout_id: Option<PlannedWorkoutId>,
 }
 
 /**
@@ -35,8 +50,8 @@ pub struct CompletedWorkout {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryEntry {
     pub id: CompletedWorkoutId,
-    /** The name it was ridden under, kept when the library workout is renamed or deleted */
-    pub workout_name: String,
+    /** The library workout's name, None once it is deleted */
+    pub workout_name: Option<String>,
     /** Unix ms */
     pub started_at: i64,
     /** Unix ms */
@@ -44,9 +59,16 @@ pub struct HistoryEntry {
     pub end: RecordEnd,
     pub elapsed_ms: u64,
     pub paused_ms: u64,
+    pub links: RideLinks,
 }
 
-const ENTRY_COLUMNS: &str = "id, workout_name, started_at, ended_at, status, elapsed_ms, paused_ms";
+pub(crate) const ENTRY_COLUMNS: &str = "c.id, w.name, c.started_at, c.ended_at, c.status,
+     c.elapsed_ms, c.paused_ms, c.workout_id, c.planned_workout_id";
+/** A completed workout `c` with its library workout `w`, if it is still there */
+pub(crate) const WITH_WORKOUT: &str =
+    "completed_workouts c LEFT JOIN workouts w ON w.id = c.workout_id";
+const STORED_COLUMNS: &str =
+    "c.id, w.name, c.workout_id, c.planned_workout_id, c.format_version, c.data";
 
 impl WorkoutHistory {
     pub(crate) fn new(database: Database) -> WorkoutHistory {
@@ -57,13 +79,28 @@ impl WorkoutHistory {
      * Every completed workout, the latest first. A workout still recording isn't one yet.
      */
     pub async fn list(&self) -> Result<Vec<HistoryEntry>, StoreError> {
+        self.list_between(None, None).await
+    }
+
+    /**
+     * The completed workouts started from `from` up to `to` (unix ms, `to` excluded; None: no
+     * limit), the latest first.
+     */
+    pub async fn list_between(
+        &self,
+        from: Option<i64>,
+        to: Option<i64>,
+    ) -> Result<Vec<HistoryEntry>, StoreError> {
         self.database
-            .read(RetryPolicy::Interactive, |tx| {
+            .read(RetryPolicy::Interactive, move |tx| {
                 let mut statement = tx.prepare(&format!(
-                    "SELECT {ENTRY_COLUMNS} FROM completed_workouts
-                     WHERE status != 'recording' ORDER BY started_at DESC, id DESC"
+                    "SELECT {ENTRY_COLUMNS} FROM {WITH_WORKOUT}
+                     WHERE c.status != 'recording'
+                       AND (?1 IS NULL OR c.started_at >= ?1)
+                       AND (?2 IS NULL OR c.started_at < ?2)
+                     ORDER BY c.started_at DESC, c.id DESC"
                 ))?;
-                let entries = statement.query_map([], entry_from_row)?;
+                let entries = statement.query_map([from, to], entry_from_row)?;
                 Ok(entries.collect::<Result<Vec<_>, _>>()?)
             })
             .await
@@ -78,8 +115,10 @@ impl WorkoutHistory {
             .read(RetryPolicy::Interactive, move |tx| {
                 let row = tx
                     .query_row(
-                        "SELECT id, format_version, data FROM completed_workouts
-                         WHERE id = ?1 AND data IS NOT NULL",
+                        &format!(
+                            "SELECT {STORED_COLUMNS} FROM {WITH_WORKOUT}
+                             WHERE c.id = ?1 AND c.data IS NOT NULL"
+                        ),
                         [id.0],
                         stored_from_row,
                     )
@@ -118,8 +157,10 @@ impl WorkoutHistory {
             .read(RetryPolicy::Interactive, move |tx| {
                 let row = tx
                     .query_row(
-                        "SELECT id, format_version, data FROM completed_workouts
-                         WHERE recording_id = ?1 AND data IS NOT NULL",
+                        &format!(
+                            "SELECT {STORED_COLUMNS} FROM {WITH_WORKOUT}
+                             WHERE c.recording_id = ?1 AND c.data IS NOT NULL"
+                        ),
                         [&recording_id],
                         stored_from_row,
                     )
@@ -130,22 +171,40 @@ impl WorkoutHistory {
     }
 }
 
-/** A completed workout's id, format version and data */
-type StoredRecord = (i64, u32, String);
+/** `STORED_COLUMNS`: a completed workout's id, its workout's name, links, format and data */
+type StoredRecord = (i64, Option<String>, RideLinks, u32, String);
 
 fn stored_from_row(row: &Row<'_>) -> rusqlite::Result<StoredRecord> {
-    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        links_from_row(row, 2)?,
+        row.get(4)?,
+        row.get(5)?,
+    ))
 }
 
-fn decode((id, format_version, data): StoredRecord) -> Result<CompletedWorkout, StoreError> {
+fn decode(
+    (id, workout_name, links, format_version, data): StoredRecord,
+) -> Result<CompletedWorkout, StoreError> {
     Ok(CompletedWorkout {
         id: CompletedWorkoutId(id),
+        workout_name,
+        links,
         record: CompletedWorkoutCodec::decode(format_version, &data)?,
     })
 }
 
+/** The workout id at `first`, the plan id after it */
+fn links_from_row(row: &Row<'_>, first: usize) -> rusqlite::Result<RideLinks> {
+    Ok(RideLinks {
+        workout_id: row.get::<_, Option<i64>>(first)?.map(WorkoutId),
+        planned_workout_id: row.get::<_, Option<i64>>(first + 1)?.map(PlannedWorkoutId),
+    })
+}
+
 /** `ENTRY_COLUMNS` of a completed workout: they are all set once it isn't recording. */
-fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
+pub(crate) fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
     let status: String = row.get(4)?;
     let end = match status.as_str() {
         "finished" => RecordEnd::Finished,
@@ -167,12 +226,14 @@ fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
         end,
         elapsed_ms: u64::try_from(row.get::<_, i64>(5)?).unwrap_or_default(),
         paused_ms: u64::try_from(row.get::<_, i64>(6)?).unwrap_or_default(),
+        links: links_from_row(row, 7)?,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use velo_workout::recorder::RecordingJournal as _;
+    use velo_workout::recorder::{JournalHeader, RecordingJournal as _};
+    use velo_workout::workout_parser::Workout;
 
     use super::*;
     use crate::test_support::*;
@@ -196,14 +257,89 @@ mod tests {
             list[0],
             HistoryEntry {
                 id: later,
-                workout_name: "Sweet spot".into(),
+                workout_name: None,
                 started_at: 2_000,
                 ended_at: 1_761_475_203_000,
                 end: RecordEnd::Stopped,
                 elapsed_ms: 3_000,
                 paused_ms: 1_000,
+                links: RideLinks::default(),
             }
         );
+    }
+
+    #[tokio::test]
+    async fn the_name_is_the_library_workout_s_and_none_once_it_is_deleted() {
+        let (_dir, store) = store();
+        let workout = Workout {
+            name: "Sweet spot".into(),
+            blocks: vec![],
+        };
+        let entry = store.library.import(b"file", &workout).await.unwrap();
+        let id = completed(&store, header(Some(entry.id.0)), RecordEnd::Finished).await;
+        let names = || async {
+            let listed = store.history.list().await.unwrap().remove(0).workout_name;
+            let got = store.history.get(id).await.unwrap().workout_name;
+            (listed, got)
+        };
+
+        store.library.rename(entry.id, "Over-unders").await.unwrap();
+        let renamed = names().await;
+        store.library.delete(entry.id).await.unwrap();
+        let deleted = names().await;
+
+        let over_unders = Some("Over-unders".to_string());
+        assert_eq!(renamed, (over_unders.clone(), over_unders));
+        assert_eq!(deleted, (None, None));
+    }
+
+    #[tokio::test]
+    async fn the_list_between_has_the_workouts_started_in_the_range() {
+        let (_dir, store) = store();
+        let before = completed(&store, header_at(1_000), RecordEnd::Finished).await;
+        let first = completed(&store, header_at(2_000), RecordEnd::Finished).await;
+        let last = completed(&store, header_at(2_999), RecordEnd::Finished).await;
+        let after = completed(&store, header_at(3_000), RecordEnd::Finished).await;
+        let ids = |entries: Vec<HistoryEntry>| -> Vec<_> {
+            entries.iter().map(|entry| entry.id).collect()
+        };
+
+        let between = store.history.list_between(Some(2_000), Some(3_000)).await;
+        let from = store.history.list_between(Some(2_999), None).await;
+        let to = store.history.list_between(None, Some(2_000)).await;
+
+        assert_eq!(
+            ids(between.unwrap()),
+            [last, first],
+            "from included, to not"
+        );
+        assert_eq!(ids(from.unwrap()), [after, last]);
+        assert_eq!(ids(to.unwrap()), [before]);
+    }
+
+    #[tokio::test]
+    async fn a_completed_workout_has_its_links() {
+        let (_dir, store) = store();
+        let workout = Workout {
+            name: "Sweet spot".into(),
+            blocks: vec![],
+        };
+        let entry = store.library.import(b"file", &workout).await.unwrap();
+        let plan = store.plans.plan(entry.id, 0, None).await.unwrap();
+        let header = JournalHeader {
+            planned_id: Some(plan.id.0),
+            ..header(Some(entry.id.0))
+        };
+        let id = completed(&store, header, RecordEnd::Finished).await;
+
+        let listed = store.history.list().await.unwrap().remove(0).links;
+        let got = store.history.get(id).await.unwrap().links;
+
+        let links = RideLinks {
+            workout_id: Some(entry.id),
+            planned_workout_id: Some(plan.id),
+        };
+        assert_eq!((listed, got), (links, links));
     }
 
     #[tokio::test]

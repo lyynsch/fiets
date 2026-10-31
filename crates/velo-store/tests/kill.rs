@@ -16,7 +16,7 @@ mod kill {
     use tokio::sync::{broadcast, mpsc};
     use velo_store::Store;
     use velo_workout::record::{Measurement, RecordEnd, RecordingStart, TrainerMeasurement};
-    use velo_workout::recorder::{RecorderInputs, RecordingId, WorkoutRecorder};
+    use velo_workout::recorder::{RecorderInputs, RecordingId, RecordingLinks, WorkoutRecorder};
     use velo_workout::workout_parser::{Block, Workout};
 
     /** Set in the child: where to record */
@@ -92,7 +92,7 @@ mod kill {
         let recorder = WorkoutRecorder::start(
             Arc::new(store.journal.clone()),
             start,
-            None,
+            RecordingLinks::default(),
             RecorderInputs {
                 workout_events: workout_events_rx,
                 measurements: measurements_rx,

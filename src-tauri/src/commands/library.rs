@@ -32,7 +32,7 @@ pub async fn list_workouts(library: State<'_, WorkoutLibrary>) -> AppResult<Vec<
 }
 
 /**
- * Renames a library workout. Completed workouts keep the name they were ridden under.
+ * Renames a library workout, and with it its plans and completed workouts.
  */
 #[tauri::command(async)]
 pub async fn rename_workout(
@@ -58,7 +58,8 @@ pub async fn select_workout(
 }
 
 /**
- * Removes a workout from the library. A selected or running workout goes on as it is.
+ * Removes a workout from the library. A selected or running workout goes on as it is; its
+ * plans and completed workouts stay, without a name.
  */
 #[tauri::command(async)]
 pub async fn delete_workout(id: i64, library: State<'_, WorkoutLibrary>) -> AppResult<()> {

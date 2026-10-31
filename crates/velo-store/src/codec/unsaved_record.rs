@@ -24,6 +24,7 @@ impl Codec for UnsavedRecordCodec {
             format_version: 1,
             recording_id: unsaved.header.recording_id.as_str().to_owned(),
             library_id: unsaved.header.library_id,
+            planned_id: unsaved.header.planned_id,
             record: completed_workout::v1::CompletedWorkout::try_from(&unsaved.record)?,
         };
         Ok(serde_json::to_string_pretty(&file)?)
@@ -38,6 +39,7 @@ impl Codec for UnsavedRecordCodec {
                     header: JournalHeader {
                         recording_id: RecordingId::from_stored(file.recording_id),
                         library_id: file.library_id,
+                        planned_id: file.planned_id,
                         workout_name: record.recording.workout.name.clone(),
                         started_at: record.recording.started_at,
                     },
@@ -61,8 +63,8 @@ impl UnsavedRecordCodec {
 }
 
 /**
- * Released: frozen. Every name is spelled out, and `tests/fixtures/unsaved_record.v1.json`
- * must keep decoding. A change is a `v2`.
+ * Frozen from the first release on. Every name is spelled out, and
+ * `tests/fixtures/unsaved_record.v1.json` must keep decoding. A change is a `v2`.
  */
 pub(crate) mod v1 {
     use serde::{Deserialize, Serialize};
@@ -80,6 +82,8 @@ pub(crate) mod v1 {
         pub recording_id: String,
         #[serde(rename = "library_id")]
         pub library_id: Option<i64>,
+        #[serde(rename = "planned_id")]
+        pub planned_id: Option<i64>,
         #[serde(rename = "record")]
         pub record: completed_workout::v1::CompletedWorkout,
     }
@@ -162,6 +166,7 @@ mod tests {
                     "7f0c2a52-8a51-4c5e-9d3b-2f6d1e0b9a41".into(),
                 ),
                 library_id: Some(4),
+                planned_id: Some(2),
                 workout_name: "Sweet spot".into(),
                 started_at: 1_761_475_200_000,
             },

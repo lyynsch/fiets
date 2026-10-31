@@ -7,13 +7,16 @@ use crate::{
 };
 
 /**
- * Every completed workout, the latest first.
+ * The completed workouts started from `from` up to `to` (unix ms, `to` excluded; either may
+ * be left out), the latest first.
  */
 #[tauri::command(async)]
 pub async fn list_completed_workouts(
+    from: Option<i64>,
+    to: Option<i64>,
     history: State<'_, WorkoutHistory>,
 ) -> AppResult<Vec<CompletedWorkoutSummary>> {
-    let entries = history.list().await?;
+    let entries = history.list_between(from, to).await?;
     Ok(entries
         .into_iter()
         .map(CompletedWorkoutSummary::from)

@@ -122,8 +122,8 @@ impl WorkoutLibrary {
     }
 
     /**
-     * Renames the workout in the library. Completed workouts keep the name they were ridden
-     * under. Leading and trailing spaces are dropped; an empty name is refused.
+     * Renames the workout in the library, and with it its plans and completed workouts.
+     * Leading and trailing spaces are dropped; an empty name is refused.
      */
     pub async fn rename(&self, id: WorkoutId, name: &str) -> Result<LibraryEntry, StoreError> {
         let name = name.trim().to_owned();
@@ -148,8 +148,8 @@ impl WorkoutLibrary {
     }
 
     /**
-     * Removes the workout from the library. Completed workouts of it stay, with the name they
-     * were ridden under. Deleting a workout that is already gone does nothing.
+     * Removes the workout from the library. Its plans and completed workouts stay, without a
+     * workout or a name. Deleting a workout that is already gone does nothing.
      */
     pub async fn delete(&self, id: WorkoutId) -> Result<(), StoreError> {
         self.database

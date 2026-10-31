@@ -6,8 +6,8 @@ export type WorkoutEnd = 'finished' | 'stopped' | 'recovered';
 /** `CompletedWorkoutSummary`: a completed workout in the history list */
 export interface CompletedWorkoutSummary {
   id: number;
-  /** The name it was ridden under */
-  workoutName: string;
+  /** The library workout's name, null once it is deleted */
+  workoutName: string | null;
   /** Unix ms */
   startedAt: number;
   /** Unix ms */
@@ -18,12 +18,35 @@ export interface CompletedWorkoutSummary {
   pausedMs: number;
   /** Elapsed minus paused */
   workoutMs: number;
+  /** The library workout it was ridden from, null once deleted */
+  workoutId: number | null;
+  /** The plan it was ridden for, null if none or once deleted */
+  plannedWorkoutId: number | null;
+}
+
+/** `RideStatsDto`: what a ride amounts to over its workout time, null for what wasn't sent */
+export interface RideStats {
+  /** m */
+  distanceM: number | null;
+  /** W */
+  averagePowerW: number | null;
+  /** W */
+  maxPowerW: number | null;
+  /** W */
+  normalizedPowerW: number | null;
+  intensityFactor: number | null;
+  trainingStressScore: number | null;
+  workKj: number | null;
+  averageHeartRateBpm: number | null;
+  maxHeartRateBpm: number | null;
+  averageCadenceRpm: number | null;
 }
 
 /** `CompletedWorkoutDetail`: a completed workout with its series, `get_completed_workout` */
 export interface CompletedWorkoutDetail extends CompletedWorkoutSummary {
   /** W */
   ftp: number;
+  stats: RideStats;
   pauses: Pause[];
   intensities: IntensityChangeDto[];
   series: Series;

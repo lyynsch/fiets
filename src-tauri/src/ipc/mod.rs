@@ -6,6 +6,7 @@
 pub mod device;
 pub mod history;
 pub mod library;
+pub mod plan;
 pub mod profile;
 pub mod recording;
 pub mod ride;

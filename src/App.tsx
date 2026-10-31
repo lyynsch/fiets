@@ -56,6 +56,11 @@ const App = () => {
           </Center>
           <Center>
             <ChakraLink asChild>
+              <Link to="/plan">Plan</Link>
+            </ChakraLink>
+          </Center>
+          <Center>
+            <ChakraLink asChild>
               <Link to="/history">History</Link>
             </ChakraLink>
           </Center>

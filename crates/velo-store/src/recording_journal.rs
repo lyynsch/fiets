@@ -207,6 +207,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_recording_links_its_plan_unless_that_is_gone() {
+        let (dir, store) = store();
+        store.schema_version().await.unwrap();
+        connection(&dir)
+            .execute(
+                "INSERT INTO planned_workouts (id, plan_key, planned_for, created_at)
+                 VALUES (5, 'p5', 0, 0)",
+                [],
+            )
+            .unwrap();
+        let linked = JournalHeader {
+            planned_id: Some(5),
+            ..header(None)
+        };
+        let gone = JournalHeader {
+            planned_id: Some(999),
+            ..header(None)
+        };
+
+        store.journal.begin(&linked).await.unwrap();
+        store.journal.begin(&gone).await.unwrap();
+
+        assert_eq!(planned_workout_id(&dir, &linked.recording_id), Some(5));
+        assert_eq!(planned_workout_id(&dir, &gone.recording_id), None);
+    }
+
+    #[tokio::test]
     async fn appending_to_a_recording_that_was_never_begun_fails() {
         let (_dir, store) = store();
 

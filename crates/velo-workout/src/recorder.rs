@@ -99,10 +99,22 @@ pub struct JournalHeader {
     pub recording_id: RecordingId,
     /** The library workout it was started from, if any, as the app identifies it */
     pub library_id: Option<i64>,
-    /** The name as ridden */
+    /** The plan it was ridden for, if any, as the app identifies it */
+    pub planned_id: Option<i64>,
+    /** The name as ridden, for the log. The journal names it after its library workout. */
     pub workout_name: String,
     /** Unix ms */
     pub started_at: i64,
+}
+
+/**
+ * What a recording was started from, as the app identifies it: the library workout and the
+ * plan, if any.
+ */
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RecordingLinks {
+    pub library_id: Option<i64>,
+    pub planned_id: Option<i64>,
 }
 
 /**
@@ -196,13 +208,14 @@ impl WorkoutRecorder {
     pub fn start<J: RecordingJournal>(
         journal: Arc<J>,
         start: RecordingStart,
-        library_id: Option<i64>,
+        links: RecordingLinks,
         inputs: RecorderInputs,
         errors: JournalErrors<J::Error>,
     ) -> WorkoutRecorder {
         let header = JournalHeader {
             recording_id: RecordingId::random(),
-            library_id,
+            library_id: links.library_id,
+            planned_id: links.planned_id,
             workout_name: start.workout.name.clone(),
             started_at: start.started_at,
         };
@@ -937,7 +950,10 @@ mod tests {
             let recorder = WorkoutRecorder::start(
                 journal.clone(),
                 short_start(),
-                Some(7),
+                RecordingLinks {
+                    library_id: Some(7),
+                    planned_id: Some(9),
+                },
                 RecorderInputs {
                     workout_events,
                     measurements: measurements_rx,
@@ -954,7 +970,8 @@ mod tests {
             recorder.finished().await;
 
             let record = journal.record(&id).unwrap();
-            assert_eq!(journal.header(&id).unwrap().library_id, Some(7));
+            let header = journal.header(&id).unwrap();
+            assert_eq!((header.library_id, header.planned_id), (Some(7), Some(9)));
             assert_eq!(record.end, RecordEnd::Finished);
             assert_eq!(record.elapsed_ms, 60_000);
             let targets: Vec<_> = record.recording.series.target_power_w.points().collect();
@@ -1121,7 +1138,7 @@ mod tests {
             let recorder = WorkoutRecorder::start(
                 journal.clone(),
                 short_start(),
-                None,
+                RecordingLinks::default(),
                 RecorderInputs {
                     workout_events: workout_events_rx,
                     measurements: measurements_rx,

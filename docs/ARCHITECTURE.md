@@ -142,8 +142,8 @@ instead of stalling the producer. Where a dropped message matters, the consumer 
 ### Startup and exit
 
 At startup, setup creates the channels and the emitter tasks, opens the store (which returns at
-once; the file is opened on first use), and starts two one-shot tasks: one that opens and
-migrates the database and recovers recordings an earlier run didn't finish, and one that sets
+once; the file is opened on first use), and starts two one-shot tasks: one that opens (and
+if new, creates) the database and recovers recordings an earlier run didn't finish, and one that sets
 up Bluetooth, trying again periodically while that fails. Their failures become error events;
 neither holds up the window. Once set up, the Bluetooth status follows the adapter's events
 and is read again periodically, for changes that send none, and the trainer and the heart rate
@@ -220,8 +220,8 @@ database.
 
 ## Database
 
-One SQLite file in the app data folder keeps the workout library, the rider's profile and the
-completed workouts (a separate file in debug builds). A database problem never panics or exits
+One SQLite file in the app data folder keeps the workout library, the rider's profile, the
+planned and the completed workouts (a separate file in debug builds). A database problem never panics or exits
 the app and never holds up a workout: the error is reported, the ride goes on, and the call is
 repeated.
 
@@ -230,14 +230,16 @@ repeated.
 | Driver | `rusqlite` with SQLite compiled in | Every platform, mobile included, runs the same SQLite. An async driver would run SQLite on a thread anyway and costs many more dependencies; SQL from the frontend would spread database access through the code. |
 | Connections | One, owned by a worker thread; each call is one transaction | SQLite has a single writer anyway, and every access goes through one place. |
 | Retries | Transient errors retried by policy (short for commands, long for the recorder); a command waits a bounded time for each attempt; write jobs are idempotent | A commit that failed may still have gone through, and a command must answer even while a slow job runs. |
-| Migrations | Hand-written, tracked with `user_version`, one transaction each, a backup copy first | Small, with no dependency that dictates the Rust or rusqlite version. |
+| Schema | One version, created in one transaction and tracked with `user_version`; no migrations until the first release, then hand-written ones, one transaction each, a backup copy first | Nothing to migrate before a release. Small, with no dependency that dictates the Rust or rusqlite version. |
 | Stored format | Versioned JSON beside a format version; each version frozen, with a golden file | Readable data, and old rows keep decoding. |
 | Three representations | A domain type, a storage DTO and an IPC DTO | Neither the code nor the IPC contract can change a stored format by accident. |
 | Duplicate imports | Keyed on a hash of the file's bytes | Stable across renames and format changes. |
 | Missing values | Absent, not zero | A 0 W the trainer never sent is wrong data. |
-| A completed workout's name | Kept as ridden | It records what happened; the link to the library survives as long as the workout does. |
+| A planned or completed workout's name | The library workout's, through the link; none once it is deleted | One name to rename; the ride's record still holds the workout as ridden. |
 | Live charts | The recording itself, streamed | Charts built from the raw events would lose their history and know nothing of pauses. |
 | Chart time | Workout time, computed in the backend | Points line up with the planned blocks. |
+| Ride stats | Computed from the record when a ride is opened, not stored | Nothing to keep in step when the formula changes; the list doesn't show them yet. Summary columns can come when it does. |
+| Whether a plan was missed | Not stored; worked out in the frontend from the plan's rides and today | It depends on the rider's day and time zone, which the frontend knows. |
 
 What survives a failure:
 
@@ -249,7 +251,6 @@ What survives a failure:
 | A power cut | Everything up to the last commit |
 | A damaged file, found when opening or by any later call | Set aside (never deleted) and reported; a new database takes its place |
 | A database from a newer Velo, or another program's file | Left alone; the store is unavailable |
-| A failed migration | The copy taken just before |
 | The database still down at exit | The record, in a fallback file imported on the next start |
 
 ## Error handling
