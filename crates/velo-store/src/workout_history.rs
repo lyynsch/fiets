@@ -25,6 +25,8 @@ pub struct CompletedWorkoutId(pub i64);
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompletedWorkout {
     pub id: CompletedWorkoutId,
+    /** The library workout's name, None once it is deleted */
+    pub workout_name: Option<String>,
     pub record: WorkoutRecord,
 }
 
@@ -35,8 +37,8 @@ pub struct CompletedWorkout {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryEntry {
     pub id: CompletedWorkoutId,
-    /** The name it was ridden under, kept when the library workout is renamed or deleted */
-    pub workout_name: String,
+    /** The library workout's name, None once it is deleted */
+    pub workout_name: Option<String>,
     /** Unix ms */
     pub started_at: i64,
     /** Unix ms */
@@ -46,7 +48,11 @@ pub struct HistoryEntry {
     pub paused_ms: u64,
 }
 
-const ENTRY_COLUMNS: &str = "id, workout_name, started_at, ended_at, status, elapsed_ms, paused_ms";
+const ENTRY_COLUMNS: &str =
+    "c.id, w.name, c.started_at, c.ended_at, c.status, c.elapsed_ms, c.paused_ms";
+/** A completed workout `c` with its library workout `w`, if it is still there */
+const WITH_WORKOUT: &str = "completed_workouts c LEFT JOIN workouts w ON w.id = c.workout_id";
+const STORED_COLUMNS: &str = "c.id, w.name, c.format_version, c.data";
 
 impl WorkoutHistory {
     pub(crate) fn new(database: Database) -> WorkoutHistory {
@@ -60,8 +66,8 @@ impl WorkoutHistory {
         self.database
             .read(RetryPolicy::Interactive, |tx| {
                 let mut statement = tx.prepare(&format!(
-                    "SELECT {ENTRY_COLUMNS} FROM completed_workouts
-                     WHERE status != 'recording' ORDER BY started_at DESC, id DESC"
+                    "SELECT {ENTRY_COLUMNS} FROM {WITH_WORKOUT}
+                     WHERE c.status != 'recording' ORDER BY c.started_at DESC, c.id DESC"
                 ))?;
                 let entries = statement.query_map([], entry_from_row)?;
                 Ok(entries.collect::<Result<Vec<_>, _>>()?)
@@ -78,8 +84,10 @@ impl WorkoutHistory {
             .read(RetryPolicy::Interactive, move |tx| {
                 let row = tx
                     .query_row(
-                        "SELECT id, format_version, data FROM completed_workouts
-                         WHERE id = ?1 AND data IS NOT NULL",
+                        &format!(
+                            "SELECT {STORED_COLUMNS} FROM {WITH_WORKOUT}
+                             WHERE c.id = ?1 AND c.data IS NOT NULL"
+                        ),
                         [id.0],
                         stored_from_row,
                     )
@@ -118,8 +126,10 @@ impl WorkoutHistory {
             .read(RetryPolicy::Interactive, move |tx| {
                 let row = tx
                     .query_row(
-                        "SELECT id, format_version, data FROM completed_workouts
-                         WHERE recording_id = ?1 AND data IS NOT NULL",
+                        &format!(
+                            "SELECT {STORED_COLUMNS} FROM {WITH_WORKOUT}
+                             WHERE c.recording_id = ?1 AND c.data IS NOT NULL"
+                        ),
                         [&recording_id],
                         stored_from_row,
                     )
@@ -130,16 +140,19 @@ impl WorkoutHistory {
     }
 }
 
-/** A completed workout's id, format version and data */
-type StoredRecord = (i64, u32, String);
+/** `STORED_COLUMNS`: a completed workout's id, its workout's name, format version and data */
+type StoredRecord = (i64, Option<String>, u32, String);
 
 fn stored_from_row(row: &Row<'_>) -> rusqlite::Result<StoredRecord> {
-    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
 }
 
-fn decode((id, format_version, data): StoredRecord) -> Result<CompletedWorkout, StoreError> {
+fn decode(
+    (id, workout_name, format_version, data): StoredRecord,
+) -> Result<CompletedWorkout, StoreError> {
     Ok(CompletedWorkout {
         id: CompletedWorkoutId(id),
+        workout_name,
         record: CompletedWorkoutCodec::decode(format_version, &data)?,
     })
 }
@@ -173,6 +186,7 @@ fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
 #[cfg(test)]
 mod tests {
     use velo_workout::recorder::RecordingJournal as _;
+    use velo_workout::workout_parser::Workout;
 
     use super::*;
     use crate::test_support::*;
@@ -196,7 +210,7 @@ mod tests {
             list[0],
             HistoryEntry {
                 id: later,
-                workout_name: "Sweet spot".into(),
+                workout_name: None,
                 started_at: 2_000,
                 ended_at: 1_761_475_203_000,
                 end: RecordEnd::Stopped,
@@ -204,6 +218,31 @@ mod tests {
                 paused_ms: 1_000,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn the_name_is_the_library_workout_s_and_none_once_it_is_deleted() {
+        let (_dir, store) = store();
+        let workout = Workout {
+            name: "Sweet spot".into(),
+            blocks: vec![],
+        };
+        let entry = store.library.import(b"file", &workout).await.unwrap();
+        let id = completed(&store, header(Some(entry.id.0)), RecordEnd::Finished).await;
+        let names = || async {
+            let listed = store.history.list().await.unwrap().remove(0).workout_name;
+            let got = store.history.get(id).await.unwrap().workout_name;
+            (listed, got)
+        };
+
+        store.library.rename(entry.id, "Over-unders").await.unwrap();
+        let renamed = names().await;
+        store.library.delete(entry.id).await.unwrap();
+        let deleted = names().await;
+
+        let over_unders = Some("Over-unders".to_string());
+        assert_eq!(renamed, (over_unders.clone(), over_unders));
+        assert_eq!(deleted, (None, None));
     }
 
     #[tokio::test]

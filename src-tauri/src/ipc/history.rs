@@ -12,8 +12,8 @@ use super::recording::{IntensityChangeDto, PauseDto, SeriesDto};
 #[serde(rename_all = "camelCase")]
 pub struct CompletedWorkoutSummary {
     pub id: i64,
-    /** The name it was ridden under */
-    pub workout_name: String,
+    /** The library workout's name, null once it is deleted */
+    pub workout_name: Option<String>,
     /** Unix ms */
     pub started_at: i64,
     /** Unix ms */
@@ -76,7 +76,7 @@ impl From<CompletedWorkout> for CompletedWorkoutDetail {
         CompletedWorkoutDetail {
             summary: CompletedWorkoutSummary {
                 id: completed.id.0,
-                workout_name: recording.workout.name.clone(),
+                workout_name: completed.workout_name,
                 started_at: recording.started_at,
                 ended_at: record.ended_at,
                 end: record.end.into(),
@@ -117,7 +117,7 @@ mod tests {
     fn a_summary_is_camel_case() {
         let summary = CompletedWorkoutSummary::from(HistoryEntry {
             id: CompletedWorkoutId(3),
-            workout_name: "Sweet spot".into(),
+            workout_name: Some("Sweet spot".into()),
             started_at: 1_000,
             ended_at: 61_000,
             end: RecordEnd::Recovered,
@@ -141,6 +141,24 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_workout_has_no_name() {
+        let summary = CompletedWorkoutSummary::from(HistoryEntry {
+            id: CompletedWorkoutId(3),
+            workout_name: None,
+            started_at: 1_000,
+            ended_at: 61_000,
+            end: RecordEnd::Finished,
+            elapsed_ms: 60_000,
+            paused_ms: 0,
+        });
+
+        assert_eq!(
+            serde_json::to_value(summary).unwrap()["workoutName"],
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
     fn a_detail_has_the_summary_and_the_series_in_workout_time() {
         let mut builder = RecordBuilder::new(RecordingStart {
             workout: Workout {
@@ -160,6 +178,7 @@ mod tests {
 
         let json = serde_json::to_value(CompletedWorkoutDetail::from(CompletedWorkout {
             id: CompletedWorkoutId(3),
+            workout_name: Some("Steady".into()),
             record,
         }))
         .unwrap();

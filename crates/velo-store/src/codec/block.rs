@@ -33,8 +33,9 @@ impl Codec for BlocksCodec {
 }
 
 /**
- * Released: frozen. Every name is spelled out, so renaming a Rust item can't change the
- * format, and `tests/fixtures/blocks.v1.json` must keep decoding. A change is a `v2`.
+ * Frozen from the first release on. Every name is spelled out, so renaming a Rust item can't
+ * change the format, and `tests/fixtures/blocks.v1.json` must keep decoding. A change is a
+ * `v2`.
  */
 pub(crate) mod v1 {
     use serde::{Deserialize, Serialize};

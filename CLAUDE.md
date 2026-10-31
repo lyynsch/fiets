@@ -98,7 +98,7 @@ src-tauri/src/
                    events(): TrainerEvent, pause/resume pressed on the trainer; shutdown
                    awaits its tasks, sends Reset when it disconnects, and closes the FMS,
                    so stale clones can't reconnect),
-                   WorkoutState (workout.rs: the Selection (library id + Workout) + running
+                   WorkoutState (workout.rs: the Selection (library and plan id + Workout) + running
                    WorkoutHandle, select/start/stop/send_command, WorkoutProgress;
                    follow_workout forwards trainer pauses), Recordings<J> (recordings.rs:
                    starts each workout's WorkoutRecorder from its RecorderSetup<J> (the
@@ -147,8 +147,10 @@ crates/
                    the `velo-db` worker thread owning the one Connection; read/write run a job
                    as one transaction under a RetryPolicy, catch its panics; opening checks the
                    application id and quick_check, sets a damaged file aside, applies WAL/
-                   synchronous=FULL/foreign keys, migrates), migrations.rs (schema v1, v2: last_devices; one
-                   transaction per migration, user_version, `.bak-v<N>` copy before migrating),
+                   synchronous=FULL/foreign keys, creates the tables), schema.rs (the one
+                   schema version, created in one transaction with user_version; no migrations
+                   until the first release; planned_workouts beside completed_workouts, which
+                   link a plan; a workout's name only in workouts),
                    retry.rs (RetryPolicy: Interactive, Background), error.rs (StoreError,
                    is_transient, CodecError; ErrorSink for files set aside), codec/ (Codec
                    trait; block.rs: BlocksCodec with the frozen `mod v1`, golden file in
@@ -158,7 +160,8 @@ crates/
                    last_devices.rs (LastDevices: the device id last connected per DeviceRole,
                    get, remember, forget),
                    workout_history.rs (WorkoutHistory: the history's read model: list (from
-                   the columns, latest first), get, find, delete (never a recording one)),
+                   the columns and the library workout's name, latest first), get, find,
+                   delete (never a recording one)),
                    recording_journal.rs (WorkoutJournal: the RecordingJournal, begin/append/
                    finish, each repeatable, Background retries), recovery.rs (Recovery:
                    recover (earlier runs' recordings -> recovered, with RecordBuilder); as

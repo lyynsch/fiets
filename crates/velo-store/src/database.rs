@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 
 use crate::error::{ErrorSink, StoreError};
-use crate::migrations::{self, Migration};
+use crate::schema;
 use crate::retry::RetryPolicy;
 
 const LOGGER_TARGET: &str = "Database";
@@ -30,7 +30,7 @@ const QUICK_CHECK_LIMIT: u32 = 5;
  *
  * The file is opened by the first job, not by `open`, so opening never blocks the caller.
  * Opening checks that the file is Velo's and undamaged, applies the connection settings and
- * migrates it. Until that succeeds, every job fails with `StoreError::Unavailable` and the
+ * creates the tables in a new one. Until that succeeds, every job fails with `StoreError::Unavailable` and the
  * next one tries again. A job that panics is rolled back, and the next job reopens the file.
  * If the thread itself dies, the next job starts a new one.
  */
@@ -53,7 +53,6 @@ enum Location {
 #[derive(Clone)]
 struct FileLocation {
     path: PathBuf,
-    migrations: &'static [Migration],
     errors: ErrorSink,
 }
 
@@ -73,24 +72,12 @@ impl Database {
      * reported to `errors`, since no caller hears of them.
      */
     pub(crate) fn open(path: PathBuf, errors: ErrorSink) -> Database {
-        Database::open_with(path, migrations::MIGRATIONS, errors)
+        Database::new(Location::File(FileLocation { path, errors }))
     }
 
     /** A database that can't be opened, because there is no place for it. */
     pub(crate) fn missing(reason: String) -> Database {
         Database::new(Location::Missing(reason))
-    }
-
-    pub(crate) fn open_with(
-        path: PathBuf,
-        migrations: &'static [Migration],
-        errors: ErrorSink,
-    ) -> Database {
-        Database::new(Location::File(FileLocation {
-            path,
-            migrations,
-            errors,
-        }))
     }
 
     /** The file, None for a database that can't be opened */
@@ -310,17 +297,13 @@ impl Worker {
  * Opens the database, setting a damaged file aside (renamed, never deleted) for a new one.
  */
 fn open(location: &FileLocation) -> Result<Connection, StoreError> {
-    let FileLocation {
-        path,
-        migrations,
-        errors,
-    } = location;
-    match open_checked(path, migrations) {
+    let FileLocation { path, errors } = location;
+    match open_checked(path) {
         Err(error) if error.is_corrupt() => {
             log::error!(target: LOGGER_TARGET, "{} is damaged: {error}", path.display());
             let kept = set_aside(path)?;
             errors(StoreError::SetAside(kept));
-            open_checked(path, migrations)
+            open_checked(path)
         }
         result => result,
     }
@@ -328,16 +311,17 @@ fn open(location: &FileLocation) -> Result<Connection, StoreError> {
 
 /**
  * Opens the file and checks it before changing anything: a foreign file or one from a newer
- * Velo is left exactly as it is. Then applies the settings and migrates.
+ * Velo is left exactly as it is. Then applies the settings and creates the tables if the file
+ * is new.
  */
-fn open_checked(path: &Path, migrations: &[Migration]) -> Result<Connection, StoreError> {
+fn open_checked(path: &Path) -> Result<Connection, StoreError> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
     let mut connection = Connection::open(path)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
-    migrations::check_ownership(&connection, path)?;
-    migrations::check_version(&connection, migrations)?;
+    schema::check_ownership(&connection, path)?;
+    schema::check_version(&connection)?;
     quick_check(&connection)?;
 
     let journal_mode: String =
@@ -347,7 +331,7 @@ fn open_checked(path: &Path, migrations: &[Migration]) -> Result<Connection, Sto
     }
     connection.pragma_update(None, "synchronous", SYNCHRONOUS_FULL)?;
     connection.pragma_update(None, "foreign_keys", true)?;
-    migrations::migrate(&mut connection, path, migrations)?;
+    schema::create_if_new(&mut connection)?;
     log::info!(target: LOGGER_TARGET, "Opened the database at {}", path.display());
     Ok(connection)
 }
@@ -428,15 +412,15 @@ mod tests {
     // while a test waits for it.
 
     #[tokio::test]
-    async fn the_first_job_creates_and_migrates_the_database() {
+    async fn the_first_job_creates_the_database() {
         let (dir, database, _) = database();
 
         let version = database
-            .read(RetryPolicy::Interactive, |tx| migrations::user_version(tx))
+            .read(RetryPolicy::Interactive, |tx| schema::user_version(tx))
             .await
             .unwrap();
 
-        assert_eq!(version, 2);
+        assert_eq!(version, schema::SCHEMA_VERSION);
         assert!(dir.path().join("data").join("velo.db").exists());
     }
 
@@ -757,8 +741,8 @@ mod tests {
     #[test]
     fn sibling_appends_to_the_file_name() {
         assert_eq!(
-            sibling(Path::new("/data/velo.db"), ".bak-v1"),
-            PathBuf::from("/data/velo.db.bak-v1")
+            sibling(Path::new("/data/velo.db"), ".unsaved"),
+            PathBuf::from("/data/velo.db.unsaved")
         );
     }
 

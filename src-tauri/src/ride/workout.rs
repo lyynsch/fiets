@@ -53,6 +53,8 @@ pub enum WorkoutError {
 pub struct Selection {
     /** The library workout's id, linked from its completed workouts */
     pub library_id: Option<i64>,
+    /** The plan it is ridden for, linked from its completed workouts */
+    pub planned_id: Option<i64>,
     pub workout: Workout,
 }
 
@@ -915,6 +917,7 @@ mod tests {
     fn selection(blocks: Vec<Block>) -> Selection {
         Selection {
             library_id: Some(3),
+            planned_id: None,
             workout: Workout {
                 name: "Steady".into(),
                 blocks,

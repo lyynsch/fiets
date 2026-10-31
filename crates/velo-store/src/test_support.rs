@@ -26,6 +26,7 @@ pub(crate) fn header(library_id: Option<i64>) -> JournalHeader {
     JournalHeader {
         recording_id: RecordingId::random(),
         library_id,
+        planned_id: None,
         workout_name: "Sweet spot".into(),
         started_at: 1_761_475_200_000,
     }
@@ -147,6 +148,19 @@ pub(crate) fn workout_id(dir: &tempfile::TempDir, recording_id: &RecordingId) ->
     connection(dir)
         .query_row(
             "SELECT workout_id FROM completed_workouts WHERE recording_id = ?1",
+            [recording_id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+pub(crate) fn planned_workout_id(
+    dir: &tempfile::TempDir,
+    recording_id: &RecordingId,
+) -> Option<i64> {
+    connection(dir)
+        .query_row(
+            "SELECT planned_workout_id FROM completed_workouts WHERE recording_id = ?1",
             [recording_id.as_str()],
             |row| row.get(0),
         )

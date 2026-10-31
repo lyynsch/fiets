@@ -285,6 +285,7 @@ pub(crate) async fn selected_workout() -> WorkoutState {
     };
     let selection = Selection {
         library_id: None,
+        planned_id: None,
         workout: Workout {
             name: "Ten minutes".into(),
             blocks: vec![block],

@@ -12,6 +12,8 @@ const END_LABELS: Record<WorkoutEnd, string> = {
   recovered: 'Recovered',
 };
 
+const DELETED_WORKOUT = 'Deleted workout';
+
 /** h:mm:ss, or m:ss under an hour */
 const formatDuration = (ms: number): string => {
   const seconds = Math.floor(ms / 1000);
@@ -75,7 +77,7 @@ const HistoryItem = ({ workout, isSelected, onSelect, onDeleted }: HistoryItemPr
       bg={isSelected ? 'bg.emphasized' : undefined}
       onClick={onSelect}>
       <Text minWidth="10rem">{new Date(workout.startedAt).toLocaleString()}</Text>
-      <Text flex={1}>{workout.workoutName}</Text>
+      <Text flex={1}>{workout.workoutName ?? DELETED_WORKOUT}</Text>
       <Text>{formatDuration(workout.workoutMs)}</Text>
       <Badge>{END_LABELS[workout.end]}</Badge>
       <IconButton
@@ -104,7 +106,7 @@ const CompletedWorkoutChart = ({ id }: { id: number }) => {
   }
   return (
     <Flex direction="column" rowGap={2}>
-      <Heading size="md">{workout.workoutName}</Heading>
+      <Heading size="md">{workout.workoutName ?? DELETED_WORKOUT}</Heading>
       <Text>
         {formatDuration(workout.workoutMs)} ridden, {formatDuration(workout.pausedMs)} paused, FTP{' '}
         {workout.ftp} W

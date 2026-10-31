@@ -6,8 +6,8 @@ export type WorkoutEnd = 'finished' | 'stopped' | 'recovered';
 /** `CompletedWorkoutSummary`: a completed workout in the history list */
 export interface CompletedWorkoutSummary {
   id: number;
-  /** The name it was ridden under */
-  workoutName: string;
+  /** The library workout's name, null once it is deleted */
+  workoutName: string | null;
   /** Unix ms */
   startedAt: number;
   /** Unix ms */

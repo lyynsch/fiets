@@ -68,6 +68,7 @@ pub async fn select_workout(
     let workout = library.get(id).await?;
     let selection = Selection {
         library_id: Some(id.0),
+        planned_id: None,
         workout: Workout {
             name: workout.entry.name.clone(),
             blocks: workout.blocks.clone(),

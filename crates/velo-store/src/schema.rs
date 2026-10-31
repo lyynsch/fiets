@@ -1,40 +1,20 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rusqlite::{Connection, TransactionBehavior};
 
-use crate::database::sibling;
 use crate::error::StoreError;
 
-const LOGGER_TARGET: &str = "Migrations";
+const LOGGER_TARGET: &str = "Schema";
 
-/** "VELO", in the file header: a file without it is never migrated */
+/** "VELO", in the file header: a file without it is never changed */
 pub(crate) const APPLICATION_ID: i32 = 0x5645_4C4F;
 
 /**
- * The schema, one migration per version, applied in order. A released migration is never
- * edited: a change is a new migration appended to the list. `user_version` in the file header
- * holds the version a database is at.
+ * The schema version `SCHEMA` creates, in `user_version` in the file header. Velo isn't
+ * released yet, so `SCHEMA` is edited in place. From the first release on it is frozen, and a
+ * change is a migration from this version to the next.
  */
-pub(crate) const MIGRATIONS: &[Migration] = &[
-    Migration {
-        version: 1,
-        sql: SCHEMA_V1,
-    },
-    Migration {
-        version: 2,
-        sql: SCHEMA_V2,
-    },
-];
-
-/**
- * Brings a database from the previous version to `version`. Runs in a transaction with the
- * new `user_version`, so it is applied completely or not at all.
- */
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Migration {
-    pub version: u32,
-    pub sql: &'static str,
-}
+pub(crate) const SCHEMA_VERSION: u32 = 1;
 
 /**
  * Fails unless the file is a Velo database or a new, empty one. Changes nothing.
@@ -57,51 +37,34 @@ pub(crate) fn check_ownership(connection: &Connection, path: &Path) -> Result<()
 }
 
 /**
- * Fails if a newer Velo migrated the database past what `migrations` know. Changes nothing.
+ * Fails if the database has a schema version this Velo doesn't know. Changes nothing.
  */
-pub(crate) fn check_version(
-    connection: &Connection,
-    migrations: &[Migration],
-) -> Result<(), StoreError> {
+pub(crate) fn check_version(connection: &Connection) -> Result<(), StoreError> {
     let found = user_version(connection)?;
-    let supported = latest_version(migrations);
-    if found > supported {
-        return Err(StoreError::NewerSchema { found, supported });
+    if found > SCHEMA_VERSION {
+        return Err(StoreError::NewerSchema {
+            found,
+            supported: SCHEMA_VERSION,
+        });
     }
     Ok(())
 }
 
 /**
- * Applies the migrations the database is missing, each in its own transaction. A database that
- * already had a schema is copied to `<file>.bak-v<version>` first, so a migration that goes
- * wrong can't take the data with it.
+ * Creates the tables in a new database, in one transaction with the application id and the
+ * schema version, so a database has all of them or none. A database that has them is left as
+ * it is.
  */
-pub(crate) fn migrate(
-    connection: &mut Connection,
-    path: &Path,
-    migrations: &[Migration],
-) -> Result<(), StoreError> {
-    check_version(connection, migrations)?;
-    let current = user_version(connection)?;
-    let mut pending = migrations
-        .iter()
-        .filter(|migration| migration.version > current)
-        .peekable();
-    if pending.peek().is_none() {
+pub(crate) fn create_if_new(connection: &mut Connection) -> Result<(), StoreError> {
+    if user_version(connection)? != 0 {
         return Ok(());
     }
-    if current > 0 {
-        let backup = back_up(connection, path, current)?;
-        log::info!(target: LOGGER_TARGET, "Backed the database up to {}", backup.display());
-    }
-
-    for migration in pending {
-        apply(connection, migration).map_err(|source| StoreError::Migration {
-            version: migration.version,
-            source,
-        })?;
-        log::info!(target: LOGGER_TARGET, "Migrated the database to version {}", migration.version);
-    }
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.execute_batch(SCHEMA)?;
+    transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
+    transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    transaction.commit()?;
+    log::info!(target: LOGGER_TARGET, "Created the database at schema version {SCHEMA_VERSION}");
     Ok(())
 }
 
@@ -109,42 +72,8 @@ pub(crate) fn user_version(connection: &Connection) -> Result<u32, StoreError> {
     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
 }
 
-fn latest_version(migrations: &[Migration]) -> u32 {
-    migrations.last().map_or(0, |migration| migration.version)
-}
-
-/**
- * Copies the database to `<file>.bak-v<version>`, or keeps the copy an earlier, failed
- * migration made from the same version. Writes a temporary file and renames it, so a copy that
- * exists is complete.
- */
-fn back_up(connection: &Connection, path: &Path, version: u32) -> Result<PathBuf, StoreError> {
-    let backup = sibling(path, &format!(".bak-v{version}"));
-    if backup.exists() {
-        return Ok(backup);
-    }
-    let partial = sibling(&backup, ".partial");
-    if partial.exists() {
-        std::fs::remove_file(&partial)?;
-    }
-    let target = partial.to_str().ok_or_else(|| {
-        std::io::Error::other(format!("{} is not valid UTF-8", partial.display()))
-    })?;
-    connection.execute("VACUUM INTO ?1", [target])?;
-    std::fs::rename(&partial, &backup)?;
-    Ok(backup)
-}
-
-fn apply(connection: &mut Connection, migration: &Migration) -> rusqlite::Result<()> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    transaction.execute_batch(migration.sql)?;
-    transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
-    transaction.pragma_update(None, "user_version", migration.version)?;
-    transaction.commit()
-}
-
-/** Released: never edit, append a migration instead. */
-const SCHEMA_V1: &str = "
+/** Edited in place until the first release, frozen from then on. */
+const SCHEMA: &str = "
 CREATE TABLE user_profile (
   id INTEGER PRIMARY KEY CHECK (id = 1),               -- one rider for now
   name TEXT NOT NULL,
@@ -162,12 +91,21 @@ CREATE TABLE workouts (                                -- available workouts
   imported_at INTEGER NOT NULL
 );
 
+CREATE TABLE planned_workouts (                        -- when the rider means to ride which workout
+  id INTEGER PRIMARY KEY,
+  planned_for INTEGER NOT NULL,                        -- unix ms
+  workout_id INTEGER REFERENCES workouts(id) ON DELETE SET NULL,
+  note TEXT,
+  created_at INTEGER NOT NULL                          -- unix ms
+);
+CREATE INDEX planned_workouts_by_time ON planned_workouts(planned_for);
+
 CREATE TABLE completed_workouts (
   id INTEGER PRIMARY KEY,
   recording_id TEXT NOT NULL UNIQUE,                   -- UUID from the recorder: a retried begin can't duplicate
   run_id TEXT NOT NULL,                                -- which app run recorded it, for recovery
-  workout_id INTEGER REFERENCES workouts(id) ON DELETE SET NULL,
-  workout_name TEXT NOT NULL,                          -- the name as ridden: kept on rename and delete
+  workout_id INTEGER REFERENCES workouts(id) ON DELETE SET NULL, -- its name is the workout's
+  planned_workout_id INTEGER REFERENCES planned_workouts(id) ON DELETE SET NULL,
   started_at INTEGER NOT NULL,
   ended_at INTEGER,
   status TEXT NOT NULL CHECK (status IN ('recording','finished','stopped','recovered')),
@@ -176,6 +114,7 @@ CREATE TABLE completed_workouts (
   data TEXT,                                           -- versioned JSON: WorkoutRecord, NULL while recording
   CHECK ((status = 'recording') = (data IS NULL))
 );
+CREATE INDEX completed_workouts_by_plan ON completed_workouts(planned_workout_id);
 
 CREATE TABLE recording_journal (                       -- append-only while a workout records
   completed_workout_id INTEGER NOT NULL REFERENCES completed_workouts(id) ON DELETE CASCADE,
@@ -184,10 +123,7 @@ CREATE TABLE recording_journal (                       -- append-only while a wo
   event TEXT NOT NULL,                                 -- versioned JSON: RecordingEvent
   PRIMARY KEY (completed_workout_id, seq)
 ) WITHOUT ROWID;
-";
 
-/** Released: never edit, append a migration instead. */
-const SCHEMA_V2: &str = "
 CREATE TABLE last_devices (                            -- reconnected when the app starts
   role TEXT PRIMARY KEY CHECK (role IN ('trainer','heart_rate_monitor')),
   device_id TEXT NOT NULL,                             -- the platform's peripheral id
@@ -197,45 +133,19 @@ CREATE TABLE last_devices (                            -- reconnected when the a
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use tempfile::TempDir;
 
     use super::*;
 
-    const WITH_V3: &[Migration] = &[
-        MIGRATIONS[0],
-        MIGRATIONS[1],
-        Migration {
-            version: 3,
-            sql: "ALTER TABLE user_profile ADD COLUMN max_hr_bpm INTEGER;",
-        },
-    ];
-    const WITH_BROKEN_V3: &[Migration] = &[
-        MIGRATIONS[0],
-        MIGRATIONS[1],
-        Migration {
-            version: 3,
-            sql: "CREATE TABLE gears (id INTEGER PRIMARY KEY); ALTER TABLE no_such_table ADD x;",
-        },
-    ];
-
     #[test]
-    fn versions_count_up_from_one() {
-        let versions: Vec<u32> = MIGRATIONS
-            .iter()
-            .map(|migration| migration.version)
-            .collect();
-        let expected: Vec<u32> = (1..=versions.len() as u32).collect();
+    fn creates_a_new_database_at_the_schema_version() {
+        let (_dir, _path, mut connection) = new_database();
 
-        assert_eq!(versions, expected);
-    }
+        create_if_new(&mut connection).unwrap();
 
-    #[test]
-    fn migrates_a_new_database_to_the_latest_version() {
-        let (_dir, path, mut connection) = new_database();
-
-        migrate(&mut connection, &path, MIGRATIONS).unwrap();
-
-        assert_eq!(user_version(&connection).unwrap(), 2);
+        assert_eq!(user_version(&connection).unwrap(), SCHEMA_VERSION);
         let application_id: i32 = connection
             .pragma_query_value(None, "application_id", |row| row.get(0))
             .unwrap();
@@ -245,86 +155,59 @@ mod tests {
             [
                 "completed_workouts",
                 "last_devices",
+                "planned_workouts",
                 "recording_journal",
                 "user_profile",
                 "workouts"
             ]
         );
-        assert!(!sibling(&path, ".bak-v0").exists(), "nothing to back up");
     }
 
     #[test]
-    fn migrating_again_changes_nothing() {
-        let (_dir, path, mut connection) = new_database();
-        migrate(&mut connection, &path, MIGRATIONS).unwrap();
-
-        migrate(&mut connection, &path, MIGRATIONS).unwrap();
-
-        assert_eq!(user_version(&connection).unwrap(), 2);
-        assert!(!sibling(&path, ".bak-v2").exists());
-    }
-
-    #[test]
-    fn backs_up_before_migrating_an_existing_database() {
-        let (_dir, path, mut connection) = new_database();
-        migrate(&mut connection, &path, MIGRATIONS).unwrap();
+    fn creating_again_changes_nothing() {
+        let (_dir, _path, mut connection) = new_database();
+        create_if_new(&mut connection).unwrap();
         insert_profile(&connection);
 
-        migrate(&mut connection, &path, WITH_V3).unwrap();
+        create_if_new(&mut connection).unwrap();
 
-        assert_eq!(user_version(&connection).unwrap(), 3);
-        let backup = Connection::open(sibling(&path, ".bak-v2")).unwrap();
-        assert_eq!(user_version(&backup).unwrap(), 2);
-        assert_eq!(profile_name(&backup), "Lyn");
-        assert!(!sibling(&path, ".bak-v2.partial").exists());
-    }
-
-    #[test]
-    fn a_failed_migration_leaves_the_database_at_its_version() {
-        let (_dir, path, mut connection) = new_database();
-        migrate(&mut connection, &path, MIGRATIONS).unwrap();
-        insert_profile(&connection);
-
-        let error = migrate(&mut connection, &path, WITH_BROKEN_V3).unwrap_err();
-
-        assert!(
-            matches!(error, StoreError::Migration { version: 3, .. }),
-            "{error}"
-        );
-        assert_eq!(user_version(&connection).unwrap(), 2);
-        assert!(!tables(&connection).contains(&"gears".to_string()));
-        assert_eq!(profile_name(&connection), "Lyn");
-        assert!(sibling(&path, ".bak-v2").exists());
+        assert_eq!(user_version(&connection).unwrap(), SCHEMA_VERSION);
+        let profiles: i64 = connection
+            .query_row("SELECT count(*) FROM user_profile", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(profiles, 1);
     }
 
     #[test]
     fn a_newer_schema_is_refused() {
-        let (_dir, path, mut connection) = new_database();
-        migrate(&mut connection, &path, WITH_V3).unwrap();
+        let (_dir, _path, mut connection) = new_database();
+        create_if_new(&mut connection).unwrap();
+        connection.pragma_update(None, "user_version", 2).unwrap();
 
-        let error = migrate(&mut connection, &path, MIGRATIONS).unwrap_err();
+        let error = check_version(&connection).unwrap_err();
 
         assert!(
             matches!(
                 error,
                 StoreError::NewerSchema {
-                    found: 3,
-                    supported: 2
+                    found: 2,
+                    supported: SCHEMA_VERSION
                 }
             ),
             "{error}"
         );
-        assert_eq!(user_version(&connection).unwrap(), 3);
     }
 
     #[test]
     fn a_new_database_and_a_velo_database_are_ours() {
         let (_dir, path, mut connection) = new_database();
         check_ownership(&connection, &path).unwrap();
+        check_version(&connection).unwrap();
 
-        migrate(&mut connection, &path, MIGRATIONS).unwrap();
+        create_if_new(&mut connection).unwrap();
 
         check_ownership(&connection, &path).unwrap();
+        check_version(&connection).unwrap();
     }
 
     #[test]
@@ -368,7 +251,7 @@ mod tests {
 
     #[test]
     fn the_schema_allows_one_rider() {
-        let connection = migrated();
+        let connection = created();
         insert_profile(&connection);
 
         let second = connection.execute(
@@ -384,7 +267,7 @@ mod tests {
 
     #[test]
     fn a_last_device_is_a_trainer_or_a_heart_rate_monitor_once_each() {
-        let connection = migrated();
+        let connection = created();
         let insert = |role: &str| {
             connection.execute(
                 "INSERT INTO last_devices (role, device_id, connected_at) VALUES (?1, 'id', 0)",
@@ -400,12 +283,11 @@ mod tests {
 
     #[test]
     fn a_completed_workout_has_data_exactly_when_it_is_no_longer_recording() {
-        let connection = migrated();
+        let connection = created();
         let insert = |status: &str, data: Option<&str>| {
             connection.execute(
-                "INSERT INTO completed_workouts
-                   (recording_id, run_id, workout_name, started_at, status, data)
-                 VALUES (?1, 'run', 'Sweet spot', 0, ?2, ?3)",
+                "INSERT INTO completed_workouts (recording_id, run_id, started_at, status, data)
+                 VALUES (?1, 'run', 0, ?2, ?3)",
                 rusqlite::params![format!("{status}-{data:?}"), status, data],
             )
         };
@@ -419,26 +301,68 @@ mod tests {
 
     #[test]
     fn deleting_a_completed_workout_deletes_its_journal() {
-        let connection = migrated();
-        connection
-            .pragma_update(None, "foreign_keys", true)
-            .unwrap();
+        let connection = created();
         connection
             .execute_batch(
-                "INSERT INTO completed_workouts
-                   (id, recording_id, run_id, workout_name, started_at, status)
-                 VALUES (1, 'r1', 'run', 'Sweet spot', 0, 'recording');
+                "INSERT INTO completed_workouts (id, recording_id, run_id, started_at, status)
+                 VALUES (1, 'r1', 'run', 0, 'recording');
                  INSERT INTO recording_journal VALUES (1, 0, 1, '{}'), (1, 1, 1, '{}');
                  DELETE FROM completed_workouts WHERE id = 1;",
             )
             .unwrap();
 
-        let rows: i64 = connection
-            .query_row("SELECT count(*) FROM recording_journal", [], |row| {
-                row.get(0)
-            })
+        assert_eq!(count(&connection, "recording_journal"), 0);
+    }
+
+    #[test]
+    fn deleting_a_workout_unlinks_its_plans_and_completed_workouts() {
+        let connection = created();
+        connection
+            .execute_batch(
+                "INSERT INTO workouts (id, name, source_hash, format_version, blocks, imported_at)
+                 VALUES (1, 'Sweet spot', 'hash', 1, '[]', 0);
+                 INSERT INTO planned_workouts (id, planned_for, workout_id, created_at)
+                 VALUES (1, 0, 1, 0);
+                 INSERT INTO completed_workouts
+                   (recording_id, run_id, workout_id, planned_workout_id, started_at, status)
+                 VALUES ('r1', 'run', 1, 1, 0, 'recording');
+                 DELETE FROM workouts WHERE id = 1;",
+            )
             .unwrap();
-        assert_eq!(rows, 0);
+
+        let links: (Option<i64>, Option<i64>, i64) = connection
+            .query_row(
+                "SELECT (SELECT workout_id FROM planned_workouts),
+                   workout_id, planned_workout_id FROM completed_workouts",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(links, (None, None, 1), "both kept, the plan still linked");
+    }
+
+    #[test]
+    fn deleting_a_plan_keeps_its_completed_workouts() {
+        let connection = created();
+        connection
+            .execute_batch(
+                "INSERT INTO planned_workouts (id, planned_for, created_at) VALUES (1, 0, 0);
+                 INSERT INTO completed_workouts
+                   (recording_id, run_id, planned_workout_id, started_at, status)
+                 VALUES ('r1', 'run', 1, 0, 'recording');
+                 DELETE FROM planned_workouts WHERE id = 1;",
+            )
+            .unwrap();
+
+        let plan: Option<i64> = connection
+            .query_row(
+                "SELECT planned_workout_id FROM completed_workouts",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(plan, None);
+        assert_eq!(count(&connection, "completed_workouts"), 1);
     }
 
     fn new_database() -> (TempDir, PathBuf, Connection) {
@@ -448,9 +372,13 @@ mod tests {
         (dir, path, connection)
     }
 
-    fn migrated() -> Connection {
+    /** An in-memory database with the schema, foreign keys on as the app runs it */
+    fn created() -> Connection {
         let mut connection = Connection::open_in_memory().unwrap();
-        migrate(&mut connection, Path::new(":memory:"), MIGRATIONS).unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .unwrap();
+        create_if_new(&mut connection).unwrap();
         connection
     }
 
@@ -463,9 +391,9 @@ mod tests {
             .unwrap();
     }
 
-    fn profile_name(connection: &Connection) -> String {
+    fn count(connection: &Connection, table: &str) -> i64 {
         connection
-            .query_row("SELECT name FROM user_profile WHERE id = 1", [], |row| {
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
                 row.get(0)
             })
             .unwrap()

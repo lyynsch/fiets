@@ -30,7 +30,7 @@ impl Codec for CompletedWorkoutCodec {
 }
 
 /**
- * Released: frozen. Every name is spelled out, and
+ * Frozen from the first release on. Every name is spelled out, and
  * `tests/fixtures/completed_workout.v1.json` must keep decoding. A change is a `v2`.
  */
 pub(crate) mod v1 {

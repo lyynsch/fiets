@@ -59,7 +59,7 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /**
  * The database file in the app data folder. Debug builds use their own, so `tauri dev` never
- * migrates the real one.
+ * touches the real one.
  */
 const DATABASE_FILE: &str = if cfg!(debug_assertions) {
     "velo-dev.db"
