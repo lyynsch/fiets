@@ -185,26 +185,33 @@ crates/
                    with a golden file; tests/kill.rs: SIGKILL a recording child,
                    recover, at most ~1 s lost
 src/
-  routing.tsx      routes: /device, /workout, /plan, /history, /profile (children of App.tsx,
-                   which shows them in the AppShell)
+  routing.tsx      routes: /calendar (also what / redirects to), /device, /workout, /profile
+                   (children of App.tsx, which shows them in the AppShell)
   layout/          AppShell (collapsible Sidebar + the page in Chakra's Container: its gutters
-                   4/6/8, the same space above and below), Page (title + content; every
-                   page's root, so they all look alike)
+                   4/6/8, the same space above and below), Page (title, actions + content;
+                   every page's root, so they all look alike)
+  calendar/        CalendarPage: the plans and the rides together (calendarEntries: a ride
+                   ridden for a plan shown is shown with it), as MonthView (weeks Mon-Sun, time
+                   ridden per week) or ListView (upcoming, today, past; show earlier), the
+                   view remembered, the list in a narrow window; EntryDrawer: a plan (ride,
+                   move, note, delete) or a ride (stats, chart, ride again, delete);
+                   PlanDialog: plan a library workout for a day
   device/          scan + connect UI (trainers and heart rate monitors)
   workout/         workout library (useWorkoutLibrary hooks, WorkoutLibraryList: select,
                    rename, delete; import a file), block visualization, FTP pre-filled
                    from the profile, the live recording (useLiveRecording: snapshot +
                    recording_update, applyUpdate in liveRecording.models.ts;
                    RecordingChart: power/target and heart rate over workout time,
-                   recharts, shared with the history)
-  plan/            the plans (usePlannedWorkouts hooks), PlanPage: plan a library workout for a
-                   day, move, delete, Ride (/workout?plan=<id>, which WorkoutSelection selects);
-                   planStatus: done/missed/planned, worked out from the rides and today
-  history/         the completed workouts (useHistory hooks), HistoryPage: list, delete, and
-                   the stats and chart of the one clicked, Ride again (/workout?workout=<id>)
+                   recharts, shared with the calendar's ride details)
+  plan/            the plans' data (usePlannedWorkouts hooks, for a time range); planStatus:
+                   done/missed/planned, worked out from the rides and today. Ride on a plan is
+                   /workout?plan=<id>, which WorkoutSelection selects
+  history/         the completed workouts' data (useHistory hooks, for a time range). Ride
+                   again is /workout?workout=<id>. A change to either reloads both
   profile/         the profile form (name, weight, FTP), useUserProfile
   components/ui/   Chakra v3 snippets from the CLI (provider, color-mode, toaster, tooltip),
                    imported via the `@/` alias
+  useStoredState.ts state kept in localStorage (the sidebar, the calendar's view)
   errors.ts        AppError type + errorMessage() for rejected invokes
   useTauriEvent.ts useTauriEvent (listen while mounted, unlisten on unmount) and
                    useLatestEvent (the latest payload)

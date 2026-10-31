@@ -1,0 +1,120 @@
+import { Box, Button, Flex, Heading, Stack, Text } from '@chakra-ui/react';
+import { ReactNode } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { startOfDay } from '@/plan/plan.models';
+import {
+  CalendarEntry,
+  EntrySelection,
+  entryName,
+  entryStatus,
+  formatDuration,
+} from './calendar.models';
+import { StatusBadge, StatusIcon } from './EntryStatus';
+
+interface ListViewProps {
+  today: number;
+  /** The earliest first */
+  entries: CalendarEntry[];
+  onSelect: (selection: EntrySelection) => void;
+  onShowEarlier: () => void;
+  isLoading: boolean;
+}
+
+/** The entries from today outwards: what's coming up, today, and what's been, the latest first. */
+export const ListView = ({ today, entries, onSelect, onShowEarlier, isLoading }: ListViewProps) => {
+  const tomorrow = startOfDay(new Date(today), 1);
+  const upcoming = entries.filter((entry) => entry.at >= tomorrow);
+  const todays = entries.filter((entry) => entry.at >= today && entry.at < tomorrow);
+  const past = entries.filter((entry) => entry.at < today).reverse();
+
+  return (
+    <Stack gap={8}>
+      <Section title="Upcoming" entries={upcoming} empty="Nothing planned." onSelect={onSelect} />
+      <Section title="Today" entries={todays} empty="Nothing today." onSelect={onSelect} />
+      <Section title="Past" entries={past} empty="Nothing earlier." onSelect={onSelect}>
+        <Box>
+          <Button variant="outline" size="sm" onClick={onShowEarlier} loading={isLoading}>
+            Show earlier
+          </Button>
+        </Box>
+      </Section>
+    </Stack>
+  );
+};
+
+interface SectionProps {
+  title: string;
+  entries: CalendarEntry[];
+  empty: string;
+  onSelect: (selection: EntrySelection) => void;
+  children?: ReactNode;
+}
+
+const Section = ({ title, entries, empty, onSelect, children }: SectionProps) => (
+  <Stack as="section" gap={2}>
+    <Heading as="h2" size="md">
+      {title}
+    </Heading>
+    {entries.length === 0 && <Text color="fg.muted">{empty}</Text>}
+    <Stack gap={0}>
+      {entries.map((entry) => (
+        <EntryRow
+          key={`${entry.kind}-${entry.id}`}
+          entry={entry}
+          onSelect={() => onSelect(entry)}
+        />
+      ))}
+    </Stack>
+    {children}
+  </Stack>
+);
+
+/** A done plan's time ridden, a plan's note, or a ride's time and how it ended */
+const entryDetail = (entry: CalendarEntry): string => {
+  if (entry.kind === 'ride') {
+    const ended = entry.ride.end === 'finished' ? '' : ` · ${entry.ride.end}`;
+    return `${formatDuration(entry.ride.workoutMs)}${ended}`;
+  }
+  const ridden = entry.plan.rides.reduce((sum, ride) => sum + ride.workoutMs, 0);
+  const parts = [ridden > 0 && formatDuration(ridden), entry.plan.note];
+  return parts.filter(Boolean).join(' · ');
+};
+
+const EntryRow = ({ entry, onSelect }: { entry: CalendarEntry; onSelect: () => void }) => {
+  const navigate = useNavigate();
+  const status = entryStatus(entry);
+  const canRide = entry.kind === 'plan' && entry.status !== 'done' && entry.plan.workoutId !== null;
+
+  return (
+    <Flex alignItems="center" gap={3} borderBottomWidth="1px" paddingY={1}>
+      <Button
+        variant="ghost"
+        flex={1}
+        minWidth={0}
+        justifyContent="flex-start"
+        gap={3}
+        onClick={onSelect}>
+        <Text width="7rem" flexShrink={0} textAlign="start" color="fg.muted" fontWeight="normal">
+          {new Date(entry.at).toLocaleDateString(undefined, {
+            weekday: 'short',
+            day: 'numeric',
+            month: 'short',
+          })}
+        </Text>
+        <StatusIcon status={status} />
+        <Text truncate>{entryName(entry)}</Text>
+        <Text truncate flex={1} textAlign="start" color="fg.muted" fontWeight="normal">
+          {entryDetail(entry)}
+        </Text>
+      </Button>
+      <StatusBadge status={status} />
+      <Box width="4.5rem">
+        {canRide && (
+          <Button size="sm" variant="outline" onClick={() => navigate(`/workout?plan=${entry.id}`)}>
+            Ride
+          </Button>
+        )}
+      </Box>
+    </Flex>
+  );
+};

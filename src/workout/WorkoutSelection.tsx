@@ -16,8 +16,8 @@ export type WorkoutSelectionProps = {
 
 /**
  * The workout library: import a workout file into it, and select the workout to ride. Opened
- * as `/workout?plan=<id>` (Ride on the plan page) it selects that plan's workout, as
- * `/workout?workout=<id>` (Ride again in the history) that library workout.
+ * as `/workout?plan=<id>` (Ride on a plan in the calendar) it selects that plan's workout, as
+ * `/workout?workout=<id>` (Ride again on a ride in the calendar) that library workout.
  */
 export const WorkoutSelection = ({ onIsValidChanged }: WorkoutSelectionProps) => {
   const [selected, setSelected] = useState<SelectedWorkout | null>(null);
