@@ -130,7 +130,7 @@ crates/
                    intensity.rs (Intensity: W added to each power target or a % of it),
                    stats.rs (RideStats::of a WorkoutRecord: distance, average/max/normalized
                    power, IF, TSS, kJ, heart rate, cadence; per second of workout time, a value
-                   held 3 s at most, None for what wasn't sent),
+                   held 3 s, a gap up to 30 s bridged with a line, None for what wasn't sent),
                    runner.rs (WorkoutHandle: runner task that sets each segment's Target,
                    adjusted by the Intensity, on a TargetSink, the trainer's TargetWriter
                    in the app; start_observed also sends each WorkoutEvent once: paused,

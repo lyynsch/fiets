@@ -100,8 +100,11 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   the usual definitions (normalized power: the fourth-power mean of the 30 s rolling average of
   1 s power; TSS: seconds × NP × IF / (FTP × 3600) × 100) and is unit-tested, but no ride was
   checked against what TrainingPeaks, intervals.icu or Golden Cheetah report for the same file.
-  Those differ in how they fill gaps and treat zeros; Velo holds a value for 3 s at most and
-  counts 0 W and 0 rpm in the averages.
+  Those differ in how they fill gaps and treat zeros. Velo holds a value for 3 s, bridges a gap
+  of up to 30 s with a straight line (as intervals.icu does; Golden Cheetah bridges up to 90 s
+  and fills longer gaps with zeros), leaves a longer gap out, and counts 0 W and 0 rpm in the
+  averages, as TrainingPeaks and Golden Cheetah do. A long gap shortens the time TSS counts,
+  so Velo's TSS can be a little lower than a tool that zero-fills or bridges it.
 
 ## Database
 
