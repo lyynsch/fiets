@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { LuTrash2 } from 'react-icons/lu';
 import { useNavigate } from 'react-router-dom';
 import { errorMessage, showError } from '@/errors';
+import { Page } from '@/layout';
 import { RecordingChart } from '@/workout/RecordingChart';
 import { CompletedWorkoutSummary, RideStats, WorkoutEnd } from './history.models';
 import { useCompletedWorkout, useCompletedWorkouts, useDeleteCompletedWorkout } from './useHistory';
@@ -31,8 +32,7 @@ export const HistoryPage = () => {
   const [selectedId, setSelectedId] = useState<number | null>(null);
 
   return (
-    <Flex direction="column" rowGap={6}>
-      <Heading>History</Heading>
+    <Page title="History">
       {error && <Text color="fg.error">{errorMessage(error)}</Text>}
       {workouts?.length === 0 && <Text>No completed workouts yet.</Text>}
       <Flex direction="column" rowGap={1}>
@@ -47,7 +47,7 @@ export const HistoryPage = () => {
         ))}
       </Flex>
       {selectedId !== null && <CompletedWorkoutChart id={selectedId} />}
-    </Flex>
+    </Page>
   );
 };
 
