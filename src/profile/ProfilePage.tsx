@@ -1,7 +1,8 @@
-import { Button, Field, Flex, Heading, Input, NumberInput, Text } from '@chakra-ui/react';
+import { Button, Field, Flex, Input, NumberInput, Text } from '@chakra-ui/react';
 import { useState } from 'react';
 import { errorMessage, showError } from '@/errors';
 import { toaster } from '@/components/ui/toaster';
+import { Page } from '@/layout';
 import { UserProfile } from './profile.models';
 import { useSaveUserProfile, useUserProfile } from './useUserProfile';
 
@@ -11,14 +12,17 @@ export const ProfilePage = () => {
   const profile = useUserProfile();
 
   return (
-    <Flex direction="column" rowGap={8} maxWidth="sm">
-      <Heading size="xl">Profile</Heading>
-      {profile.isPending && <Text>Loading…</Text>}
-      {profile.isError && (
-        <Text color="fg.error">The profile could not be loaded. {errorMessage(profile.error)}</Text>
-      )}
-      {profile.isSuccess && <ProfileForm saved={profile.data ?? EMPTY_PROFILE} />}
-    </Flex>
+    <Page title="Profile">
+      <Flex direction="column" maxWidth="sm">
+        {profile.isPending && <Text>Loading…</Text>}
+        {profile.isError && (
+          <Text color="fg.error">
+            The profile could not be loaded. {errorMessage(profile.error)}
+          </Text>
+        )}
+        {profile.isSuccess && <ProfileForm saved={profile.data ?? EMPTY_PROFILE} />}
+      </Flex>
+    </Page>
   );
 };
 

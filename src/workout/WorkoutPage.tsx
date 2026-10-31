@@ -1,8 +1,9 @@
-import { Flex, Heading, NumberInput, Button, Field, Text } from '@chakra-ui/react';
+import { Flex, NumberInput, Button, Field, Text } from '@chakra-ui/react';
 import { WorkoutSelection } from './WorkoutSelection';
 import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { showError } from '@/errors';
+import { Page } from '@/layout';
 import { useUserProfile } from '@/profile';
 import { RideDataDisplay } from '@/ride';
 import { useWorkoutProgress } from './useWorkoutProgress';
@@ -110,8 +111,7 @@ export const WorkoutPage = () => {
   }, []);
 
   return (
-    <Flex direction="column" rowGap={16}>
-      <Heading size="xl">Workout</Heading>
+    <Page title="Workout">
       <Flex direction="column" rowGap={8}>
         <WorkoutSettings
           key={profileFtp ?? 'default'}
@@ -148,6 +148,6 @@ export const WorkoutPage = () => {
       )}
       <RideDataDisplay />
       {liveRecording && <RecordingChart series={liveRecording.series} />}
-    </Flex>
+    </Page>
   );
 };

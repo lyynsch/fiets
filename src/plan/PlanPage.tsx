@@ -4,7 +4,6 @@ import {
   Button,
   Field,
   Flex,
-  Heading,
   IconButton,
   Input,
   NativeSelect,
@@ -14,6 +13,7 @@ import { useMemo, useState } from 'react';
 import { LuTrash2 } from 'react-icons/lu';
 import { useNavigate } from 'react-router-dom';
 import { errorMessage, showError } from '@/errors';
+import { Page } from '@/layout';
 import { useWorkouts } from '@/workout/useWorkoutLibrary';
 import {
   PlannedWorkout,
@@ -53,15 +53,14 @@ export const PlanPage = () => {
   );
 
   return (
-    <Flex direction="column" rowGap={6}>
-      <Heading>Plan</Heading>
+    <Page title="Plan">
       <PlanForm today={today} />
       {error && <Text color="fg.error">{errorMessage(error)}</Text>}
       {plans?.length === 0 && <Text>Nothing planned.</Text>}
       <Flex direction="column" rowGap={1}>
         {plans?.map((plan) => <PlanItem key={plan.id} plan={plan} today={today} />)}
       </Flex>
-    </Flex>
+    </Page>
   );
 };
 
