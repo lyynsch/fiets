@@ -1,7 +1,8 @@
-import { Box, Button, Flex, Heading } from '@chakra-ui/react';
+import { Button, Flex, Heading, Stack } from '@chakra-ui/react';
 import { invoke } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { showError } from '@/errors';
+import { Page } from '@/layout';
 import { useTauriEvent } from '@/useTauriEvent';
 import { BluetoothDevice, DeviceKind } from './device.models';
 import { DeviceList } from './DeviceList';
@@ -76,11 +77,8 @@ export const DevicePage = () => {
   const ofKind = (kind: DeviceKind) => devices.filter((d) => d.kind === kind);
 
   return (
-    <Box>
-      <Heading size="lg" marginBottom={2}>
-        Devices
-      </Heading>
-      <Flex columnGap={4}>
+    <Page title="Devices">
+      <Flex gap={4} wrap="wrap">
         <Button size="md" onClick={() => startScanning()}>
           Start scanning
         </Button>
@@ -97,14 +95,14 @@ export const DevicePage = () => {
           Disconnect heart rate monitor
         </Button>
       </Flex>
-      <Heading size="md" marginBottom={2} marginTop={4}>
-        Trainers
-      </Heading>
-      <DeviceList devices={ofKind('trainer')} onConnect={connectToDevice} />
-      <Heading size="md" marginBottom={2} marginTop={4}>
-        Heart rate monitors
-      </Heading>
-      <DeviceList devices={ofKind('heartRateMonitor')} onConnect={connectToDevice} />
-    </Box>
+      <Stack gap={2}>
+        <Heading size="md">Trainers</Heading>
+        <DeviceList devices={ofKind('trainer')} onConnect={connectToDevice} />
+      </Stack>
+      <Stack gap={2}>
+        <Heading size="md">Heart rate monitors</Heading>
+        <DeviceList devices={ofKind('heartRateMonitor')} onConnect={connectToDevice} />
+      </Stack>
+    </Page>
   );
 };

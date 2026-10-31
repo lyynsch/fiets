@@ -185,8 +185,11 @@ crates/
                    with a golden file; tests/kill.rs: SIGKILL a recording child,
                    recover, at most ~1 s lost
 src/
-  routing.tsx      routes: /device, /workout, /plan, /history, /profile (children of App.tsx
-                   layout)
+  routing.tsx      routes: /device, /workout, /plan, /history, /profile (children of App.tsx,
+                   which shows them in the AppShell)
+  layout/          AppShell (collapsible Sidebar + the page in Chakra's Container: its gutters
+                   4/6/8, the same space above and below), Page (title + content; every
+                   page's root, so they all look alike)
   device/          scan + connect UI (trainers and heart rate monitors)
   workout/         workout library (useWorkoutLibrary hooks, WorkoutLibraryList: select,
                    rename, delete; import a file), block visualization, FTP pre-filled
@@ -200,7 +203,8 @@ src/
   history/         the completed workouts (useHistory hooks), HistoryPage: list, delete, and
                    the stats and chart of the one clicked, Ride again (/workout?workout=<id>)
   profile/         the profile form (name, weight, FTP), useUserProfile
-  components/ui/   Chakra v3 snippets (provider, color-mode), imported via the `@/` alias
+  components/ui/   Chakra v3 snippets from the CLI (provider, color-mode, toaster, tooltip),
+                   imported via the `@/` alias
   errors.ts        AppError type + errorMessage() for rejected invokes
   useTauriEvent.ts useTauriEvent (listen while mounted, unlisten on unmount) and
                    useLatestEvent (the latest payload)
