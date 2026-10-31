@@ -15,6 +15,7 @@ import {
 } from '@chakra-ui/react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { ConfirmDelete } from '@/components/ConfirmDelete';
 import { errorMessage, showError } from '@/errors';
 import { RideStats, WorkoutEnd } from '@/history/history.models';
 import { useCompletedWorkout, useDeleteCompletedWorkout } from '@/history/useHistory';
@@ -157,13 +158,14 @@ const PlanDetails = ({ entry: { plan, status }, onSelect, onClose }: PlanDetails
         </Stack>
       </Drawer.Body>
       <Drawer.Footer>
-        <Button
-          variant="outline"
-          colorPalette="red"
-          loading={remove.isPending}
-          onClick={deletePlan}>
-          Delete
-        </Button>
+        <ConfirmDelete
+          title="Delete this plan?"
+          description="The rides done for it stay in the calendar."
+          onConfirm={deletePlan}>
+          <Button variant="outline" colorPalette="red" loading={remove.isPending}>
+            Delete
+          </Button>
+        </ConfirmDelete>
         <Button
           disabled={plan.workoutId === null}
           onClick={() => navigate(`/workout?plan=${plan.id}`)}>
@@ -220,13 +222,14 @@ const RideDetails = ({ id, onClose }: { id: number; onClose: () => void }) => {
         )}
       </Drawer.Body>
       <Drawer.Footer>
-        <Button
-          variant="outline"
-          colorPalette="red"
-          loading={remove.isPending}
-          onClick={deleteRide}>
-          Delete
-        </Button>
+        <ConfirmDelete
+          title="Delete this ride?"
+          description="Its recording and stats are deleted for good."
+          onConfirm={deleteRide}>
+          <Button variant="outline" colorPalette="red" loading={remove.isPending}>
+            Delete
+          </Button>
+        </ConfirmDelete>
         {ride?.workoutId != null && (
           <Button onClick={() => navigate(`/workout?workout=${ride.workoutId}`)}>Ride again</Button>
         )}

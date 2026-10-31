@@ -211,6 +211,7 @@ src/
   profile/         the profile form (name, weight, FTP), useUserProfile
   components/ui/   Chakra v3 snippets from the CLI (provider, color-mode, toaster, tooltip),
                    imported via the `@/` alias
+  components/      ConfirmDelete: what every delete button goes through (says what stays)
   useStoredState.ts state kept in localStorage (the sidebar, the calendar's view)
   errors.ts        AppError type + errorMessage() for rejected invokes
   useTauriEvent.ts useTauriEvent (listen while mounted, unlisten on unmount) and
