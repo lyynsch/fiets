@@ -82,7 +82,8 @@ src-tauri/src/
                    LiveRecording, RecordingUpdate, SeriesDto with tMs and workoutMs on every
                    point), library.rs (WorkoutSummary, SelectedWorkout), plan.rs
                    (PlannedWorkoutDto with its rides), history.rs
-                   (CompletedWorkoutSummary/Detail, the series as in the live recording),
+                   (CompletedWorkoutSummary with the workout and plan ids, Detail with
+                   RideStatsDto and the series as in the live recording),
                    profile.rs (UserProfile with the weight in kg)
   bluetooth/       BLE discovery/connection (DeviceContext), adapter_state.rs (BluetoothStatus
                    on/off/unknown/unavailable/unauthorized, followed by a DeviceContext task
@@ -127,6 +128,9 @@ crates/
                    { name, blocks }; rejects powers that aren't finite numbers),
                    WorkoutPlan (blocks -> target segments at absolute offsets),
                    intensity.rs (Intensity: W added to each power target or a % of it),
+                   stats.rs (RideStats::of a WorkoutRecord: distance, average/max/normalized
+                   power, IF, TSS, kJ, heart rate, cadence; per second of workout time, a value
+                   held 3 s at most, None for what wasn't sent),
                    runner.rs (WorkoutHandle: runner task that sets each segment's Target,
                    adjusted by the Intensity, on a TargetSink, the trainer's TargetWriter
                    in the app; start_observed also sends each WorkoutEvent once: paused,
@@ -165,9 +169,10 @@ crates/
                    time range, get, reschedule, set_note, delete; each plan with its rides),
                    last_devices.rs (LastDevices: the device id last connected per DeviceRole,
                    get, remember, forget),
-                   workout_history.rs (WorkoutHistory: the history's read model: list (from
-                   the columns and the library workout's name, latest first), get, find,
-                   delete (never a recording one)),
+                   workout_history.rs (WorkoutHistory: the history's read model: list and
+                   list_between a time range (from the columns and the library workout's
+                   name, latest first), get, find, delete (never a recording one); RideLinks:
+                   the workout and plan ids),
                    recording_journal.rs (WorkoutJournal: the RecordingJournal, begin/append/
                    finish, each repeatable, Background retries), recovery.rs (Recovery:
                    recover (earlier runs' recordings -> recovered, with RecordBuilder); as
@@ -193,7 +198,7 @@ src/
                    day, move, delete, Ride (/workout?plan=<id>, which WorkoutSelection selects);
                    planStatus: done/missed/planned, worked out from the rides and today
   history/         the completed workouts (useHistory hooks), HistoryPage: list, delete, and
-                   the chart of the one clicked
+                   the stats and chart of the one clicked, Ride again (/workout?workout=<id>)
   profile/         the profile form (name, weight, FTP), useUserProfile
   components/ui/   Chakra v3 snippets (provider, color-mode), imported via the `@/` alias
   errors.ts        AppError type + errorMessage() for rejected invokes
@@ -237,6 +242,7 @@ serde, and that `velo-store` doesn't use `velo-ftms`.
   `unwrap`/`expect`/`panic!` outside tests.
 - Unit tests cover error, state, workout parser, workout plan, ride data, the workout runner
   (and its events), the recording (`RecordBuilder` with property tests, `workout_ms`), the
+  ride stats (`RideStats`, with a property test), the
   recorder (against `MemoryJournal`, paused tokio time) and `WorkoutState` (against a recording `TargetSink`, paused tokio time), the target writer
   (against a fake `TrainerControl`), the link
   supervisor (reconnect/backoff against a fake `Link`), scan start/stop/restart counting

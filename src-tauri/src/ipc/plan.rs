@@ -45,7 +45,7 @@ impl From<PlannedWorkout> for PlannedWorkoutDto {
 #[cfg(test)]
 mod tests {
     use velo_store::planned_workouts::PlannedWorkoutId;
-    use velo_store::workout_history::{CompletedWorkoutId, HistoryEntry};
+    use velo_store::workout_history::{CompletedWorkoutId, HistoryEntry, RideLinks};
     use velo_store::workout_library::WorkoutId;
     use velo_workout::record::RecordEnd;
 
@@ -68,6 +68,10 @@ mod tests {
                 end: RecordEnd::Finished,
                 elapsed_ms: 60_000,
                 paused_ms: 0,
+                links: RideLinks {
+                    workout_id: Some(WorkoutId(3)),
+                    planned_workout_id: Some(PlannedWorkoutId(2)),
+                },
             }],
         });
 

@@ -238,6 +238,8 @@ repeated.
 | A planned or completed workout's name | The library workout's, through the link; none once it is deleted | One name to rename; the ride's record still holds the workout as ridden. |
 | Live charts | The recording itself, streamed | Charts built from the raw events would lose their history and know nothing of pauses. |
 | Chart time | Workout time, computed in the backend | Points line up with the planned blocks. |
+| Ride stats | Computed from the record when a ride is opened, not stored | Nothing to keep in step when the formula changes; the list doesn't show them yet. Summary columns can come when it does. |
+| Whether a plan was missed | Not stored; worked out in the frontend from the plan's rides and today | It depends on the rider's day and time zone, which the frontend knows. |
 
 What survives a failure:
 

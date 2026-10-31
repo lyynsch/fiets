@@ -16,7 +16,8 @@ export type WorkoutSelectionProps = {
 
 /**
  * The workout library: import a workout file into it, and select the workout to ride. Opened
- * as `/workout?plan=<id>` (Ride on the plan page), it selects that plan's workout.
+ * as `/workout?plan=<id>` (Ride on the plan page) it selects that plan's workout, as
+ * `/workout?workout=<id>` (Ride again in the history) that library workout.
  */
 export const WorkoutSelection = ({ onIsValidChanged }: WorkoutSelectionProps) => {
   const [selected, setSelected] = useState<SelectedWorkout | null>(null);
@@ -26,6 +27,7 @@ export const WorkoutSelection = ({ onIsValidChanged }: WorkoutSelectionProps) =>
   const selectPlannedWorkout = useSelectPlannedWorkout();
   const [searchParams, setSearchParams] = useSearchParams();
   const planId = searchParams.get('plan');
+  const workoutId = searchParams.get('workout');
 
   const onSelected = useCallback(
     (workout: SelectedWorkout) => {
@@ -46,16 +48,20 @@ export const WorkoutSelection = ({ onIsValidChanged }: WorkoutSelectionProps) =>
   );
 
   useEffect(() => {
-    if (planId === null) {
+    if (planId === null && workoutId === null) {
       return;
     }
-    // Once: a reload or another selection doesn't select the plan again.
+    // Once: a reload or another selection doesn't select it again.
     setSearchParams({}, { replace: true });
-    selectPlannedWorkout.mutate(Number(planId), {
-      onSuccess: onSelected,
-      onError: (e) => showError('Failed to select the planned workout', e),
-    });
-  }, [planId, setSearchParams, selectPlannedWorkout.mutate, onSelected]);
+    if (planId !== null) {
+      selectPlannedWorkout.mutate(Number(planId), {
+        onSuccess: onSelected,
+        onError: (e) => showError('Failed to select the planned workout', e),
+      });
+    } else {
+      select(Number(workoutId));
+    }
+  }, [planId, workoutId, setSearchParams, selectPlannedWorkout.mutate, onSelected, select]);
 
   const importWorkoutFile = useCallback(async () => {
     const file = await open({

@@ -94,6 +94,15 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   has set so far, but not the planned blocks still ahead. The points carry `workoutMs` and the
   blocks' offsets are workout time, so the blocks can go on the same axis.
 
+## Ride stats
+
+- **Not compared with another tool.** `RideStats` (`crates/velo-workout/src/stats.rs`) follows
+  the usual definitions (normalized power: the fourth-power mean of the 30 s rolling average of
+  1 s power; TSS: seconds × NP × IF / (FTP × 3600) × 100) and is unit-tested, but no ride was
+  checked against what TrainingPeaks, intervals.icu or Golden Cheetah report for the same file.
+  Those differ in how they fill gaps and treat zeros; Velo holds a value for 3 s at most and
+  counts 0 W and 0 rpm in the averages.
+
 ## Database
 
 Why it is built this way, and what it protects against: the Database section of

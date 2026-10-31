@@ -1,9 +1,10 @@
-import { Badge, Flex, Heading, IconButton, Text } from '@chakra-ui/react';
+import { Badge, Box, Button, Flex, Heading, IconButton, Text } from '@chakra-ui/react';
 import { useState } from 'react';
 import { LuTrash2 } from 'react-icons/lu';
+import { useNavigate } from 'react-router-dom';
 import { errorMessage, showError } from '@/errors';
 import { RecordingChart } from '@/workout/RecordingChart';
-import { CompletedWorkoutSummary, WorkoutEnd } from './history.models';
+import { CompletedWorkoutSummary, RideStats, WorkoutEnd } from './history.models';
 import { useCompletedWorkout, useCompletedWorkouts, useDeleteCompletedWorkout } from './useHistory';
 
 const END_LABELS: Record<WorkoutEnd, string> = {
@@ -97,6 +98,7 @@ const HistoryItem = ({ workout, isSelected, onSelect, onDeleted }: HistoryItemPr
 
 const CompletedWorkoutChart = ({ id }: { id: number }) => {
   const { data: workout, error } = useCompletedWorkout(id);
+  const navigate = useNavigate();
 
   if (error) {
     return <Text color="fg.error">{errorMessage(error)}</Text>;
@@ -111,7 +113,34 @@ const CompletedWorkoutChart = ({ id }: { id: number }) => {
         {formatDuration(workout.workoutMs)} ridden, {formatDuration(workout.pausedMs)} paused, FTP{' '}
         {workout.ftp} W
       </Text>
+      <Text>{formatStats(workout.stats)}</Text>
+      {workout.workoutId !== null && (
+        <Box>
+          <Button size="sm" onClick={() => navigate(`/workout?workout=${workout.workoutId}`)}>
+            Ride again
+          </Button>
+        </Box>
+      )}
       <RecordingChart series={workout.series} />
     </Flex>
   );
+};
+
+/** The stats the devices sent, as one line */
+const formatStats = (stats: RideStats): string => {
+  const round = (value: number | null, digits = 0) =>
+    value === null ? null : value.toFixed(digits);
+  const parts = [
+    stats.distanceM !== null && `${(stats.distanceM / 1000).toFixed(1)} km`,
+    stats.averagePowerW !== null && `avg ${round(stats.averagePowerW)} W`,
+    stats.normalizedPowerW !== null && `NP ${round(stats.normalizedPowerW)} W`,
+    stats.maxPowerW !== null && `max ${stats.maxPowerW} W`,
+    stats.intensityFactor !== null && `IF ${round(stats.intensityFactor, 2)}`,
+    stats.trainingStressScore !== null && `TSS ${round(stats.trainingStressScore)}`,
+    stats.workKj !== null && `${round(stats.workKj)} kJ`,
+    stats.averageHeartRateBpm !== null && `HR avg ${round(stats.averageHeartRateBpm)} bpm`,
+    stats.maxHeartRateBpm !== null && `max ${stats.maxHeartRateBpm} bpm`,
+    stats.averageCadenceRpm !== null && `${round(stats.averageCadenceRpm)} rpm`,
+  ];
+  return parts.filter(Boolean).join(' · ');
 };

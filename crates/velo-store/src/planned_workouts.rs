@@ -198,18 +198,18 @@ fn rides(
     values: &[&dyn rusqlite::ToSql],
 ) -> Result<HashMap<i64, Vec<HistoryEntry>>, StoreError> {
     let mut statement = tx.prepare(&format!(
-        "SELECT {ENTRY_COLUMNS}, c.planned_workout_id FROM {WITH_WORKOUT}
+        "SELECT {ENTRY_COLUMNS} FROM {WITH_WORKOUT}
          JOIN planned_workouts p ON p.id = c.planned_workout_id
          WHERE {condition} AND c.status != 'recording'
          ORDER BY c.started_at, c.id"
     ))?;
-    let rows = statement.query_map(values, |row| {
-        Ok((row.get::<_, i64>(7)?, entry_from_row(row)?))
-    })?;
+    let entries = statement.query_map(values, entry_from_row)?;
     let mut rides: HashMap<i64, Vec<HistoryEntry>> = HashMap::new();
-    for row in rows {
-        let (plan, entry) = row?;
-        rides.entry(plan).or_default().push(entry);
+    for entry in entries {
+        let entry = entry?;
+        if let Some(plan) = entry.links.planned_workout_id {
+            rides.entry(plan.0).or_default().push(entry);
+        }
     }
     Ok(rides)
 }
