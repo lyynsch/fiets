@@ -1,1 +1,2 @@
-export { HistoryPage } from './HistoryPage';
+export * from './history.models';
+export * from './useHistory';

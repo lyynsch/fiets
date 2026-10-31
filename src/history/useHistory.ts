@@ -1,30 +1,41 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { invoke } from '@tauri-apps/api/core';
 import { CompletedWorkoutDetail, CompletedWorkoutSummary } from './history.models';
 
-const HISTORY_KEY = ['completedWorkouts'];
+/** Every query of the history. Plans list their rides, so the plans are reloaded with it. */
+export const HISTORY_KEY = ['completedWorkouts'];
+const PLANS_KEY = ['plannedWorkouts'];
 
-/** The completed workouts, the latest first (`list_completed_workouts`). */
-export const useCompletedWorkouts = () =>
+/**
+ * The completed workouts started from `from` up to `to` (unix ms, `to` excluded; left out: no
+ * limit), the latest first (`list_completed_workouts`). A new range shows the previous one's
+ * until it is loaded.
+ */
+export const useCompletedWorkouts = (from?: number, to?: number) =>
   useQuery({
-    queryKey: HISTORY_KEY,
-    queryFn: () => invoke<CompletedWorkoutSummary[]>('list_completed_workouts'),
+    queryKey: [...HISTORY_KEY, 'list', from, to],
+    queryFn: () => invoke<CompletedWorkoutSummary[]>('list_completed_workouts', { from, to }),
+    placeholderData: keepPreviousData,
   });
 
 /** A completed workout with its series. It never changes, so it is fetched once. */
 export const useCompletedWorkout = (id: number | null) =>
   useQuery({
-    queryKey: [...HISTORY_KEY, id],
+    queryKey: [...HISTORY_KEY, 'detail', id],
     queryFn: () => invoke<CompletedWorkoutDetail>('get_completed_workout', { id }),
     enabled: id !== null,
     staleTime: Infinity,
   });
 
-/** Removes a completed workout, and reloads the list afterwards, also when it failed. */
+/** Removes a completed workout, and reloads the lists afterwards, also when it failed. */
 export const useDeleteCompletedWorkout = () => {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: number) => invoke<void>('delete_completed_workout', { id }),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: HISTORY_KEY }),
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: HISTORY_KEY }),
+        queryClient.invalidateQueries({ queryKey: PLANS_KEY }),
+      ]),
   });
 };

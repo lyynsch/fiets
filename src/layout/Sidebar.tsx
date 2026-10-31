@@ -1,11 +1,9 @@
 import { Box, Button, Flex, Heading, Icon, IconButton, useBreakpointValue } from '@chakra-ui/react';
-import { useState } from 'react';
 import { IconType } from 'react-icons';
 import {
   LuBike,
   LuBluetooth,
   LuCalendarDays,
-  LuHistory,
   LuPanelLeftClose,
   LuPanelLeftOpen,
   LuUser,
@@ -13,6 +11,7 @@ import {
 import { NavLink } from 'react-router-dom';
 import { ColorModeButton } from '@/components/ui/color-mode';
 import { Tooltip } from '@/components/ui/tooltip';
+import { useStoredState } from '@/useStoredState';
 
 interface NavItem {
   to: string;
@@ -21,36 +20,20 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
+  { to: '/calendar', label: 'Calendar', icon: LuCalendarDays },
   { to: '/workout', label: 'Workout', icon: LuBike },
-  { to: '/plan', label: 'Plan', icon: LuCalendarDays },
-  { to: '/history', label: 'History', icon: LuHistory },
   { to: '/device', label: 'Devices', icon: LuBluetooth },
   { to: '/profile', label: 'Profile', icon: LuUser },
 ];
 
-const COLLAPSED_KEY = 'velo.sidebar.collapsed';
+const isBoolean = (value: string): value is 'true' | 'false' =>
+  value === 'true' || value === 'false';
 
-/** The user's choice, kept across restarts. Storage may be unavailable; the sidebar works without. */
+/** The user's choice, kept across restarts. */
 const useCollapsedPreference = () => {
-  const [collapsed, setCollapsed] = useState(() => {
-    try {
-      return localStorage.getItem(COLLAPSED_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
-
-  const toggle = () =>
-    setCollapsed((current) => {
-      try {
-        localStorage.setItem(COLLAPSED_KEY, String(!current));
-      } catch {
-        // Not remembered, but still toggled.
-      }
-      return !current;
-    });
-
-  return [collapsed, toggle] as const;
+  const [collapsed, setCollapsed] = useStoredState('velo.sidebar.collapsed', 'false', isBoolean);
+  const toggle = () => setCollapsed(collapsed === 'true' ? 'false' : 'true');
+  return [collapsed === 'true', toggle] as const;
 };
 
 /**

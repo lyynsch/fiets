@@ -1,25 +1,37 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { invoke } from '@tauri-apps/api/core';
+import { HISTORY_KEY } from '@/history/useHistory';
 import { SelectedWorkout } from '@/workout/workoutLibrary.models';
 import { PlannedWorkout } from './plan.models';
 
 const PLANS_KEY = ['plannedWorkouts'];
 
-/** The plans from `from` up to `to` (unix ms), the earliest first (`list_planned_workouts`). */
+/**
+ * The plans from `from` up to `to` (unix ms), the earliest first (`list_planned_workouts`). A
+ * new range shows the previous one's until it is loaded.
+ */
 export const usePlannedWorkouts = (from: number, to: number) =>
   useQuery({
     queryKey: [...PLANS_KEY, from, to],
     queryFn: () => invoke<PlannedWorkout[]>('list_planned_workouts', { from, to }),
+    placeholderData: keepPreviousData,
   });
 
-/** A change to the plans, which reloads them afterwards, also when it failed. */
+/**
+ * A change to the plans, which reloads them afterwards, also when it failed. The history too:
+ * a ride whose plan is deleted is one without a plan from then on.
+ */
 const usePlanMutation = <Variables, Result>(
   mutationFn: (variables: Variables) => Promise<Result>
 ) => {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn,
-    onSettled: () => queryClient.invalidateQueries({ queryKey: PLANS_KEY }),
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: PLANS_KEY }),
+        queryClient.invalidateQueries({ queryKey: HISTORY_KEY }),
+      ]),
   });
 };
 
@@ -32,6 +44,12 @@ export const usePlanWorkout = () =>
 export const useReschedulePlannedWorkout = () =>
   usePlanMutation(({ id, plannedFor }: { id: number; plannedFor: number }) =>
     invoke<PlannedWorkout>('reschedule_planned_workout', { id, plannedFor })
+  );
+
+/** An empty note removes it. */
+export const useSetPlannedWorkoutNote = () =>
+  usePlanMutation(({ id, note }: { id: number; note: string }) =>
+    invoke<PlannedWorkout>('set_planned_workout_note', { id, note: note || null })
   );
 
 export const useDeletePlannedWorkout = () =>

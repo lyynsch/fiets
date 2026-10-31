@@ -1,9 +1,8 @@
-import { Outlet, createBrowserRouter } from 'react-router-dom';
+import { Navigate, Outlet, createBrowserRouter } from 'react-router-dom';
 import { ErrorPage } from './ErrorPage';
 import App from './App';
+import { CalendarPage } from './calendar';
 import { DevicePage } from './device';
-import { HistoryPage } from './history';
-import { PlanPage } from './plan';
 import { ProfilePage } from './profile';
 import { WorkoutPage } from './workout';
 
@@ -18,20 +17,20 @@ export const router = createBrowserRouter([
         errorElement: <ErrorPage />,
         children: [
           {
+            index: true,
+            element: <Navigate to="/calendar" replace />,
+          },
+          {
+            path: '/calendar',
+            element: <CalendarPage />,
+          },
+          {
             path: '/device',
             element: <DevicePage />,
           },
           {
             path: '/workout',
             element: <WorkoutPage />,
-          },
-          {
-            path: '/plan',
-            element: <PlanPage />,
-          },
-          {
-            path: '/history',
-            element: <HistoryPage />,
           },
           {
             path: '/profile',
