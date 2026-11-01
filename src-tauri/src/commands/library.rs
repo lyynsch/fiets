@@ -5,7 +5,7 @@ use velo_store::workout_library::{WorkoutId, WorkoutLibrary};
 
 use crate::{
     app::{error::AppResult, session},
-    ipc::library::{SelectedWorkout, WorkoutSummary},
+    ipc::library::{SelectedWorkout, WorkoutDetail, WorkoutSummary},
     ride::workout::WorkoutState,
 };
 
@@ -29,6 +29,15 @@ pub async fn import_workout(
 pub async fn list_workouts(library: State<'_, WorkoutLibrary>) -> AppResult<Vec<WorkoutSummary>> {
     let entries = library.list().await?;
     Ok(entries.into_iter().map(WorkoutSummary::from).collect())
+}
+
+/**
+ * A library workout with its blocks. Unlike `select_workout`, it changes nothing.
+ */
+#[tauri::command(async)]
+pub async fn get_workout(id: i64, library: State<'_, WorkoutLibrary>) -> AppResult<WorkoutDetail> {
+    let workout = library.get(WorkoutId(id)).await?;
+    Ok(workout.into())
 }
 
 /**

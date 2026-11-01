@@ -67,7 +67,7 @@ src-tauri/src/
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECORDING_UPDATE)
   commands/        #[tauri::command]s: app_errors.rs (take_pending_app_errors), library.rs
-                   (import/list/rename/select/delete_workout), plan.rs (plan_workout,
+                   (import/list/get/rename/select/delete_workout), plan.rs (plan_workout,
                    list/reschedule/delete/select_planned_workout, set_planned_workout_note),
                    history.rs (list/get/delete_completed_workout), profile.rs
                    (get/save_user_profile), device.rs (Bluetooth status, scan, connect, which also
@@ -80,7 +80,7 @@ src-tauri/src/
                    HeartRateData from a Measurement), workout.rs (WorkoutProgressDto,
                    PhaseDto, IntensityDto, BlockDto), recording.rs (the live stream:
                    LiveRecording, RecordingUpdate, SeriesDto with tMs and workoutMs on every
-                   point), library.rs (WorkoutSummary, SelectedWorkout), plan.rs
+                   point), library.rs (WorkoutSummary with durationMs, WorkoutDetail, SelectedWorkout), plan.rs
                    (PlannedWorkoutDto with its rides), history.rs
                    (CompletedWorkoutSummary with the workout and plan ids, Detail with
                    RideStatsDto and the series as in the live recording),
@@ -196,10 +196,12 @@ src/
                    view remembered, the list in a narrow window; EntryDrawer: a plan (ride,
                    move, note, delete) or a ride (stats, chart, ride again, delete);
                    PlanDialog: plan a library workout for a day
-  library/         LibraryPage: the library's workouts as a grid of cards (name, duration)
+  library/         LibraryPage: the library's workouts as cards or a list (name, duration, power
+                   profile; import); WorkoutDrawer: a workout's blocks (ride, plan, rename,
+                   delete)
   device/          scan + connect UI (trainers and heart rate monitors)
   workout/         workout library (useWorkoutLibrary hooks, WorkoutLibraryList: select,
-                   rename, delete; import a file), block visualization, FTP pre-filled
+                   rename, delete; import a file), WorkoutProfile (power over time by zone), block visualization, FTP pre-filled
                    from the profile, the live recording (useLiveRecording: snapshot +
                    recording_update, applyUpdate in liveRecording.models.ts;
                    RecordingChart: power/target and heart rate over workout time,
