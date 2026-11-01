@@ -2,6 +2,8 @@
 export interface WorkoutSummary {
   id: number;
   name: string;
+  /** The whole workout, its blocks back to back */
+  durationMs: number;
   /** Unix ms */
   importedAt: number;
 }

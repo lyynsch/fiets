@@ -29,6 +29,8 @@ pub struct WorkoutId(pub i64);
 pub struct LibraryEntry {
     pub id: WorkoutId,
     pub name: String,
+    /** The whole workout, its blocks back to back */
+    pub duration_ms: u64,
     /** Unix ms */
     pub imported_at: i64,
 }
@@ -42,7 +44,7 @@ pub struct LibraryWorkout {
     pub blocks: Vec<Block>,
 }
 
-const ENTRY_COLUMNS: &str = "id, name, imported_at";
+const ENTRY_COLUMNS: &str = "id, name, duration_ms, imported_at";
 
 impl WorkoutLibrary {
     pub(crate) fn new(database: Database) -> WorkoutLibrary {
@@ -62,15 +64,25 @@ impl WorkoutLibrary {
         let source_hash = source_hash(source);
         let blocks = BlocksCodec::encode(&workout.blocks)?;
         let name = workout.name.clone();
+        // A file's durations saturate at u64::MAX, more than an INTEGER holds.
+        let duration_ms = i64::try_from(workout.duration_ms()).unwrap_or(i64::MAX);
         let imported_at = unix_ms_now();
 
         self.database
             .write(RetryPolicy::Interactive, move |tx| {
                 tx.execute(
-                    "INSERT INTO workouts (name, source_hash, format_version, blocks, imported_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
+                    "INSERT INTO workouts
+                       (name, source_hash, format_version, blocks, duration_ms, imported_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT (source_hash) DO NOTHING",
-                    params![name, source_hash, BlocksCodec::CURRENT, blocks, imported_at],
+                    params![
+                        name,
+                        source_hash,
+                        BlocksCodec::CURRENT,
+                        blocks,
+                        duration_ms,
+                        imported_at
+                    ],
                 )?;
                 let entry = tx.query_row(
                     &format!("SELECT {ENTRY_COLUMNS} FROM workouts WHERE source_hash = ?1"),
@@ -110,7 +122,7 @@ impl WorkoutLibrary {
                             "SELECT {ENTRY_COLUMNS}, format_version, blocks FROM workouts WHERE id = ?1"
                         ),
                         [id.0],
-                        |row| Ok((entry_from_row(row)?, row.get(3)?, row.get::<_, String>(4)?)),
+                        |row| Ok((entry_from_row(row)?, row.get(4)?, row.get::<_, String>(5)?)),
                     )
                     .optional()?;
                 let (entry, format_version, blocks) =
@@ -173,7 +185,8 @@ fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<LibraryEntry> {
     Ok(LibraryEntry {
         id: WorkoutId(row.get(0)?),
         name: row.get(1)?,
-        imported_at: row.get(2)?,
+        duration_ms: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+        imported_at: row.get(3)?,
     })
 }
 
@@ -196,6 +209,7 @@ mod tests {
         let workout = library.get(entry.id).await.unwrap();
 
         assert_eq!(entry.name, "Sweet spot");
+        assert_eq!(entry.duration_ms, sweet_spot().duration_ms());
         assert!(entry.imported_at > 0);
         assert_eq!(workout.entry, entry);
         assert_eq!(workout.blocks, sweet_spot().blocks);
@@ -237,6 +251,22 @@ mod tests {
 
         assert_ne!(second.id, first.id);
         assert_eq!(library.list().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_duration_too_long_to_store_is_kept_as_the_longest_it_can() {
+        let (_dir, library) = library();
+        let workout = Workout {
+            name: "Endless".into(),
+            blocks: vec![Block::FreeRide {
+                duration_ms: u64::MAX,
+            }],
+        };
+
+        let entry = library.import(SOURCE, &workout).await.unwrap();
+
+        assert_eq!(entry.duration_ms, i64::MAX as u64);
+        assert_eq!(library.list().await.unwrap(), vec![entry]);
     }
 
     #[tokio::test]

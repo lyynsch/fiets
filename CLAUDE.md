@@ -185,7 +185,7 @@ crates/
                    with a golden file; tests/kill.rs: SIGKILL a recording child,
                    recover, at most ~1 s lost
 src/
-  routing.tsx      routes: /calendar (also what / redirects to), /device, /workout, /profile
+  routing.tsx      routes: /calendar (also what / redirects to), /library, /device, /workout, /profile
                    (children of App.tsx, which shows them in the AppShell)
   layout/          AppShell (collapsible Sidebar + the page in Chakra's Container: its gutters
                    4/6/8, the same space above and below), Page (title, actions + content;
@@ -196,6 +196,7 @@ src/
                    view remembered, the list in a narrow window; EntryDrawer: a plan (ride,
                    move, note, delete) or a ride (stats, chart, ride again, delete);
                    PlanDialog: plan a library workout for a day
+  library/         LibraryPage: the library's workouts as a grid of cards (name, duration)
   device/          scan + connect UI (trainers and heart rate monitors)
   workout/         workout library (useWorkoutLibrary hooks, WorkoutLibraryList: select,
                    rename, delete; import a file), block visualization, FTP pre-filled

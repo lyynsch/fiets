@@ -41,6 +41,27 @@ pub struct Workout {
     pub blocks: Vec<Block>,
 }
 
+impl Block {
+    /** How long the block lasts, ms. Durations come from a file, so the sum saturates. */
+    pub fn duration_ms(&self) -> u64 {
+        match self {
+            Block::SteadyState { duration_ms, .. }
+            | Block::Ramp { duration_ms, .. }
+            | Block::FreeRide { duration_ms } => *duration_ms,
+            Block::Interval { repeat, on_duration_ms, off_duration_ms, .. } => on_duration_ms
+                .saturating_add(*off_duration_ms)
+                .saturating_mul(u64::from(*repeat)),
+        }
+    }
+}
+
+impl Workout {
+    /** How long the whole workout lasts, ms: its blocks back to back, saturating. */
+    pub fn duration_ms(&self) -> u64 {
+        self.blocks.iter().map(Block::duration_ms).fold(0, u64::saturating_add)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct WorkoutParser {
 }
@@ -225,6 +246,34 @@ mod tests {
                 Block::SteadyState { duration_ms: 300_000, power: 0.605 },
             ]
         );
+    }
+
+    #[test]
+    fn a_workout_lasts_as_long_as_its_blocks() {
+        let workout = WorkoutParser::new().parse(SAMPLE, "sample").unwrap();
+
+        assert_eq!(workout.blocks[3].duration_ms(), 3 * 150_000, "an interval's repeats");
+        assert_eq!(workout.duration_ms(), 3_150_000);
+    }
+
+    #[test]
+    fn a_workout_too_long_to_count_lasts_the_longest_duration() {
+        let workout = Workout {
+            name: "Long".into(),
+            blocks: vec![
+                Block::FreeRide { duration_ms: u64::MAX },
+                Block::Interval {
+                    repeat: 2,
+                    on_power: 1.0,
+                    on_duration_ms: u64::MAX,
+                    off_power: 0.5,
+                    off_duration_ms: 1,
+                },
+            ],
+        };
+
+        assert_eq!(workout.blocks[1].duration_ms(), u64::MAX);
+        assert_eq!(workout.duration_ms(), u64::MAX);
     }
 
     #[test]

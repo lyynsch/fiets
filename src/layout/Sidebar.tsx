@@ -4,6 +4,7 @@ import {
   LuBike,
   LuBluetooth,
   LuCalendarDays,
+  LuLibrary,
   LuPanelLeftClose,
   LuPanelLeftOpen,
   LuUser,
@@ -21,6 +22,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { to: '/calendar', label: 'Calendar', icon: LuCalendarDays },
+  { to: '/library', label: 'Library', icon: LuLibrary },
   { to: '/workout', label: 'Workout', icon: LuBike },
   { to: '/device', label: 'Devices', icon: LuBluetooth },
   { to: '/profile', label: 'Profile', icon: LuUser },
