@@ -12,6 +12,8 @@ use super::workout::BlockDto;
 pub struct WorkoutSummary {
     pub id: i64,
     pub name: String,
+    /** The whole workout, its blocks back to back */
+    pub duration_ms: u64,
     /** Unix ms */
     pub imported_at: i64,
 }
@@ -28,11 +30,26 @@ pub struct SelectedWorkout {
     pub blocks: Vec<BlockDto>,
 }
 
+/**
+ * A library workout with its blocks, to look at without selecting it. `WorkoutDetail` in
+ * src/workout/workoutLibrary.models.ts.
+ */
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkoutDetail {
+    pub id: i64,
+    pub name: String,
+    /** The whole workout, its blocks back to back */
+    pub duration_ms: u64,
+    pub blocks: Vec<BlockDto>,
+}
+
 impl From<LibraryEntry> for WorkoutSummary {
     fn from(entry: LibraryEntry) -> WorkoutSummary {
         WorkoutSummary {
             id: entry.id.0,
             name: entry.name,
+            duration_ms: entry.duration_ms,
             imported_at: entry.imported_at,
         }
     }
@@ -43,6 +60,17 @@ impl From<LibraryWorkout> for SelectedWorkout {
         SelectedWorkout {
             id: workout.entry.id.0,
             name: workout.entry.name,
+            blocks: workout.blocks.iter().map(BlockDto::from).collect(),
+        }
+    }
+}
+
+impl From<LibraryWorkout> for WorkoutDetail {
+    fn from(workout: LibraryWorkout) -> WorkoutDetail {
+        WorkoutDetail {
+            id: workout.entry.id.0,
+            name: workout.entry.name,
+            duration_ms: workout.entry.duration_ms,
             blocks: workout.blocks.iter().map(BlockDto::from).collect(),
         }
     }
@@ -59,12 +87,18 @@ mod tests {
         let summary = WorkoutSummary {
             id: 3,
             name: "Sweet spot".into(),
+            duration_ms: 3_150_000,
             imported_at: 1_761_475_200_000,
         };
 
         assert_eq!(
             serde_json::to_value(summary).unwrap(),
-            serde_json::json!({ "id": 3, "name": "Sweet spot", "importedAt": 1_761_475_200_000_i64 })
+            serde_json::json!({
+                "id": 3,
+                "name": "Sweet spot",
+                "durationMs": 3_150_000,
+                "importedAt": 1_761_475_200_000_i64
+            })
         );
     }
 
@@ -83,6 +117,28 @@ mod tests {
             serde_json::json!({
                 "id": 3,
                 "name": "Short",
+                "blocks": [{ "type": "freeRide", "duration_ms": 60_000 }]
+            })
+        );
+    }
+
+    #[test]
+    fn a_detail_has_the_duration_and_the_blocks() {
+        let detail = WorkoutDetail {
+            id: 3,
+            name: "Short".into(),
+            duration_ms: 60_000,
+            blocks: vec![BlockDto::from(&Block::FreeRide {
+                duration_ms: 60_000,
+            })],
+        };
+
+        assert_eq!(
+            serde_json::to_value(detail).unwrap(),
+            serde_json::json!({
+                "id": 3,
+                "name": "Short",
+                "durationMs": 60_000,
                 "blocks": [{ "type": "freeRide", "duration_ms": 60_000 }]
             })
         );

@@ -1,5 +1,4 @@
 import { Box, Button, Flex, Heading, Stack, StackSeparator, Text } from '@chakra-ui/react';
-import { open } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { errorMessage, showError } from '@/errors';
@@ -8,7 +7,7 @@ import { asWorkoutBlock } from './workoutBlocks.models';
 import { Block } from './WorkoutBlocks';
 import { WorkoutLibraryList } from './WorkoutLibraryList';
 import { SelectedWorkout, WorkoutSummary } from './workoutLibrary.models';
-import { useImportWorkout, useSelectWorkout, useWorkouts } from './useWorkoutLibrary';
+import { useImportWorkoutFile, useSelectWorkout, useWorkouts } from './useWorkoutLibrary';
 
 export type WorkoutSelectionProps = {
   onIsValidChanged: (isValid: boolean) => void;
@@ -22,7 +21,6 @@ export type WorkoutSelectionProps = {
 export const WorkoutSelection = ({ onIsValidChanged }: WorkoutSelectionProps) => {
   const [selected, setSelected] = useState<SelectedWorkout | null>(null);
   const workouts = useWorkouts();
-  const importWorkout = useImportWorkout();
   const selectWorkout = useSelectWorkout();
   const selectPlannedWorkout = useSelectPlannedWorkout();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -63,26 +61,9 @@ export const WorkoutSelection = ({ onIsValidChanged }: WorkoutSelectionProps) =>
     }
   }, [planId, workoutId, setSearchParams, selectPlannedWorkout.mutate, onSelected, select]);
 
-  const importWorkoutFile = useCallback(async () => {
-    const file = await open({
-      title: 'Import a workout',
-      multiple: false,
-      filters: [
-        {
-          name: 'Workout',
-          extensions: ['zwo'],
-        },
-      ],
-    });
-    if (file === null) {
-      return;
-    }
-
-    importWorkout.mutate(file, {
-      onSuccess: (workout) => select(workout.id),
-      onError: (e) => showError('Failed to import the workout', e),
-    });
-  }, [importWorkout.mutate, select]);
+  const importWorkout = useImportWorkoutFile(
+    useCallback((workout: WorkoutSummary) => select(workout.id), [select])
+  );
 
   const onDeleted = useCallback(
     (workout: WorkoutSummary) => {
@@ -116,7 +97,7 @@ export const WorkoutSelection = ({ onIsValidChanged }: WorkoutSelectionProps) =>
           />
         )}
         <Box>
-          <Button size="md" onClick={importWorkoutFile} loading={importWorkout.isPending}>
+          <Button size="md" onClick={importWorkout.importFile} loading={importWorkout.isPending}>
             Import workout file
           </Button>
         </Box>

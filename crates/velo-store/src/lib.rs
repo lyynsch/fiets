@@ -128,6 +128,7 @@ mod tests {
         assert_eq!(store.profiles.get().await.unwrap().unwrap().name, "Lyn");
         let workouts = store.library.list().await.unwrap();
         assert_eq!(workouts.len(), 1);
+        assert_eq!(workouts[0].duration_ms, i64::MAX as u64, "its last block never ends");
         assert_eq!(store.library.get(workouts[0].id).await.unwrap().blocks.len(), 6);
         let history = store.history.list().await.unwrap();
         assert_eq!(history.len(), 1);
