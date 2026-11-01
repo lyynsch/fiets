@@ -1,5 +1,7 @@
 use rusqlite::{params, OptionalExtension, Row};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
+use velo_workout::validation::validate_blocks;
 use velo_workout::workout_parser::{Block, Workout};
 
 use crate::codec::{block::BlocksCodec, Codec};
@@ -8,9 +10,9 @@ use crate::error::StoreError;
 use crate::retry::RetryPolicy;
 
 /**
- * The workouts the rider can choose from. Each imported file is kept once, recognized by its
- * bytes (`source_hash`), so importing it again returns the workout that is already there, with
- * its current name.
+ * The workouts the rider can choose from: imported from files, or made in the editor. Each
+ * imported file is kept once, recognized by its bytes (`source_hash`), so importing it again
+ * returns the workout that is already there, with its current name and blocks.
  */
 #[derive(Clone)]
 pub struct WorkoutLibrary {
@@ -95,6 +97,91 @@ impl WorkoutLibrary {
     }
 
     /**
+     * Adds a workout made in the editor. Its name is trimmed and mustn't be empty, and its
+     * blocks must pass `validate_blocks`. Repeating the call (a retry) can't add it twice.
+     */
+    pub async fn create(&self, workout: &Workout) -> Result<LibraryEntry, StoreError> {
+        let created_key = Uuid::new_v4().to_string();
+        let Edited {
+            name,
+            blocks,
+            duration_ms,
+        } = Edited::of(workout)?;
+        let imported_at = unix_ms_now();
+
+        self.database
+            .write(RetryPolicy::Interactive, move |tx| {
+                tx.execute(
+                    "INSERT INTO workouts
+                       (name, created_key, format_version, blocks, duration_ms, imported_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT (created_key) DO NOTHING",
+                    params![
+                        name,
+                        created_key,
+                        BlocksCodec::CURRENT,
+                        blocks,
+                        duration_ms,
+                        imported_at
+                    ],
+                )?;
+                let entry = tx.query_row(
+                    &format!("SELECT {ENTRY_COLUMNS} FROM workouts WHERE created_key = ?1"),
+                    [&created_key],
+                    entry_from_row,
+                )?;
+                Ok(entry)
+            })
+            .await
+    }
+
+    /**
+     * Replaces the workout's name and blocks, under the same rules as `create`. Its plans ride
+     * the new blocks; its completed workouts keep the workout as it was ridden. An imported
+     * workout is no longer its file's: it becomes one made in the editor, so importing the file
+     * again adds it as a new workout. (A rename keeps the link.)
+     */
+    pub async fn update(
+        &self,
+        id: WorkoutId,
+        workout: &Workout,
+    ) -> Result<LibraryEntry, StoreError> {
+        let Edited {
+            name,
+            blocks,
+            duration_ms,
+        } = Edited::of(workout)?;
+        // Made before the job, so a retry sets the same key.
+        let created_key = Uuid::new_v4().to_string();
+
+        self.database
+            .write(RetryPolicy::Interactive, move |tx| {
+                let entry = tx
+                    .query_row(
+                        &format!(
+                            "UPDATE workouts
+                             SET name = ?1, format_version = ?2, blocks = ?3, duration_ms = ?4,
+                                 source_hash = NULL,
+                                 created_key = coalesce(created_key, ?5)
+                             WHERE id = ?6 RETURNING {ENTRY_COLUMNS}"
+                        ),
+                        params![
+                            name,
+                            BlocksCodec::CURRENT,
+                            blocks,
+                            duration_ms,
+                            created_key,
+                            id.0
+                        ],
+                        entry_from_row,
+                    )
+                    .optional()?;
+                entry.ok_or(StoreError::WorkoutNotFound(id.0))
+            })
+            .await
+    }
+
+    /**
      * Every workout in the library, by name.
      */
     pub async fn list(&self) -> Result<Vec<LibraryEntry>, StoreError> {
@@ -170,6 +257,31 @@ impl WorkoutLibrary {
                 Ok(())
             })
             .await
+    }
+}
+
+/**
+ * A workout from the editor, checked and encoded for its row.
+ */
+struct Edited {
+    name: String,
+    blocks: String,
+    duration_ms: i64,
+}
+
+impl Edited {
+    fn of(workout: &Workout) -> Result<Edited, StoreError> {
+        let name = workout.name.trim().to_owned();
+        if name.is_empty() {
+            return Err(StoreError::EmptyName);
+        }
+        validate_blocks(&workout.blocks)?;
+        Ok(Edited {
+            name,
+            blocks: BlocksCodec::encode(&workout.blocks)?,
+            // At most a day: validate_blocks checked it.
+            duration_ms: i64::try_from(workout.duration_ms()).unwrap_or(i64::MAX),
+        })
     }
 }
 
@@ -260,6 +372,7 @@ mod tests {
             name: "Endless".into(),
             blocks: vec![Block::FreeRide {
                 duration_ms: u64::MAX,
+                cadence: None,
             }],
         };
 
@@ -368,6 +481,7 @@ mod tests {
             blocks: vec![Block::SteadyState {
                 duration_ms: 1_000,
                 power: f64::NAN,
+                cadence: None,
             }],
         };
 
@@ -387,6 +501,115 @@ mod tests {
 
         assert!(error.to_string().contains("format version 2"), "{error}");
         assert_eq!(library.list().await.unwrap(), vec![entry]);
+    }
+
+    #[tokio::test]
+    async fn creates_a_workout_made_in_the_editor() {
+        let (_dir, library) = library();
+        let mut workout = editor_workout();
+        workout.name = "  Over-unders ".into();
+
+        let entry = library.create(&workout).await.unwrap();
+        let stored = library.get(entry.id).await.unwrap();
+
+        assert_eq!(entry.name, "Over-unders");
+        assert_eq!(entry.duration_ms, 960_000);
+        assert_eq!(stored.blocks, workout.blocks);
+        assert_eq!(library.list().await.unwrap(), vec![entry]);
+    }
+
+    #[tokio::test]
+    async fn the_same_workout_made_twice_is_two_workouts() {
+        let (_dir, library) = library();
+
+        let first = library.create(&editor_workout()).await.unwrap();
+        let second = library.create(&editor_workout()).await.unwrap();
+
+        assert_ne!(first.id, second.id);
+        assert_eq!(library.list().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_workout_is_not_created_or_updated() {
+        let (_dir, library) = library();
+        let entry = library.create(&editor_workout()).await.unwrap();
+        let empty = Workout {
+            name: "Empty".into(),
+            blocks: vec![],
+        };
+        let unnamed = Workout {
+            name: " ".into(),
+            ..editor_workout()
+        };
+
+        let create = library.create(&empty).await.unwrap_err();
+        let update = library.update(entry.id, &empty).await.unwrap_err();
+        let rename = library.update(entry.id, &unnamed).await.unwrap_err();
+
+        assert!(matches!(create, StoreError::InvalidWorkout(_)), "{create}");
+        assert_eq!(update.to_string(), "A workout needs at least one block.");
+        assert!(matches!(rename, StoreError::EmptyName), "{rename}");
+        assert_eq!(library.list().await.unwrap(), vec![entry]);
+    }
+
+    #[tokio::test]
+    async fn updates_a_workouts_name_and_blocks() {
+        let (_dir, library) = library();
+        let entry = library.import(SOURCE, &sweet_spot()).await.unwrap();
+
+        let updated = library.update(entry.id, &editor_workout()).await.unwrap();
+        let stored = library.get(entry.id).await.unwrap();
+
+        assert_eq!(updated.id, entry.id);
+        assert_eq!(updated.name, "Over-unders");
+        assert_eq!(updated.duration_ms, 960_000);
+        assert_eq!(updated.imported_at, entry.imported_at);
+        assert_eq!(stored.blocks, editor_workout().blocks);
+    }
+
+    #[tokio::test]
+    async fn an_edited_import_is_no_longer_its_files_so_importing_it_again_adds_a_copy() {
+        let (_dir, library) = library();
+        let entry = library.import(SOURCE, &sweet_spot()).await.unwrap();
+        let edited = library.update(entry.id, &editor_workout()).await.unwrap();
+
+        let again = library.import(SOURCE, &sweet_spot()).await.unwrap();
+        let once_more = library.import(SOURCE, &sweet_spot()).await.unwrap();
+
+        assert_ne!(again.id, edited.id);
+        assert_eq!(again.name, "Sweet spot");
+        assert_eq!(
+            library.get(again.id).await.unwrap().blocks,
+            sweet_spot().blocks
+        );
+        assert_eq!(once_more, again, "the copy is the file's now");
+        assert_eq!(library.list().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn editing_a_workout_twice_keeps_it_one_workout() {
+        let (_dir, library) = library();
+        let entry = library.create(&editor_workout()).await.unwrap();
+        let mut changed = editor_workout();
+        changed.name = "Over-unders 2".into();
+
+        library.update(entry.id, &changed).await.unwrap();
+        let again = library.update(entry.id, &changed).await.unwrap();
+
+        assert_eq!(again.id, entry.id);
+        assert_eq!(library.list().await.unwrap(), vec![again]);
+    }
+
+    #[tokio::test]
+    async fn updating_a_missing_workout_is_not_found() {
+        let (_dir, library) = library();
+
+        let error = library
+            .update(WorkoutId(42), &editor_workout())
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, StoreError::WorkoutNotFound(42)), "{error}");
     }
 
     #[test]
@@ -413,6 +636,7 @@ mod tests {
                     duration_ms: 600_000,
                     power_low: 0.4,
                     power_high: 0.75,
+                    cadence: None,
                 },
                 Block::Interval {
                     repeat: 3,
@@ -420,9 +644,40 @@ mod tests {
                     on_duration_ms: 600_000,
                     off_power: 0.5,
                     off_duration_ms: 300_000,
+                    on_cadence: None,
+                    off_cadence: None,
                 },
                 Block::FreeRide {
                     duration_ms: 300_000,
+                    cadence: None,
+                },
+            ],
+        }
+    }
+
+    /** 16 minutes: 2 × (3 min at 95 %, 1 min at 105 % at 100 rpm), then 8 min free */
+    fn editor_workout() -> Workout {
+        Workout {
+            name: "Over-unders".into(),
+            blocks: vec![
+                Block::Repeat {
+                    repeat: 2,
+                    blocks: vec![
+                        Block::SteadyState {
+                            duration_ms: 180_000,
+                            power: 0.95,
+                            cadence: None,
+                        },
+                        Block::SteadyState {
+                            duration_ms: 60_000,
+                            power: 1.05,
+                            cadence: Some(100),
+                        },
+                    ],
+                },
+                Block::FreeRide {
+                    duration_ms: 480_000,
+                    cadence: None,
                 },
             ],
         }

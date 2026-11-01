@@ -85,11 +85,13 @@ CREATE TABLE user_profile (
 CREATE TABLE workouts (                                -- available workouts
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL,                                  -- can be renamed
-  source_hash TEXT NOT NULL UNIQUE,                    -- SHA-256 of the imported file: importing it again does nothing
+  source_hash TEXT UNIQUE,                             -- SHA-256 of the imported file: importing it again does nothing
+  created_key TEXT UNIQUE,                             -- or, made or changed in the editor, a UUID made before the write: a retry can't duplicate
   format_version INTEGER NOT NULL,
-  blocks TEXT NOT NULL,                                -- versioned JSON: Vec<Block>
+  blocks TEXT NOT NULL,                                -- versioned JSON: Vec<Block>, changed by the editor
   duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0), -- the blocks' total: the list never decodes JSON
-  imported_at INTEGER NOT NULL
+  imported_at INTEGER NOT NULL,                        -- unix ms, when it came into the library
+  CHECK ((source_hash IS NULL) <> (created_key IS NULL))
 );
 
 CREATE TABLE planned_workouts (                        -- when the rider means to ride which workout
@@ -281,6 +283,28 @@ mod tests {
         insert("heart_rate_monitor").unwrap();
         assert!(constraint_code(insert("trainer")).is_some());
         assert!(constraint_code(insert("power_meter")).is_some());
+    }
+
+    #[test]
+    fn a_workout_is_either_imported_or_made_in_the_editor() {
+        let connection = created();
+        let insert = |source_hash: Option<&str>, created_key: Option<&str>| {
+            connection.execute(
+                "INSERT INTO workouts
+                   (name, source_hash, created_key, format_version, blocks, duration_ms, imported_at)
+                 VALUES ('W', ?1, ?2, 1, '[]', 0, 0)",
+                rusqlite::params![source_hash, created_key],
+            )
+        };
+
+        insert(Some("hash"), None).unwrap();
+        insert(None, Some("key")).unwrap();
+        assert!(constraint_code(insert(None, None)).is_some());
+        assert!(constraint_code(insert(Some("other"), Some("other"))).is_some());
+        assert!(
+            constraint_code(insert(None, Some("key"))).is_some(),
+            "the key is unique"
+        );
     }
 
     #[test]

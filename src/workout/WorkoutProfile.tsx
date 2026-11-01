@@ -1,7 +1,7 @@
 import { Box, BoxProps } from '@chakra-ui/react';
 import { useMemo } from 'react';
 import { WorkoutBlock } from './workoutBlocks.models';
-import { profileShapes, zonePalette } from './workoutProfile.models';
+import { profileShapes, zoneColor, tokenVar } from './workoutProfile.models';
 
 interface WorkoutProfileProps extends Omit<BoxProps, 'children'> {
   blocks: WorkoutBlock[];
@@ -32,7 +32,7 @@ export const WorkoutProfile = ({ blocks, ...boxProps }: WorkoutProfileProps) => 
             const [x0, x1] = [shape.startMs, shape.startMs + shape.durationMs];
             const color = shape.free
               ? 'var(--chakra-colors-gray-muted)'
-              : `var(--chakra-colors-${zonePalette((shape.from + shape.to) / 2)}-solid)`;
+              : tokenVar(zoneColor((shape.from + shape.to) / 2));
             return (
               <polygon
                 key={i}

@@ -11,8 +11,9 @@ import {
   Stack,
   Text,
 } from '@chakra-ui/react';
-import { ComponentProps, ReactNode, useCallback, useMemo, useState } from 'react';
-import { LuClock, LuLayoutGrid, LuLibrary, LuList, LuUpload } from 'react-icons/lu';
+import { ComponentProps, ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { LuClock, LuLayoutGrid, LuLibrary, LuList, LuPlus, LuUpload } from 'react-icons/lu';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PlanDialog } from '@/calendar/PlanDialog';
 import { formatDuration } from '@/calendar/calendar.models';
 import { errorMessage } from '@/errors';
@@ -33,12 +34,24 @@ const CARD_MIN_WIDTH = '15rem';
 
 /**
  * The workouts in the library, by name, as cards or a list: each one's name, duration and power
- * profile. Open one for its blocks, to ride, plan, rename or delete it; import a workout file.
+ * profile. Open one for its blocks, to ride, plan, edit, rename or delete it; make a new one or
+ * import a workout file. `/library?workout=<id>` opens that workout (where the editor returns).
  */
 export const LibraryPage = () => {
   const workouts = useWorkouts();
   const [view, setView] = useStoredState<View>('velo.library.view', 'grid', isView);
-  const [openId, setOpenId] = useState<number | null>(null);
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [openId, setOpenId] = useState<number | null>(() => {
+    const id = searchParams.get('workout');
+    return id === null ? null : Number(id);
+  });
+  useEffect(() => {
+    // Once: a reload doesn't open it again.
+    if (searchParams.has('workout')) {
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
   const [planWorkoutId, setPlanWorkoutId] = useState<number | null>(null);
   const importWorkout = useImportWorkoutFile(
     useCallback((workout: WorkoutSummary) => setOpenId(workout.id), [])
@@ -58,8 +71,15 @@ export const LibraryPage = () => {
           ]}
         />
       </SegmentGroup.Root>
-      <Button size="sm" onClick={importWorkout.importFile} loading={importWorkout.isPending}>
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={importWorkout.importFile}
+        loading={importWorkout.isPending}>
         <LuUpload /> Import
+      </Button>
+      <Button size="sm" onClick={() => navigate('/library/new')}>
+        <LuPlus /> New workout
       </Button>
     </HStack>
   );
@@ -216,7 +236,7 @@ const EmptyLibrary = () => (
       </EmptyState.Indicator>
       <EmptyState.Title>No workouts yet</EmptyState.Title>
       <EmptyState.Description>
-        Import a workout file (.zwo) to start your library.
+        Make a workout with New workout, or import a workout file (.zwo).
       </EmptyState.Description>
     </EmptyState.Content>
   </EmptyState.Root>

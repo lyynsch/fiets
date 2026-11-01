@@ -1,0 +1,280 @@
+import {
+  RepeatGroup,
+  WorkoutBlock,
+  WorkoutStep,
+  WorkoutStepType,
+  totalDuration,
+} from '@/workout/workoutBlocks.models';
+
+/**
+ * The workout as the editor changes it: each block with a `key` that stays while it moves, for
+ * React. `toBlocks` drops the keys again.
+ */
+export type DraftStep = WorkoutStep & { key: string };
+export type DraftGroup = Omit<RepeatGroup, 'blocks'> & { key: string; blocks: DraftStep[] };
+export type DraftBlock = DraftStep | DraftGroup;
+
+export interface WorkoutDraft {
+  name: string;
+  blocks: DraftBlock[];
+}
+
+/** What the backend accepts (`velo_workout::validation`), so a save that passes here goes through */
+export const MAX_POWER = 10;
+export const CADENCE_MIN = 20;
+export const CADENCE_MAX = 200;
+export const MAX_REPEAT = 255;
+export const MAX_DURATION_MS = 24 * 60 * 60 * 1000;
+
+const MINUTE = 60_000;
+
+let nextKey = 0;
+const newKey = () => `block-${nextKey++}`;
+
+export const STEP_TYPES: { type: WorkoutStepType; label: string }[] = [
+  { type: 'steadyState', label: 'Steady' },
+  { type: 'ramp', label: 'Ramp' },
+  { type: 'interval', label: 'Intervals' },
+  { type: 'freeRide', label: 'Free ride' },
+];
+
+/** A new block of the type, as a starting point */
+export const newStep = (type: WorkoutStepType): DraftStep => {
+  const key = newKey();
+  switch (type) {
+    case 'steadyState':
+      return { key, type, duration: 5 * MINUTE, power: 0.6, cadence: null };
+    case 'ramp':
+      return { key, type, duration: 10 * MINUTE, powerLow: 0.4, powerHigh: 0.75, cadence: null };
+    case 'interval':
+      return {
+        key,
+        type,
+        repeat: 5,
+        onDuration: MINUTE,
+        onPower: 1.1,
+        onCadence: null,
+        offDuration: MINUTE,
+        offPower: 0.5,
+        offCadence: null,
+      };
+    case 'freeRide':
+      return { key, type, duration: 5 * MINUTE, cadence: null };
+  }
+};
+
+/** A new repeat group: 3 × (3 min at 90 %, 2 min at 55 %) */
+export const newGroup = (): DraftGroup => ({
+  key: newKey(),
+  type: 'repeat',
+  repeat: 3,
+  blocks: [
+    { key: newKey(), type: 'steadyState', duration: 3 * MINUTE, power: 0.9, cadence: null },
+    { key: newKey(), type: 'steadyState', duration: 2 * MINUTE, power: 0.55, cadence: null },
+  ],
+});
+
+/**
+ * The block as another type, keeping what carries over: its key, duration, power and cadence.
+ * Intervals become one block lasting as long as all their repeats, at their on power.
+ */
+export const changeType = (step: DraftStep, type: WorkoutStepType): DraftStep => {
+  if (step.type === type) {
+    return step;
+  }
+  const { key } = step;
+  const base =
+    step.type === 'interval'
+      ? {
+          duration: step.repeat * (step.onDuration + step.offDuration),
+          power: step.onPower,
+          cadence: step.onCadence,
+        }
+      : step.type === 'ramp'
+        ? { duration: step.duration, power: step.powerHigh, cadence: step.cadence }
+        : step.type === 'steadyState'
+          ? { duration: step.duration, power: step.power, cadence: step.cadence }
+          : { duration: step.duration, power: 0.6, cadence: step.cadence };
+  switch (type) {
+    case 'steadyState':
+      return { key, type, duration: base.duration, power: base.power, cadence: base.cadence };
+    case 'ramp':
+      return {
+        key,
+        type,
+        duration: base.duration,
+        powerLow: Math.min(base.power, 0.5),
+        powerHigh: base.power,
+        cadence: base.cadence,
+      };
+    case 'interval':
+      return {
+        key,
+        type,
+        repeat: 5,
+        onDuration: MINUTE,
+        onPower: base.power,
+        onCadence: base.cadence,
+        offDuration: MINUTE,
+        offPower: 0.5,
+        offCadence: null,
+      };
+    case 'freeRide':
+      return { key, type, duration: base.duration, cadence: base.cadence };
+  }
+};
+
+/** The draft of a stored workout's blocks */
+export const toDraftBlocks = (blocks: WorkoutBlock[]): DraftBlock[] =>
+  blocks.map((block) =>
+    block.type === 'repeat'
+      ? {
+          ...block,
+          key: newKey(),
+          blocks: block.blocks.map((step) => ({ ...step, key: newKey() })),
+        }
+      : { ...block, key: newKey() }
+  );
+
+/** The blocks to save, without the keys */
+export const toBlocks = (blocks: DraftBlock[]): WorkoutBlock[] =>
+  blocks.map((block) =>
+    block.type === 'repeat'
+      ? { type: 'repeat', repeat: block.repeat, blocks: toBlocks(block.blocks) as WorkoutStep[] }
+      : withoutKey(block)
+  );
+
+const withoutKey = (step: DraftStep): WorkoutStep => {
+  const copy: Partial<DraftStep> = { ...step };
+  delete copy.key;
+  return copy as WorkoutStep;
+};
+
+/** The list with the item at `index` moved by `delta` places; unchanged at either end */
+export const move = <T>(items: T[], index: number, delta: number): T[] => {
+  const target = index + delta;
+  if (target < 0 || target >= items.length) {
+    return items;
+  }
+  const moved = [...items];
+  const [item] = moved.splice(index, 1);
+  moved.splice(target, 0, item);
+  return moved;
+};
+
+export const replaceAt = <T>(items: T[], index: number, item: T): T[] =>
+  items.map((existing, i) => (i === index ? item : existing));
+
+export const removeAt = <T>(items: T[], index: number): T[] => items.filter((_, i) => i !== index);
+
+/** What is wrong with a draft: the name, the whole workout, and each block by key */
+export interface DraftProblems {
+  name?: string;
+  workout?: string;
+  blocks: Record<string, string>;
+}
+
+export const hasProblems = (problems: DraftProblems): boolean =>
+  problems.name !== undefined ||
+  problems.workout !== undefined ||
+  Object.keys(problems.blocks).length > 0;
+
+const isDuration = (ms: number) => Number.isFinite(ms) && ms > 0;
+const isPower = (power: number) => Number.isFinite(power) && power >= 0 && power <= MAX_POWER;
+const isCadence = (rpm: number | null) =>
+  rpm === null || (Number.isInteger(rpm) && rpm >= CADENCE_MIN && rpm <= CADENCE_MAX);
+const isRepeat = (repeat: number) =>
+  Number.isInteger(repeat) && repeat >= 1 && repeat <= MAX_REPEAT;
+
+const stepProblem = (step: DraftStep): string | undefined => {
+  const durations =
+    step.type === 'interval' ? [step.onDuration, step.offDuration] : [step.duration];
+  const powers =
+    step.type === 'interval'
+      ? [step.onPower, step.offPower]
+      : step.type === 'ramp'
+        ? [step.powerLow, step.powerHigh]
+        : step.type === 'steadyState'
+          ? [step.power]
+          : [];
+  const cadences = step.type === 'interval' ? [step.onCadence, step.offCadence] : [step.cadence];
+  if (step.type === 'interval' && !isRepeat(step.repeat)) {
+    return `Repeat 1 to ${MAX_REPEAT} times.`;
+  }
+  if (!durations.every(isDuration)) {
+    return 'Give it a duration.';
+  }
+  if (!powers.every(isPower)) {
+    return `A power is from 0 to ${MAX_POWER * 100} % of FTP.`;
+  }
+  if (!cadences.every(isCadence)) {
+    return `A cadence target is from ${CADENCE_MIN} to ${CADENCE_MAX} rpm.`;
+  }
+  return undefined;
+};
+
+/** The same rules as `validate_blocks` in the backend, plus a name */
+export const draftProblems = (draft: WorkoutDraft): DraftProblems => {
+  const problems: DraftProblems = { blocks: {} };
+  if (draft.name.trim() === '') {
+    problems.name = 'Give the workout a name.';
+  }
+  const check = (block: DraftBlock) => {
+    if (block.type === 'repeat') {
+      if (!isRepeat(block.repeat)) {
+        problems.blocks[block.key] = `Repeat 1 to ${MAX_REPEAT} times.`;
+      } else if (block.blocks.length === 0) {
+        problems.blocks[block.key] = 'Add a block to repeat.';
+      }
+      block.blocks.forEach(check);
+      return;
+    }
+    const problem = stepProblem(block);
+    if (problem !== undefined) {
+      problems.blocks[block.key] = problem;
+    }
+  };
+  draft.blocks.forEach(check);
+  if (draft.blocks.length === 0) {
+    problems.workout = 'Add at least one block.';
+  } else if (totalDuration(toBlocks(draft.blocks)) > MAX_DURATION_MS) {
+    problems.workout = 'A workout lasts 24 hours at most.';
+  }
+  return problems;
+};
+
+/** Whether two drafts would save the same workout */
+export const sameDraft = (a: WorkoutDraft, b: WorkoutDraft): boolean =>
+  a.name.trim() === b.name.trim() &&
+  JSON.stringify(toBlocks(a.blocks)) === JSON.stringify(toBlocks(b.blocks));
+
+/**
+ * A duration as typed: "h:mm:ss", "m:ss", or whole minutes ("5"). Null when it can't be read.
+ */
+export const parseDuration = (text: string): number | null => {
+  const trimmed = text.trim();
+  if (/^\d+$/.test(trimmed)) {
+    return Number(trimmed) * MINUTE;
+  }
+  const parts = trimmed.split(':');
+  if (parts.length < 2 || parts.length > 3 || !parts.every((part) => /^\d+$/.test(part))) {
+    return null;
+  }
+  const numbers = parts.map(Number);
+  const [h, m, s] = numbers.length === 3 ? numbers : [0, ...numbers];
+  if (s >= 60 || (numbers.length === 3 && m >= 60)) {
+    return null;
+  }
+  return ((h * 60 + m) * 60 + s) * 1000;
+};
+
+/** How powers are typed: watts at the FTP, or % of FTP */
+export type PowerUnit = 'watts' | 'percent';
+
+/** A power (fraction of FTP) as the editor shows it */
+export const displayPower = (power: number, unit: PowerUnit, ftp: number): number =>
+  unit === 'watts' ? Math.round(power * ftp) : Math.round(power * 1000) / 10;
+
+/** A power as typed, back to a fraction of FTP */
+export const powerFromInput = (value: number, unit: PowerUnit, ftp: number): number =>
+  unit === 'watts' ? value / ftp : value / 100;

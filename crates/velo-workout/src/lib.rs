@@ -7,4 +7,5 @@ pub mod stats;
 pub mod target;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod validation;
 pub mod workout_parser;
