@@ -17,17 +17,21 @@ import { useWorkouts } from '@/workout/useWorkoutLibrary';
 interface PlanDialogProps {
   /** The day the form starts with; null: closed */
   day: number | null;
+  /** The library workout the form starts with, if any */
+  workoutId?: number;
   onClose: () => void;
 }
 
 /** Plans a library workout for a day. */
-export const PlanDialog = ({ day, onClose }: PlanDialogProps) => (
+export const PlanDialog = ({ day, workoutId, onClose }: PlanDialogProps) => (
   <Dialog.Root open={day !== null} onOpenChange={(e) => !e.open && onClose()}>
     <Portal>
       <Dialog.Backdrop />
       <Dialog.Positioner>
         <Dialog.Content>
-          {day !== null && <PlanForm key={day} initialDay={day} onDone={onClose} />}
+          {day !== null && (
+            <PlanForm key={day} initialDay={day} initialWorkoutId={workoutId} onDone={onClose} />
+          )}
           <Dialog.CloseTrigger asChild>
             <CloseButton size="sm" />
           </Dialog.CloseTrigger>
@@ -37,10 +41,16 @@ export const PlanDialog = ({ day, onClose }: PlanDialogProps) => (
   </Dialog.Root>
 );
 
-const PlanForm = ({ initialDay, onDone }: { initialDay: number; onDone: () => void }) => {
+interface PlanFormProps {
+  initialDay: number;
+  initialWorkoutId: number | undefined;
+  onDone: () => void;
+}
+
+const PlanForm = ({ initialDay, initialWorkoutId, onDone }: PlanFormProps) => {
   const workouts = useWorkouts();
   const planWorkout = usePlanWorkout();
-  const [workoutId, setWorkoutId] = useState('');
+  const [workoutId, setWorkoutId] = useState(initialWorkoutId?.toString() ?? '');
   const [day, setDay] = useState(() => toDateInput(initialDay));
   const [note, setNote] = useState('');
   const plannedFor = useMemo(() => fromDateInput(day), [day]);
@@ -84,7 +94,7 @@ const PlanForm = ({ initialDay, onDone }: { initialDay: number; onDone: () => vo
               <NativeSelect.Indicator />
             </NativeSelect.Root>
             {workouts.data?.length === 0 && (
-              <Field.HelperText>Import a workout on the Workout page first.</Field.HelperText>
+              <Field.HelperText>Import a workout in the library first.</Field.HelperText>
             )}
           </Field.Root>
           <Field.Root required invalid={plannedFor === null}>

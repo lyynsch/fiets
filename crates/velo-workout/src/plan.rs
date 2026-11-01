@@ -380,7 +380,7 @@ mod tests {
         ) {
             let plan = WorkoutPlan::new(&blocks, ftp);
 
-            let expected: u64 = blocks.iter().map(duration_ms).sum();
+            let expected: u64 = blocks.iter().map(Block::duration_ms).sum();
             prop_assert_eq!(plan.total(), Duration::from_millis(expected));
         }
 
@@ -513,19 +513,5 @@ mod tests {
                 ),
             duration.prop_map(|duration_ms| Block::FreeRide { duration_ms }),
         ]
-    }
-
-    fn duration_ms(block: &Block) -> u64 {
-        match block {
-            Block::SteadyState { duration_ms, .. }
-            | Block::Ramp { duration_ms, .. }
-            | Block::FreeRide { duration_ms } => *duration_ms,
-            Block::Interval {
-                repeat,
-                on_duration_ms,
-                off_duration_ms,
-                ..
-            } => u64::from(*repeat) * (on_duration_ms + off_duration_ms),
-        }
     }
 }

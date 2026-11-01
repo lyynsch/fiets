@@ -88,6 +88,7 @@ CREATE TABLE workouts (                                -- available workouts
   source_hash TEXT NOT NULL UNIQUE,                    -- SHA-256 of the imported file: importing it again does nothing
   format_version INTEGER NOT NULL,
   blocks TEXT NOT NULL,                                -- versioned JSON: Vec<Block>
+  duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0), -- the blocks' total: the list never decodes JSON
   imported_at INTEGER NOT NULL
 );
 
@@ -320,8 +321,9 @@ mod tests {
         let connection = created();
         connection
             .execute_batch(
-                "INSERT INTO workouts (id, name, source_hash, format_version, blocks, imported_at)
-                 VALUES (1, 'Sweet spot', 'hash', 1, '[]', 0);
+                "INSERT INTO workouts
+                   (id, name, source_hash, format_version, blocks, duration_ms, imported_at)
+                 VALUES (1, 'Sweet spot', 'hash', 1, '[]', 0, 0);
                  INSERT INTO planned_workouts (id, plan_key, planned_for, workout_id, created_at)
                  VALUES (1, 'p1', 0, 1, 0);
                  INSERT INTO completed_workouts
