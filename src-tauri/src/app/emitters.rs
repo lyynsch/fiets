@@ -6,7 +6,7 @@ use velo_ftms::gatt::GattPeripheral;
 use crate::{
     bluetooth::discovery::DiscoveredDevice,
     ipc::{
-        device::{BluetoothDevice, BluetoothStatusDto},
+        device::{BluetoothDevice, BluetoothStatusDto, ReconnectStatusDto},
         recording::RecordingUpdate,
         ride::MeasurementEvent,
         workout::WorkoutProgressDto,
@@ -21,8 +21,8 @@ use super::{
     channels::Receivers,
     device_list::DeviceList,
     events::{
-        APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, RECORDING_UPDATE, RIDE_DATA,
-        WORKOUT_STATUS,
+        APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, RECONNECT_STATUS,
+        RECORDING_UPDATE, RIDE_DATA, WORKOUT_STATUS,
     },
     pending_errors::PendingAppErrors,
     session::connected_devices,
@@ -40,6 +40,7 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
         discovered,
         mut app_errors,
         mut bluetooth_status,
+        mut reconnect_status,
         mut recording_updates,
     } = receivers;
 
@@ -81,6 +82,16 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
             let status = BluetoothStatusDto::from(*bluetooth_status.borrow_and_update());
             if let Err(e) = bluetooth_status_handle.emit(BLUETOOTH_STATUS, status) {
                 log::error!("Failed to emit the Bluetooth status: {e}");
+            }
+        }
+    });
+
+    let reconnect_status_handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        while reconnect_status.changed().await.is_ok() {
+            let status = ReconnectStatusDto::from(&*reconnect_status.borrow_and_update());
+            if let Err(e) = reconnect_status_handle.emit(RECONNECT_STATUS, status) {
+                log::error!("Failed to emit the reconnect status: {e}");
             }
         }
     });

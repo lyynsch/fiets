@@ -53,7 +53,8 @@ src-tauri/src/
                    reconnect_trainer/_heart_rate_monitor: only into an empty slot that stays
                    unchanged), last_devices.rs (remember_device/forget_device on connect and
                    disconnect, reconnect_last_devices at startup: scans, tries each remembered
-                   device every 5 s for 2 min),
+                   device every 5 s for 2 min, reports each search to Reconnects and ends it
+                   when stopped),
                    workouts.rs (import_workout (reads the file once for the parser and the
                    library), select_workout, select_planned_workout (the plan's workout,
                    ridden for the plan), start_workout (also starts the recording),
@@ -61,23 +62,28 @@ src-tauri/src/
                    to 2 s for a connect in progress and for the recordings, then hands the
                    records still unsaved to a RecordFallback: Recovery in the app), testing.rs (the tests' FakeConnector and helpers)),
                    pending_errors.rs (PendingAppErrors: the APP_ERRORs held until the
-                   frontend listens and takes them), error.rs (AppError, serialized as
+                   frontend listens and takes them), reconnects.rs (Reconnects: the reconnect
+                   at startup per kind, searching or gave up, a watch for RECONNECT_STATUS;
+                   stop: the rider connected, disconnected or stopped it), error.rs (AppError, serialized as
                    { kind, message }), state.rs (Slot<T>;
                    begin_change/close: what the exit waits for),
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
-                   APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECORDING_UPDATE)
+                   APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECONNECT_STATUS,
+                   RECORDING_UPDATE)
   commands/        #[tauri::command]s: app_errors.rs (take_pending_app_errors), library.rs
                    (import/create/update/list/get/rename/select/delete_workout), plan.rs (plan_workout,
                    list/reschedule/delete/select_planned_workout, set_planned_workout_note),
                    history.rs (list/get/delete_completed_workout), profile.rs
                    (get/save_user_profile), device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor,
-                   get_devices_in_use: both slots' devices, connected or reconnecting), trainer.rs (POC set_target_power), workout.rs
+                   get_devices_in_use: both slots' devices, connected or reconnecting,
+                   get_reconnect_status, stop_reconnecting), trainer.rs (POC set_target_power), workout.rs
                    (start/stop/pause/resume, set_workout_intensity, get_workout_status,
                    get_live_recording)
   ipc/             every wire type (serde lives only here and in AppError), each with explicit
                    conversions from the domain type (or back, for an argument): device.rs
-                   (BluetoothDevice, DevicesInUse, DeviceKindDto, BluetoothStatusDto), ride.rs (RideData,
+                   (BluetoothDevice, DevicesInUse, ReconnectStatusDto, DeviceKindDto (also an argument),
+                   BluetoothStatusDto), ride.rs (RideData,
                    HeartRateData from a Measurement), workout.rs (WorkoutProgressDto,
                    PhaseDto, IntensityDto, BlockDto: both ways, with cadences and repeat groups), recording.rs (the live stream:
                    LiveRecording, RecordingUpdate, SeriesDto with tMs and workoutMs on every
@@ -213,9 +219,11 @@ src/
                    (drafts with keys, the backend's validation rules, duration parsing)
   device/          DevicePage: the Bluetooth status, searching while open (useDiscovery, stop/start),
                    a card per kind (DeviceSection: the device in use (connected, with its live
-                   values, or reconnecting) and the others found; connect, disconnect);
+                   values, or reconnecting), else the last run's one looked for at startup (stop
+                   looking; a note once it gave up), and the others found; connect, disconnect);
                    useDevices: DEVICES_UPDATED kept app-wide (useFollowDevices in App.tsx), as
-                   the backend sends only changes, and get_devices_in_use fetched again on each
+                   the backend sends only changes, get_devices_in_use fetched again on each,
+                   and the reconnect status (useReconnectStatus)
   workout/         workout library (useWorkoutLibrary hooks, WorkoutLibraryList: select,
                    rename, delete; import a file), WorkoutProfile (power over time by zone), WorkoutChart (the same in
                    watts with axes, for the editor), BlockList (blocks and repeat groups), FTP pre-filled

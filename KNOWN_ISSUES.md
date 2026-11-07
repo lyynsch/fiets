@@ -85,13 +85,10 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   restart, CoreBluetooth's UUID is kept per Mac, and whether a device the adapter hasn't seen
   advertising since the start is found within the scan is not checked. A device id that
   changes (a strap with a random address, an Android id) is never found, and the app scans
-  for 2 minutes in vain. Nothing tells the UI that a reconnect is in progress or gave up.
+  for 2 minutes in vain. The device page shows it as looking for the trainer "from last time",
+  and then as not found, the same as a device that is switched off.
 
 ## Frontend (PoC)
-
-- **The device page doesn't show the reconnect at startup.** While `reconnect_last_devices`
-  scans for the remembered devices, nothing is in the slots, so the page shows no device in use
-  and doesn't say that Velo is still looking (see Discovery and connecting).
 
 - **The live chart doesn't show what comes next.** `RecordingChart`
   (`src/workout/RecordingChart.tsx`) draws the power, the heart rate and the target the workout

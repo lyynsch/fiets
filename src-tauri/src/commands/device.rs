@@ -10,6 +10,7 @@ use crate::{
             AppErrorChannel, BluetoothStatusChannel, DiscoveredDeviceChannel, MeasurementChannel,
         },
         error::AppResult,
+        reconnects::Reconnects,
         session::{
             connect_heart_rate_monitor, connect_trainer, connected_devices, forget_device,
             get_or_create_discovery, get_usable_context, remember_device,
@@ -21,7 +22,9 @@ use crate::{
         device_context::{device_info, DeviceContext, DeviceInfo},
         discovery::{find_usable_devices, DeviceDiscovery, DeviceKind, DiscoveredDevice},
     },
-    ipc::device::{BluetoothDevice, BluetoothStatusDto, DevicesInUse},
+    ipc::device::{
+        BluetoothDevice, BluetoothStatusDto, DeviceKindDto, DevicesInUse, ReconnectStatusDto,
+    },
     ride::{
         connected_devices::ConnectedDevice, heart_rate_monitor::HeartRateMonitor, trainer::Trainer,
         workout::WorkoutState,
@@ -147,6 +150,30 @@ async fn in_use(kind: DeviceKind, peripheral: &Peripheral, is_connected: bool) -
 }
 
 /**
+ * The reconnect at startup of the last run's devices: which one each kind looks for, and
+ * whether it gave up. RECONNECT_STATUS sends each change.
+ */
+#[tauri::command(async)]
+pub async fn get_reconnect_status(
+    reconnects: State<'_, Reconnects>,
+) -> AppResult<ReconnectStatusDto> {
+    Ok(ReconnectStatusDto::from(&reconnects.status()))
+}
+
+/**
+ * Stops connecting the last run's device of `kind` again, and forgets that it gave up. A
+ * connect already under way still finishes. The next start looks for it again.
+ */
+#[tauri::command(async)]
+pub async fn stop_reconnecting(
+    kind: DeviceKindDto,
+    reconnects: State<'_, Reconnects>,
+) -> AppResult<()> {
+    reconnects.stop(kind.into());
+    Ok(())
+}
+
+/**
  * Connect to a device by its id (`BluetoothDevice::id`) and set it up as the trainer, replacing
  * the old one. The next start connects it again.
  */
@@ -165,7 +192,10 @@ pub async fn connect_to_device(
     measurements: State<'_, MeasurementChannel>,
     app_errors: State<'_, AppErrorChannel>,
     last_devices: State<'_, LastDevices>,
+    reconnects: State<'_, Reconnects>,
 ) -> AppResult<()> {
+    // The rider chose: the reconnect at startup must not undo it.
+    reconnects.stop(DeviceKind::Trainer);
     let device_context = get_usable_context(&device_context, &bluetooth_status).await?;
     connect_trainer(
         &device_id,
@@ -190,7 +220,10 @@ pub async fn disconnect_from_device(
     trainer: State<'_, Slot<Trainer>>,
     workout_state: State<'_, WorkoutState>,
     last_devices: State<'_, LastDevices>,
+    reconnects: State<'_, Reconnects>,
 ) -> AppResult<()> {
+    // The rider chose: the reconnect at startup must not undo it.
+    reconnects.stop(DeviceKind::Trainer);
     log::info!(target: &LOGGER_TARGET, "Disconnecting the trainer");
     replace_trainer(&trainer, &workout_state, None).await;
     forget_device(&last_devices, DeviceKind::Trainer).await;
@@ -204,6 +237,10 @@ pub async fn disconnect_from_device(
  * come as HEART_RATE. The next start connects it again.
  */
 #[tauri::command(async)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri passes each managed state as its own argument"
+)]
 pub async fn connect_to_heart_rate_monitor(
     device_id: String,
     device_context: State<'_, Slot<DeviceContext>>,
@@ -212,7 +249,10 @@ pub async fn connect_to_heart_rate_monitor(
     trainer: State<'_, Slot<Trainer>>,
     measurements: State<'_, MeasurementChannel>,
     last_devices: State<'_, LastDevices>,
+    reconnects: State<'_, Reconnects>,
 ) -> AppResult<()> {
+    // The rider chose: the reconnect at startup must not undo it.
+    reconnects.stop(DeviceKind::HeartRateMonitor);
     let device_context = get_usable_context(&device_context, &bluetooth_status).await?;
     connect_heart_rate_monitor(
         &device_id,
@@ -233,7 +273,10 @@ pub async fn connect_to_heart_rate_monitor(
 pub async fn disconnect_from_heart_rate_monitor(
     heart_rate_monitor: State<'_, Slot<HeartRateMonitor>>,
     last_devices: State<'_, LastDevices>,
+    reconnects: State<'_, Reconnects>,
 ) -> AppResult<()> {
+    // The rider chose: the reconnect at startup must not undo it.
+    reconnects.stop(DeviceKind::HeartRateMonitor);
     log::info!(target: &LOGGER_TARGET, "Disconnecting the heart rate monitor");
     replace_heart_rate_monitor(&heart_rate_monitor, None).await;
     forget_device(&last_devices, DeviceKind::HeartRateMonitor).await;

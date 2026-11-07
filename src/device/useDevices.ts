@@ -3,11 +3,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useState } from 'react';
 import { showError } from '@/errors';
 import { useTauriEvent } from '@/useTauriEvent';
-import { BluetoothDevice, BluetoothStatus, DevicesInUse } from './device.models';
+import { BluetoothDevice, BluetoothStatus, DevicesInUse, ReconnectStatus } from './device.models';
 
 const DEVICES_KEY = ['devices'] as const;
 const BLUETOOTH_STATUS_KEY = ['bluetoothStatus'] as const;
 const DEVICES_IN_USE_KEY = ['devicesInUse'] as const;
+const RECONNECT_STATUS_KEY = ['reconnectStatus'] as const;
 
 /**
  * The discovered devices, as the latest `devices_updated` (DEVICES_UPDATED in
@@ -68,6 +69,25 @@ export const useBluetoothStatus = (): BluetoothStatus | undefined => {
     queryKey: BLUETOOTH_STATUS_KEY,
     queryFn: () => invoke<BluetoothStatus>('get_bluetooth_status'),
   }).data;
+};
+
+const NO_RECONNECTS: ReconnectStatus = { trainer: null, heartRateMonitor: null };
+
+/**
+ * The reconnect at startup of the last run's devices (`get_reconnect_status`), and each change
+ * of it while mounted (`reconnect_status`, RECONNECT_STATUS). None until loaded.
+ */
+export const useReconnectStatus = (): ReconnectStatus => {
+  const queryClient = useQueryClient();
+  useTauriEvent<ReconnectStatus>('reconnect_status', (status) =>
+    queryClient.setQueryData<ReconnectStatus>(RECONNECT_STATUS_KEY, status)
+  );
+  return (
+    useQuery({
+      queryKey: RECONNECT_STATUS_KEY,
+      queryFn: () => invoke<ReconnectStatus>('get_reconnect_status'),
+    }).data ?? NO_RECONNECTS
+  );
 };
 
 export type ScanState = 'stopped' | 'starting' | 'scanning';

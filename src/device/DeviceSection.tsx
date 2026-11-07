@@ -1,5 +1,7 @@
 import {
+  Alert,
   Badge,
+  CloseButton,
   Button,
   Card,
   EmptyState,
@@ -55,6 +57,10 @@ interface DeviceSectionProps {
   disconnecting: boolean;
   onConnect: (device: BluetoothDevice) => void;
   onDisconnect: (kind: DeviceKind) => void;
+  /** The last run's device of `kind` wasn't found at startup, and none is in use */
+  gaveUp: boolean;
+  /** Stops looking for the last run's device, or dismisses that it wasn't found */
+  onStopReconnecting: (kind: DeviceKind) => void;
 }
 
 /**
@@ -70,6 +76,8 @@ export const DeviceSection = ({
   disconnecting,
   onConnect,
   onDisconnect,
+  gaveUp,
+  onStopReconnecting,
 }: DeviceSectionProps) => {
   const text = KIND_TEXT[kind];
 
@@ -82,7 +90,13 @@ export const DeviceSection = ({
         </HStack>
         <Card.Description>{text.description}</Card.Description>
       </Card.Header>
-      <Card.Body>
+      <Card.Body gap={4}>
+        {gaveUp && (
+          <NotFound
+            kindName={text.title.toLowerCase()}
+            onDismiss={() => onStopReconnecting(kind)}
+          />
+        )}
         {devices.length === 0 ? (
           <NoDevices text={text} scanState={scanState} canScan={canScan} />
         ) : (
@@ -98,6 +112,7 @@ export const DeviceSection = ({
                 disconnecting={disconnecting}
                 onConnect={() => onConnect(device)}
                 onDisconnect={() => onDisconnect(kind)}
+                onStopReconnecting={() => onStopReconnecting(kind)}
               />
             ))}
           </Stack>
@@ -106,6 +121,18 @@ export const DeviceSection = ({
     </Card.Root>
   );
 };
+
+/** The last run's device wasn't found at startup. */
+const NotFound = ({ kindName, onDismiss }: { kindName: string; onDismiss: () => void }) => (
+  <Alert.Root status="info" size="sm">
+    <Alert.Indicator />
+    <Alert.Content>
+      <Alert.Title>Your {kindName} from last time wasn&rsquo;t found</Alert.Title>
+      <Alert.Description>Switch it on, then connect it below.</Alert.Description>
+    </Alert.Content>
+    <CloseButton size="2xs" aria-label="Dismiss" onClick={onDismiss} />
+  </Alert.Root>
+);
 
 interface NoDevicesProps {
   text: KindText;
@@ -145,7 +172,16 @@ interface DeviceRowProps {
   disconnecting: boolean;
   onConnect: () => void;
   onDisconnect: () => void;
+  onStopReconnecting: () => void;
 }
+
+/** Each state's highlight; none for a device to connect */
+const ROW_PALETTE: Record<ListedDevice['state'], string | undefined> = {
+  connected: 'green',
+  reconnecting: 'orange',
+  searching: 'blue',
+  available: undefined,
+};
 
 const DeviceRow = ({
   device,
@@ -155,9 +191,10 @@ const DeviceRow = ({
   disconnecting,
   onConnect,
   onDisconnect,
+  onStopReconnecting,
 }: DeviceRowProps) => {
-  const inUse = state !== 'available';
-  const palette = state === 'connected' ? 'green' : 'orange';
+  const inUse = state === 'connected' || state === 'reconnecting';
+  const palette = ROW_PALETTE[state];
   return (
     <Flex
       as="li"
@@ -168,15 +205,15 @@ const DeviceRow = ({
       paddingY={2}
       borderRadius="l2"
       borderWidth="1px"
-      colorPalette={inUse ? palette : undefined}
-      borderColor={inUse ? 'colorPalette.emphasized' : 'border.muted'}
-      bg={inUse ? 'colorPalette.subtle' : undefined}>
-      <Stack gap={0} minWidth={0}>
+      colorPalette={palette}
+      borderColor={palette ? 'colorPalette.emphasized' : 'border.muted'}
+      bg={palette ? 'colorPalette.subtle' : undefined}>
+      <Stack gap={0} minWidth={0} flex="1">
         <Text fontWeight="medium" wordBreak="break-word">
           {device.name}
         </Text>
         {state === 'connected' && (
-          <HStack gap={2}>
+          <HStack gap={2} rowGap={1} wrap="wrap">
             <Badge variant="solid" size="sm">
               Connected
             </Badge>
@@ -184,7 +221,7 @@ const DeviceRow = ({
           </HStack>
         )}
         {state === 'reconnecting' && (
-          <HStack gap={2}>
+          <HStack gap={2} rowGap={1} wrap="wrap">
             <Badge variant="solid" size="sm">
               Reconnecting
             </Badge>
@@ -193,13 +230,32 @@ const DeviceRow = ({
             </Text>
           </HStack>
         )}
-        {!inUse && device.address !== NO_ADDRESS && (
+        {state === 'searching' && (
+          <HStack gap={2} rowGap={1} wrap="wrap">
+            <Badge variant="solid" size="sm">
+              <Spinner size="xs" /> Looking for it
+            </Badge>
+            <Text textStyle="sm" color="fg.muted">
+              Connects as soon as it&rsquo;s found
+            </Text>
+          </HStack>
+        )}
+        {state === 'available' && device.address !== NO_ADDRESS && (
           <Text textStyle="xs" color="fg.muted" fontFamily="mono">
             {device.address}
           </Text>
         )}
       </Stack>
-      {inUse ? (
+      {state === 'searching' ? (
+        <Button
+          size="sm"
+          variant="outline"
+          colorPalette="gray"
+          flexShrink={0}
+          onClick={onStopReconnecting}>
+          Stop looking
+        </Button>
+      ) : inUse ? (
         <Button
           size="sm"
           variant="outline"

@@ -23,3 +23,8 @@ pub const APP_ERROR: &str = "app_error";
 pub const RECORDING_UPDATE: &str = "recording_update";
 /** Bluetooth was switched on or off, or became unusable. Payload: `BluetoothStatus`. */
 pub const BLUETOOTH_STATUS: &str = "bluetooth_status";
+/**
+ * The reconnect at startup of the last run's devices started, connected, gave up or was
+ * stopped. Payload: `ReconnectStatus`.
+ */
+pub const RECONNECT_STATUS: &str = "reconnect_status";

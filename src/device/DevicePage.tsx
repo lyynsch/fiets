@@ -20,6 +20,7 @@ import {
   useDevices,
   useDevicesInUse,
   useDiscovery,
+  useReconnectStatus,
 } from './useDevices';
 
 const KINDS: DeviceKind[] = ['trainer', 'heartRateMonitor'];
@@ -31,6 +32,7 @@ const KINDS: DeviceKind[] = ['trainer', 'heartRateMonitor'];
 export const DevicePage = () => {
   const devices = useDevices();
   const inUse = useDevicesInUse();
+  const reconnects = useReconnectStatus();
   const bluetoothStatus = useBluetoothStatus();
   const discovery = useDiscovery(canScan(bluetoothStatus));
   const [connecting, setConnecting] = useState<Partial<Record<DeviceKind, string>>>({});
@@ -50,6 +52,11 @@ export const DevicePage = () => {
       .finally(() => setDisconnecting((d) => ({ ...d, [kind]: false })));
   };
 
+  /** Also dismisses the note that it gave up. */
+  const stopReconnecting = (kind: DeviceKind) => {
+    invoke('stop_reconnecting', { kind }).catch((e) => showError('Could not stop looking', e));
+  };
+
   return (
     <Page
       title="Devices"
@@ -64,13 +71,15 @@ export const DevicePage = () => {
           <DeviceSection
             key={kind}
             kind={kind}
-            devices={devicesOfKind(devices, inUse[kind], kind)}
+            devices={devicesOfKind(devices, inUse[kind], reconnects[kind], kind)}
+            gaveUp={!inUse[kind] && reconnects[kind]?.state === 'gaveUp'}
             scanState={discovery.state}
             canScan={canScan(bluetoothStatus)}
             connectingId={connecting[kind]}
             disconnecting={disconnecting[kind] ?? false}
             onConnect={connect}
             onDisconnect={disconnect}
+            onStopReconnecting={stopReconnecting}
           />
         ))}
       </SimpleGrid>
@@ -96,7 +105,7 @@ const ScanControl = ({ state, onStart, onStop }: ScanControlProps) =>
         <Text textStyle="sm">Searching…</Text>
       </HStack>
       <Button variant="outline" onClick={onStop}>
-        Stop
+        Stop search
       </Button>
     </HStack>
   );
