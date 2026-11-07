@@ -18,6 +18,8 @@ export interface WorkoutProgress {
   totalMs: number;
   /** W. Null while the trainer rides freely: a free ride, a pause, or the workout ended */
   targetPower: number | null;
+  /** rpm, the rider's cadence target. Null for none, while paused, or once ended */
+  targetCadence: number | null;
   /** W, the FTP the workout was started with */
   ftp: number;
   /** Applied to each power target, `targetPower` included */

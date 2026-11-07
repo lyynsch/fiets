@@ -224,6 +224,7 @@ pub(crate) async fn running_workout(
     let block = Block::SteadyState {
         duration_ms: 600_000,
         power: 1.0,
+        cadence: None,
     };
     let handle = WorkoutHandle::start(WorkoutPlan::new(&[block], 200), sink);
     let status = handle.status();
@@ -287,6 +288,7 @@ pub(crate) async fn selected_workout() -> WorkoutState {
     let block = Block::SteadyState {
         duration_ms: 600_000,
         power: 1.0,
+        cadence: None,
     };
     let selection = Selection {
         library_id: None,

@@ -86,6 +86,8 @@ pub struct WorkoutProgress {
     pub total_ms: u64,
     /** W. None while the trainer rides freely: a free ride, a pause, or the workout ended */
     pub target_power: Option<u16>,
+    /** rpm, the rider's cadence target. None for none, while paused, or once ended */
+    pub target_cadence: Option<u16>,
     /** W, the FTP the workout was started with */
     pub ftp: u16,
     /** Applied to each power target, `target_power` included */
@@ -329,6 +331,7 @@ impl From<&WorkoutStatus> for WorkoutProgress {
                 Some(Target::Power(watts)) => Some(watts),
                 Some(Target::Free) | None => None,
             },
+            target_cadence: status.cadence,
             ftp: status.ftp,
             intensity: status.intensity,
         }
@@ -390,6 +393,7 @@ async fn follow_workout(
                 let mut stopped = WorkoutProgress::from(&*status.borrow());
                 stopped.phase = Phase::Stopped;
                 stopped.target_power = None;
+                stopped.target_cadence = None;
                 progress.publish(workout, stopped);
                 return;
             },
@@ -903,6 +907,7 @@ mod tests {
             elapsed_ms: 0,
             total_ms: 1_000,
             target_power: None,
+            target_cadence: None,
             ftp: 200,
             intensity: Intensity::Offset(10),
         }
@@ -946,6 +951,7 @@ mod tests {
         Block::SteadyState {
             duration_ms: duration_secs * 1_000,
             power: 0.5,
+            cadence: None,
         }
     }
 

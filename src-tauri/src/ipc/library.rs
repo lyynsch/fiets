@@ -109,6 +109,7 @@ mod tests {
             name: "Short".into(),
             blocks: vec![BlockDto::from(&Block::FreeRide {
                 duration_ms: 60_000,
+                cadence: None,
             })],
         };
 
@@ -117,7 +118,7 @@ mod tests {
             serde_json::json!({
                 "id": 3,
                 "name": "Short",
-                "blocks": [{ "type": "freeRide", "duration_ms": 60_000 }]
+                "blocks": [{ "type": "freeRide", "duration_ms": 60_000, "cadence": null }]
             })
         );
     }
@@ -130,6 +131,7 @@ mod tests {
             duration_ms: 60_000,
             blocks: vec![BlockDto::from(&Block::FreeRide {
                 duration_ms: 60_000,
+                cadence: None,
             })],
         };
 
@@ -139,7 +141,7 @@ mod tests {
                 "id": 3,
                 "name": "Short",
                 "durationMs": 60_000,
-                "blocks": [{ "type": "freeRide", "duration_ms": 60_000 }]
+                "blocks": [{ "type": "freeRide", "duration_ms": 60_000, "cadence": null }]
             })
         );
     }

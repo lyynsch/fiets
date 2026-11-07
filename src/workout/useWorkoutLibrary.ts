@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useCallback } from 'react';
 import { showError } from '@/errors';
+import { WorkoutBlock, toBlockDto } from './workoutBlocks.models';
 import { SelectedWorkout, WorkoutDetail, WorkoutSummary } from './workoutLibrary.models';
 
 const WORKOUTS_KEY = ['workouts'];
@@ -68,6 +69,18 @@ export const useImportWorkoutFile = (onImported: (workout: WorkoutSummary) => vo
 export const useRenameWorkout = () =>
   useLibraryMutation(({ id, name }: { id: number; name: string }) =>
     invoke<WorkoutSummary>('rename_workout', { id, name })
+  );
+
+/** Adds a workout made in the editor (`create_workout`). */
+export const useCreateWorkout = () =>
+  useLibraryMutation(({ name, blocks }: { name: string; blocks: WorkoutBlock[] }) =>
+    invoke<WorkoutSummary>('create_workout', { name, blocks: blocks.map(toBlockDto) })
+  );
+
+/** Replaces a library workout's name and blocks (`update_workout`). */
+export const useUpdateWorkout = () =>
+  useLibraryMutation(({ id, name, blocks }: { id: number; name: string; blocks: WorkoutBlock[] }) =>
+    invoke<WorkoutSummary>('update_workout', { id, name, blocks: blocks.map(toBlockDto) })
   );
 
 export const useDeleteWorkout = () =>

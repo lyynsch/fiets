@@ -1,15 +1,10 @@
 import { formatDuration } from '@/calendar/calendar.models';
-import {
-  WorkoutBlock,
-  isFreeRideBlock,
-  isIntervalBlock,
-  isRampBlock,
-  isSteadyStateBlock,
-} from './workoutBlocks.models';
+import { WorkoutBlock, totalDuration } from './workoutBlocks.models';
 
 /**
  * One stretch of the profile: `from` to `to` (fractions of FTP) over `durationMs`, from
- * `startMs`. A free ride has no target and is drawn at `FREE_RIDE_LEVEL`.
+ * `startMs`. A free ride has no target and is drawn at `FREE_RIDE_LEVEL`. `block` is the index
+ * of the top-level block it belongs to, `cadence` its target in rpm (null: none).
  */
 export interface ProfileShape {
   startMs: number;
@@ -17,35 +12,61 @@ export interface ProfileShape {
   from: number;
   to: number;
   free: boolean;
+  block: number;
+  cadence: number | null;
 }
 
 /** Where a free ride is drawn, as a fraction of FTP */
 export const FREE_RIDE_LEVEL = 0.5;
 
-/** The blocks back to back, an interval as each of its on and off parts; empty ones left out. */
+/**
+ * The blocks back to back, an interval as each of its on and off parts, a repeat group as its
+ * blocks again and again; empty ones left out.
+ */
 export const profileShapes = (blocks: WorkoutBlock[]): ProfileShape[] => {
   const shapes: ProfileShape[] = [];
   let startMs = 0;
-  const push = (durationMs: number, from: number, to: number, free = false) => {
+  let index = 0;
+  const push = (
+    durationMs: number,
+    from: number,
+    to: number,
+    cadence: number | null,
+    free = false
+  ) => {
     if (durationMs > 0) {
-      shapes.push({ startMs, durationMs, from, to, free });
+      shapes.push({ startMs, durationMs, from, to, free, block: index, cadence });
       startMs += durationMs;
     }
   };
-  for (const block of blocks) {
-    if (isIntervalBlock(block)) {
-      for (let i = 0; i < block.repeat; i++) {
-        push(block.onDuration, block.onPower, block.onPower);
-        push(block.offDuration, block.offPower, block.offPower);
-      }
-    } else if (isRampBlock(block)) {
-      push(block.duration, block.powerLow, block.powerHigh);
-    } else if (isSteadyStateBlock(block)) {
-      push(block.duration, block.power, block.power);
-    } else if (isFreeRideBlock(block)) {
-      push(block.duration, FREE_RIDE_LEVEL, FREE_RIDE_LEVEL, true);
+  const layOut = (block: WorkoutBlock) => {
+    switch (block.type) {
+      case 'interval':
+        for (let i = 0; i < block.repeat; i++) {
+          push(block.onDuration, block.onPower, block.onPower, block.onCadence);
+          push(block.offDuration, block.offPower, block.offPower, block.offCadence);
+        }
+        break;
+      case 'ramp':
+        push(block.duration, block.powerLow, block.powerHigh, block.cadence);
+        break;
+      case 'steadyState':
+        push(block.duration, block.power, block.power, block.cadence);
+        break;
+      case 'freeRide':
+        push(block.duration, FREE_RIDE_LEVEL, FREE_RIDE_LEVEL, block.cadence, true);
+        break;
+      case 'repeat':
+        for (let i = 0; i < block.repeat; i++) {
+          block.blocks.forEach(layOut);
+        }
+        break;
     }
-  }
+  };
+  blocks.forEach((block, i) => {
+    index = i;
+    layOut(block);
+  });
   return shapes;
 };
 
@@ -62,33 +83,82 @@ export const zonePalette = (power: number): string => {
   return 'red';
 };
 
+/**
+ * The color token for a power's zone: its palette's solid color, but a mid grey for recovery,
+ * whose solid is black or white and would stand out most.
+ */
+export const zoneColor = (power: number): string => {
+  const palette = zonePalette(power);
+  return palette === 'gray' ? 'gray.400' : `${palette}.solid`;
+};
+
+/** A color token as a CSS variable, for SVG */
+export const tokenVar = (token: string): string =>
+  `var(--chakra-colors-${token.replace('.', '-')})`;
+
 /** A fraction of FTP as a whole percentage */
 export const formatPower = (power: number): string => `${Math.round(power * 100)} %`;
 
-/** A block in a few words, e.g. "3 × 0:30 at 120 %, 2:00 at 50 %" */
+const withCadence = (text: string, cadence: number | null) =>
+  cadence === null ? text : `${text} @ ${cadence} rpm`;
+
+/** The kind of a block, as a badge shows it */
+export const blockKind = (block: WorkoutBlock): string => {
+  switch (block.type) {
+    case 'interval':
+      return 'Intervals';
+    case 'ramp':
+      return 'Ramp';
+    case 'steadyState':
+      return 'Steady';
+    case 'freeRide':
+      return 'Free ride';
+    case 'repeat':
+      return 'Repeat';
+  }
+};
+
+/** A block in a few words, e.g. "3 × 0:30 at 120 % @ 100 rpm, 2:00 at 50 %" */
 export const describeBlock = (block: WorkoutBlock): { kind: string; detail: string } => {
-  if (isIntervalBlock(block)) {
-    return {
-      kind: 'Intervals',
-      detail:
-        `${block.repeat} × ${formatDuration(block.onDuration)} at ${formatPower(block.onPower)}, ` +
-        `${formatDuration(block.offDuration)} at ${formatPower(block.offPower)}`,
-    };
+  const kind = blockKind(block);
+  switch (block.type) {
+    case 'interval':
+      return {
+        kind,
+        detail:
+          `${block.repeat} × ` +
+          withCadence(
+            `${formatDuration(block.onDuration)} at ${formatPower(block.onPower)}`,
+            block.onCadence
+          ) +
+          ', ' +
+          withCadence(
+            `${formatDuration(block.offDuration)} at ${formatPower(block.offPower)}`,
+            block.offCadence
+          ),
+      };
+    case 'ramp':
+      return {
+        kind,
+        detail: withCadence(
+          `${formatDuration(block.duration)}, ${formatPower(block.powerLow)} → ${formatPower(block.powerHigh)}`,
+          block.cadence
+        ),
+      };
+    case 'steadyState':
+      return {
+        kind,
+        detail: withCadence(
+          `${formatDuration(block.duration)} at ${formatPower(block.power)}`,
+          block.cadence
+        ),
+      };
+    case 'freeRide':
+      return { kind, detail: withCadence(formatDuration(block.duration), block.cadence) };
+    case 'repeat':
+      return {
+        kind,
+        detail: `${block.repeat} × ${formatDuration(totalDuration(block.blocks))}`,
+      };
   }
-  if (isRampBlock(block)) {
-    return {
-      kind: 'Ramp',
-      detail: `${formatDuration(block.duration)}, ${formatPower(block.powerLow)} → ${formatPower(block.powerHigh)}`,
-    };
-  }
-  if (isSteadyStateBlock(block)) {
-    return {
-      kind: 'Steady',
-      detail: `${formatDuration(block.duration)} at ${formatPower(block.power)}`,
-    };
-  }
-  if (isFreeRideBlock(block)) {
-    return { kind: 'Free ride', detail: formatDuration(block.duration) };
-  }
-  return { kind: 'Unknown', detail: '' };
 };

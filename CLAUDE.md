@@ -67,7 +67,7 @@ src-tauri/src/
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECORDING_UPDATE)
   commands/        #[tauri::command]s: app_errors.rs (take_pending_app_errors), library.rs
-                   (import/list/get/rename/select/delete_workout), plan.rs (plan_workout,
+                   (import/create/update/list/get/rename/select/delete_workout), plan.rs (plan_workout,
                    list/reschedule/delete/select_planned_workout, set_planned_workout_note),
                    history.rs (list/get/delete_completed_workout), profile.rs
                    (get/save_user_profile), device.rs (Bluetooth status, scan, connect, which also
@@ -78,7 +78,7 @@ src-tauri/src/
                    conversions from the domain type (or back, for an argument): device.rs
                    (BluetoothDevice, DeviceKindDto, BluetoothStatusDto), ride.rs (RideData,
                    HeartRateData from a Measurement), workout.rs (WorkoutProgressDto,
-                   PhaseDto, IntensityDto, BlockDto), recording.rs (the live stream:
+                   PhaseDto, IntensityDto, BlockDto: both ways, with cadences and repeat groups), recording.rs (the live stream:
                    LiveRecording, RecordingUpdate, SeriesDto with tMs and workoutMs on every
                    point), library.rs (WorkoutSummary with durationMs, WorkoutDetail, SelectedWorkout), plan.rs
                    (PlannedWorkoutDto with its rides), history.rs
@@ -125,8 +125,11 @@ crates/
                    HeartRateService (heart_rate_service.rs, on a GattLink like the FMS);
                    testing.rs fakes (feature `testing`)
   velo-workout/    target.rs (Target, TargetSink), WorkoutParser (a file's text -> Workout
-                   { name, blocks }; rejects powers that aren't finite numbers),
-                   WorkoutPlan (blocks -> target segments at absolute offsets),
+                   { name, blocks }; a Block has optional cadence targets, Repeat is a repeat
+                   group; rejects powers that aren't finite numbers),
+                   validation.rs (validate_blocks: the rules for a workout from the editor),
+                   WorkoutPlan (blocks -> target segments with their cadence at absolute
+                   offsets, repeat groups unrolled),
                    intensity.rs (Intensity: W added to each power target or a % of it),
                    stats.rs (RideStats::of a WorkoutRecord: distance, average/max/normalized
                    power, IF, TSS, kJ, heart rate, cadence; per second of workout time, a value
@@ -163,7 +166,9 @@ crates/
                    is_transient, CodecError; ErrorSink for files set aside), codec/ (Codec
                    trait; block.rs: BlocksCodec with the frozen `mod v1`, golden file in
                    tests/fixtures/), workout_library.rs (WorkoutLibrary: import by
-                   source_hash (SHA-256 of the file), list, get, rename, delete),
+                   source_hash (SHA-256 of the file), create (by a created_key UUID) and update
+                   from the editor, validated; an updated import is no longer its file's, so
+                   importing that file again adds a copy; list, get, rename, delete),
                    user_profiles.rs (UserProfiles: get, save over row 1; weight in g),
                    planned_workouts.rs (PlannedWorkouts: plan (idempotent by plan_key), list a
                    time range, get, reschedule, set_note, delete; each plan with its rides),
@@ -185,7 +190,8 @@ crates/
                    with a golden file; tests/kill.rs: SIGKILL a recording child,
                    recover, at most ~1 s lost
 src/
-  routing.tsx      routes: /calendar (also what / redirects to), /library, /device, /workout, /profile
+  routing.tsx      routes: /calendar (also what / redirects to), /library (+ /new, /:id/edit),
+                   /device, /workout, /profile
                    (children of App.tsx, which shows them in the AppShell)
   layout/          AppShell (collapsible Sidebar + the page in Chakra's Container: its gutters
                    4/6/8, the same space above and below), Page (title, actions + content;
@@ -197,11 +203,17 @@ src/
                    move, note, delete) or a ride (stats, chart, ride again, delete);
                    PlanDialog: plan a library workout for a day
   library/         LibraryPage: the library's workouts as cards or a list (name, duration, power
-                   profile; import); WorkoutDrawer: a workout's blocks (ride, plan, rename,
-                   delete)
+                   profile; new, import; ?workout=<id> opens one); WorkoutDrawer: a workout's
+                   blocks (ride, plan, edit, rename, delete); editor/: WorkoutEditorPage
+                   (/library/new, /library/:id/edit: name, blocks and repeat groups with
+                   duration, power in W or % of FTP and cadence, retype, delete at once,
+                   reorder by drag and drop (@dnd-kit, a handle per block) or arrows;
+                   WorkoutChart preview; asks before leaving unsaved), workoutEditor.models.ts
+                   (drafts with keys, the backend's validation rules, duration parsing)
   device/          scan + connect UI (trainers and heart rate monitors)
   workout/         workout library (useWorkoutLibrary hooks, WorkoutLibraryList: select,
-                   rename, delete; import a file), WorkoutProfile (power over time by zone), block visualization, FTP pre-filled
+                   rename, delete; import a file), WorkoutProfile (power over time by zone), WorkoutChart (the same in
+                   watts with axes, for the editor), BlockList (blocks and repeat groups), FTP pre-filled
                    from the profile, the live recording (useLiveRecording: snapshot +
                    recording_update, applyUpdate in liveRecording.models.ts;
                    RecordingChart: power/target and heart rate over workout time,
@@ -214,7 +226,8 @@ src/
   profile/         the profile form (name, weight, FTP), useUserProfile
   components/ui/   Chakra v3 snippets from the CLI (provider, color-mode, toaster, tooltip),
                    imported via the `@/` alias
-  components/      ConfirmDelete: what every delete button goes through (says what stays)
+  components/      ConfirmDelete: what every delete of saved data goes through (says what stays);
+                   the editor's blocks are a draft and go at once
   useStoredState.ts state kept in localStorage (the sidebar, the calendar's view)
   errors.ts        AppError type + errorMessage() for rejected invokes
   useTauriEvent.ts useTauriEvent (listen while mounted, unlisten on unmount) and
@@ -255,7 +268,7 @@ serde, and that `velo-store` doesn't use `velo-ftms`.
   into `AppError` with `?`. The frontend reads `errorMessage(e)` from `src/errors.ts`.
   Background tasks report errors as the `APP_ERROR` event. `cargo clippy` denies
   `unwrap`/`expect`/`panic!` outside tests.
-- Unit tests cover error, state, workout parser, workout plan, ride data, the workout runner
+- Unit tests cover error, state, workout parser, workout validation, workout plan, ride data, the workout runner
   (and its events), the recording (`RecordBuilder` with property tests, `workout_ms`), the
   ride stats (`RideStats`, with a property test), the
   recorder (against `MemoryJournal`, paused tokio time) and `WorkoutState` (against a recording `TargetSink`, paused tokio time), the target writer

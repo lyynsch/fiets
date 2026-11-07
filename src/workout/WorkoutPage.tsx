@@ -142,6 +142,7 @@ export const WorkoutPage = () => {
             {status === 'paused' ? 'Paused' : 'Running'}: {formatTime(progress.elapsedMs)} /{' '}
             {formatTime(progress.totalMs)}
             {progress.targetPower !== null && `, ${progress.targetPower} W`}
+            {progress.targetCadence !== null && ` at ${progress.targetCadence} rpm`}
           </Text>
           <IntensityControl progress={progress} />
         </Flex>

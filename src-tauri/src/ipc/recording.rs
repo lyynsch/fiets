@@ -365,6 +365,7 @@ mod tests {
                 name: "Steady".into(),
                 blocks: vec![Block::FreeRide {
                     duration_ms: 60_000,
+                    cadence: None,
                 }],
             },
             ftp_w: 200,

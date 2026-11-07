@@ -84,6 +84,7 @@ mod kill {
                 name: "Until killed".into(),
                 blocks: vec![Block::FreeRide {
                     duration_ms: 3_600_000,
+                    cadence: None,
                 }],
             },
             ftp_w: 250,
