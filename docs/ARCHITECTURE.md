@@ -201,10 +201,14 @@ trainer.
 
 ### Workouts
 
-A workout file is parsed once when imported and stored in the library. Selecting a workout
-loads it; starting it builds a plan for the rider's FTP and runs it on the trainer's target
-writer. The runner keeps one clock, sets each segment's target at its boundary (adjusted by
-the current intensity), and handles pause, resume, stop and intensity changes. Pauses and
+A workout file is parsed once when imported and stored in the library. A workout can also be
+made or changed in the editor; its blocks are validated before they are stored (imported
+files aren't held to those rules). Blocks may sit in repeat groups and carry a cadence target,
+which the rider is shown and the trainer never gets. Selecting a workout
+loads it; starting it builds a plan for the rider's FTP (repeat groups unrolled) and runs it
+on the trainer's target writer. The runner keeps one clock, sets each segment's target at its
+boundary (adjusted by the current intensity), reports the segment's cadence target, and
+handles pause, resume, stop and intensity changes. Pauses and
 resumes pressed on the trainer reach the runner the same way. The workout's progress is
 published as the latest state, so the UI follows the workout rather than its own buttons.
 

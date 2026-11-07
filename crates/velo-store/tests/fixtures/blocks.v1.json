@@ -1,15 +1,25 @@
 [
   { "type": "steady_state", "duration_ms": 300000, "power": 0.605 },
-  { "type": "ramp", "duration_ms": 600000, "power_low": 0.25, "power_high": 0.75 },
+  { "type": "ramp", "duration_ms": 600000, "power_low": 0.25, "power_high": 0.75, "cadence": 85 },
   { "type": "ramp", "duration_ms": 300000, "power_low": 0.75, "power_high": 0.25 },
   {
     "type": "interval",
     "repeat": 3,
     "on_power": 1.2,
     "on_duration_ms": 30000,
+    "on_cadence": 110,
     "off_power": 0.5,
-    "off_duration_ms": 120000
+    "off_duration_ms": 120000,
+    "off_cadence": 80
   },
   { "type": "free_ride", "duration_ms": 600000 },
+  {
+    "type": "repeat",
+    "repeat": 4,
+    "blocks": [
+      { "type": "steady_state", "duration_ms": 240000, "power": 1.05, "cadence": 95 },
+      { "type": "free_ride", "duration_ms": 60000, "cadence": 70 }
+    ]
+  },
   { "type": "steady_state", "duration_ms": 18446744073709551615, "power": -0.0 }
 ]

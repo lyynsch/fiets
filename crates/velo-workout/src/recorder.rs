@@ -1193,10 +1193,12 @@ mod tests {
                     Block::SteadyState {
                         duration_ms: 30_000,
                         power: 1.0,
+                        cadence: None,
                     },
                     Block::SteadyState {
                         duration_ms: 30_000,
                         power: 0.5,
+                        cadence: None,
                     },
                 ],
             },

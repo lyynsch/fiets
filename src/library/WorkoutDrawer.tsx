@@ -1,5 +1,4 @@
 import {
-  Badge,
   Button,
   CloseButton,
   Drawer,
@@ -7,7 +6,6 @@ import {
   Flex,
   HStack,
   IconButton,
-  List,
   Portal,
   Skeleton,
   Stack,
@@ -15,14 +13,14 @@ import {
   Text,
 } from '@chakra-ui/react';
 import { useMemo, useState } from 'react';
-import { LuCalendarPlus, LuPencil, LuPlay, LuTrash2 } from 'react-icons/lu';
+import { LuCalendarPlus, LuPencil, LuPlay, LuSquarePen, LuTrash2 } from 'react-icons/lu';
 import { useNavigate } from 'react-router-dom';
 import { formatDuration } from '@/calendar/calendar.models';
 import { ConfirmDelete } from '@/components/ConfirmDelete';
 import { errorMessage, showError } from '@/errors';
 import { asWorkoutBlock } from '@/workout/workoutBlocks.models';
 import { WorkoutDetail } from '@/workout/workoutLibrary.models';
-import { describeBlock } from '@/workout/workoutProfile.models';
+import { BlockList } from '@/workout/WorkoutBlocks';
 import { WorkoutProfile } from '@/workout/WorkoutProfile';
 import { useDeleteWorkout, useRenameWorkout, useWorkout } from '@/workout/useWorkoutLibrary';
 
@@ -99,6 +97,9 @@ const Details = ({ id, onPlan, onClose }: { id: number } & Omit<WorkoutDrawerPro
           </Button>
         </ConfirmDelete>
         <HStack gap={2}>
+          <Button variant="outline" onClick={() => navigate(`/library/${id}/edit`)}>
+            <LuSquarePen /> Edit
+          </Button>
           <Button variant="outline" onClick={() => onPlan(id)}>
             <LuCalendarPlus /> Plan
           </Button>
@@ -173,19 +174,7 @@ const WorkoutContent = ({ workout }: { workout: WorkoutDetail }) => {
       {blocks.length === 0 ? (
         <Text color="fg.muted">This workout has no blocks.</Text>
       ) : (
-        <List.Root as="ol" variant="plain" gap={2}>
-          {blocks.map((block, i) => {
-            const { kind, detail } = describeBlock(block);
-            return (
-              <List.Item key={i} alignItems="baseline" gap={3}>
-                <Badge variant="surface" minWidth="20" justifyContent="center">
-                  {kind}
-                </Badge>
-                <Text textStyle="sm">{detail}</Text>
-              </List.Item>
-            );
-          })}
-        </List.Root>
+        <BlockList blocks={blocks} />
       )}
     </Stack>
   );

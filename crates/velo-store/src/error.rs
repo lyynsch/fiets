@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use rusqlite::ErrorCode;
 use thiserror::Error;
+use velo_workout::validation::WorkoutValidationError;
 
 /**
  * Where the store reports what no caller sees: a damaged file it set aside while opening
@@ -56,6 +57,9 @@ pub enum StoreError {
     WorkoutNotFound(i64),
     #[error("A workout needs a name.")]
     EmptyName,
+    /** Blocks the editor sent that can't be ridden as meant. The message says which. */
+    #[error(transparent)]
+    InvalidWorkout(#[from] WorkoutValidationError),
     /** A profile value the schema doesn't allow. The message says which. */
     #[error("{0}")]
     InvalidProfile(&'static str),
@@ -115,6 +119,7 @@ impl StoreError {
             | StoreError::Codec(_)
             | StoreError::WorkoutNotFound(_)
             | StoreError::EmptyName
+            | StoreError::InvalidWorkout(_)
             | StoreError::InvalidProfile(_)
             | StoreError::RecordingNotFound(_)
             | StoreError::CompletedWorkoutNotFound(_)

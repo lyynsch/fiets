@@ -1,10 +1,11 @@
-import { Box, Button, Flex, Heading, Stack, StackSeparator, Text } from '@chakra-ui/react';
+import { Box, Button, Flex, Heading, Text } from '@chakra-ui/react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { errorMessage, showError } from '@/errors';
 import { useSelectPlannedWorkout } from '@/plan/usePlannedWorkouts';
 import { asWorkoutBlock } from './workoutBlocks.models';
-import { Block } from './WorkoutBlocks';
+import { BlockList } from './WorkoutBlocks';
+import { WorkoutProfile } from './WorkoutProfile';
 import { WorkoutLibraryList } from './WorkoutLibraryList';
 import { SelectedWorkout, WorkoutSummary } from './workoutLibrary.models';
 import { useImportWorkoutFile, useSelectWorkout, useWorkouts } from './useWorkoutLibrary';
@@ -75,10 +76,7 @@ export const WorkoutSelection = ({ onIsValidChanged }: WorkoutSelectionProps) =>
     [selected, onIsValidChanged]
   );
 
-  const blocks = useMemo(
-    () => selected?.blocks.map((block, i) => <Block key={i} block={asWorkoutBlock(block)} />) ?? [],
-    [selected]
-  );
+  const blocks = useMemo(() => selected?.blocks.map(asWorkoutBlock) ?? [], [selected]);
 
   return (
     <Flex direction="column" rowGap={16}>
@@ -106,9 +104,10 @@ export const WorkoutSelection = ({ onIsValidChanged }: WorkoutSelectionProps) =>
         <Flex flexDirection="column" rowGap={8}>
           <Heading size="md">{selected.name}</Heading>
           {blocks.length > 0 ? (
-            <Stack separator={<StackSeparator />} gap="4">
-              {blocks}
-            </Stack>
+            <>
+              <WorkoutProfile blocks={blocks} height="24" />
+              <BlockList blocks={blocks} />
+            </>
           ) : (
             <Text>No workout blocks found</Text>
           )}

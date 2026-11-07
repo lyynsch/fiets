@@ -654,6 +654,7 @@ mod tests {
                 blocks: vec![Block::SteadyState {
                     duration_ms: 600_000,
                     power: 0.9,
+                    cadence: None,
                 }],
             },
             ftp_w: 250,

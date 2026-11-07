@@ -77,6 +77,8 @@ pub struct WorkoutStatus {
     pub segment: Option<usize>,
     /** As set on the sink, adjusted by `intensity` */
     pub target: Option<Target>,
+    /** rpm, the segment's cadence target; None while paused, once ended, or for none */
+    pub cadence: Option<u16>,
     /** W, the FTP the plan was made for */
     pub ftp: u16,
     pub intensity: Intensity,
@@ -140,6 +142,7 @@ impl WorkoutHandle {
             total: plan.total(),
             segment: None,
             target: None,
+            cadence: None,
             ftp: plan.ftp(),
             intensity: Intensity::default(),
         });
@@ -222,10 +225,10 @@ async fn run(
         let Some((index, segment)) = plan.segment_at(clock.elapsed()) else {
             break Phase::Finished;
         };
-        let (phase, target) = if clock.is_paused() {
-            (Phase::Paused, PAUSE_TARGET)
+        let (phase, target, cadence) = if clock.is_paused() {
+            (Phase::Paused, PAUSE_TARGET, None)
         } else {
-            (Phase::Running, intensity.adjust(segment.target))
+            (Phase::Running, intensity.adjust(segment.target), segment.cadence)
         };
         // The writer only writes changes, and only changes are events.
         sink.set(target);
@@ -239,6 +242,7 @@ async fn run(
             total,
             segment: Some(index),
             target: Some(target),
+            cadence,
             ftp,
             intensity,
         });
@@ -283,6 +287,7 @@ async fn run(
         total,
         segment: None,
         target: Some(Target::Free),
+        cadence: None,
         ftp,
         intensity,
     });
@@ -470,6 +475,7 @@ mod tests {
                 duration_ms: 100_000,
                 power_low: 0.5,
                 power_high: 1.0,
+                cadence: None,
             };
             // 100 to 200 W in 21 steps.
             let handle = WorkoutHandle::start(WorkoutPlan::new(&[ramp], 200), sink.clone());
@@ -526,6 +532,43 @@ mod tests {
             settle().await;
             assert_eq!(status.borrow().phase, Phase::Running);
             assert_eq!(status.borrow().elapsed, Duration::from_millis(4_500));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_status_has_the_segments_cadence_except_while_paused_and_after_the_end() {
+        guard(async {
+            let blocks = [
+                Block::SteadyState {
+                    duration_ms: 10_000,
+                    power: 1.0,
+                    cadence: Some(95),
+                },
+                Block::FreeRide {
+                    duration_ms: 10_000,
+                    cadence: None,
+                },
+            ];
+            let handle = WorkoutHandle::start(WorkoutPlan::new(&blocks, 200), RecordingSink::new());
+            let status = handle.status();
+
+            sleep(secs(1)).await;
+            assert_eq!(status.borrow().cadence, Some(95));
+
+            handle.commands().try_send(Command::Pause).unwrap();
+            settle().await;
+            assert_eq!(status.borrow().cadence, None, "paused");
+
+            handle.commands().try_send(Command::Resume).unwrap();
+            settle().await;
+            assert_eq!(status.borrow().cadence, Some(95));
+
+            sleep(secs(10)).await;
+            assert_eq!(status.borrow().cadence, None, "the free ride has none");
+
+            wait_for_end(&handle).await;
+            assert_eq!(status.borrow().cadence, None);
         })
         .await;
     }
@@ -644,6 +687,7 @@ mod tests {
             let (events, mut received) = mpsc::unbounded_channel();
             let free = Block::FreeRide {
                 duration_ms: 10_000,
+                cadence: None,
             };
             let plan = WorkoutPlan::new(&[free], 200);
             let handle = WorkoutHandle::start_observed(plan, RecordingSink::new(), events);
@@ -703,6 +747,8 @@ mod tests {
             on_duration_ms: on_secs * 1_000,
             off_power: 0.5,
             off_duration_ms: off_secs * 1_000,
+            on_cadence: None,
+            off_cadence: None,
         };
         WorkoutPlan::new(&[block], 250)
     }
@@ -730,6 +776,7 @@ mod tests {
         Block::SteadyState {
             duration_ms: duration_secs * 1_000,
             power,
+            cadence: None,
         }
     }
 

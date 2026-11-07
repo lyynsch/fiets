@@ -16,6 +16,8 @@ pub struct Segment {
     pub start: Duration,
     pub end: Duration,
     pub target: Target,
+    /** rpm, the rider's cadence target beside `target`; None for none */
+    pub cadence: Option<u16>,
 }
 
 /**
@@ -38,39 +40,7 @@ impl WorkoutPlan {
             segments: vec![],
             ftp,
         };
-        for block in blocks {
-            match block {
-                Block::SteadyState { duration_ms, power } => {
-                    plan.push(*duration_ms, Target::Power(watts(ftp, *power)));
-                }
-                Block::Ramp {
-                    duration_ms,
-                    power_low,
-                    power_high,
-                } => {
-                    plan.push_ramp(
-                        *duration_ms,
-                        watts(ftp, *power_low),
-                        watts(ftp, *power_high),
-                    );
-                }
-                Block::Interval {
-                    repeat,
-                    on_power,
-                    on_duration_ms,
-                    off_power,
-                    off_duration_ms,
-                } => {
-                    let on = Target::Power(watts(ftp, *on_power));
-                    let off = Target::Power(watts(ftp, *off_power));
-                    for _ in 0..*repeat {
-                        plan.push(*on_duration_ms, on);
-                        plan.push(*off_duration_ms, off);
-                    }
-                }
-                Block::FreeRide { duration_ms } => plan.push(*duration_ms, Target::Free),
-            }
-        }
+        plan.push_blocks(blocks);
         plan
     }
 
@@ -98,12 +68,65 @@ impl WorkoutPlan {
             .map(|s| (index, s))
     }
 
+    fn push_blocks(&mut self, blocks: &[Block]) {
+        let ftp = self.ftp;
+        for block in blocks {
+            match block {
+                Block::SteadyState {
+                    duration_ms,
+                    power,
+                    cadence,
+                } => {
+                    self.push(*duration_ms, Target::Power(watts(ftp, *power)), *cadence);
+                }
+                Block::Ramp {
+                    duration_ms,
+                    power_low,
+                    power_high,
+                    cadence,
+                } => {
+                    self.push_ramp(
+                        *duration_ms,
+                        watts(ftp, *power_low),
+                        watts(ftp, *power_high),
+                        *cadence,
+                    );
+                }
+                Block::Interval {
+                    repeat,
+                    on_power,
+                    on_duration_ms,
+                    on_cadence,
+                    off_power,
+                    off_duration_ms,
+                    off_cadence,
+                } => {
+                    let on = Target::Power(watts(ftp, *on_power));
+                    let off = Target::Power(watts(ftp, *off_power));
+                    for _ in 0..*repeat {
+                        self.push(*on_duration_ms, on, *on_cadence);
+                        self.push(*off_duration_ms, off, *off_cadence);
+                    }
+                }
+                Block::FreeRide {
+                    duration_ms,
+                    cadence,
+                } => self.push(*duration_ms, Target::Free, *cadence),
+                Block::Repeat { repeat, blocks } => {
+                    for _ in 0..*repeat {
+                        self.push_blocks(blocks);
+                    }
+                }
+            }
+        }
+    }
+
     /**
      * A ramp has `1 + |high - low| / POWER_STEP_WIDTH` steps. It starts at `low` and moves
      * `POWER_STEP_WIDTH` W per step toward `high`, in both directions (a cooldown ramps down).
      * Step `k` of `n` covers `[d·k/n, d·(k+1)/n)`, so the steps add up to exactly `d`.
      */
-    fn push_ramp(&mut self, duration_ms: u64, low: u16, high: u16) {
+    fn push_ramp(&mut self, duration_ms: u64, low: u16, high: u16, cadence: Option<u16>) {
         let step_count = 1 + u64::from(low.abs_diff(high) / POWER_STEP_WIDTH);
         let offset = |k: u64| {
             // offset(k) <= duration_ms, so the cast back to u64 is lossless.
@@ -112,7 +135,7 @@ impl WorkoutPlan {
 
         let mut power = low;
         for k in 0..step_count {
-            self.push(offset(k + 1) - offset(k), Target::Power(power));
+            self.push(offset(k + 1) - offset(k), Target::Power(power), cadence);
             power = if high >= low {
                 power.saturating_add(POWER_STEP_WIDTH)
             } else {
@@ -121,11 +144,16 @@ impl WorkoutPlan {
         }
     }
 
-    fn push(&mut self, duration_ms: u64, target: Target) {
+    fn push(&mut self, duration_ms: u64, target: Target, cadence: Option<u16>) {
         let start = self.total();
         let end = start.saturating_add(Duration::from_millis(duration_ms));
         if end > start {
-            self.segments.push(Segment { start, end, target });
+            self.segments.push(Segment {
+                start,
+                end,
+                target,
+                cadence,
+            });
         }
     }
 }
@@ -153,6 +181,8 @@ mod tests {
             on_duration_ms: 30_000,
             off_power: 0.5,
             off_duration_ms: 120_000,
+            on_cadence: None,
+            off_cadence: None,
         };
 
         let plan = WorkoutPlan::new(&[block], 250);
@@ -171,6 +201,60 @@ mod tests {
     }
 
     #[test]
+    fn a_repeat_group_lays_its_blocks_out_again_and_again() {
+        let blocks = [
+            Block::Repeat {
+                repeat: 2,
+                blocks: vec![
+                    Block::SteadyState { duration_ms: 60_000, power: 1.0, cadence: Some(100) },
+                    Block::FreeRide { duration_ms: 30_000, cadence: None },
+                ],
+            },
+            Block::SteadyState { duration_ms: 10_000, power: 0.5, cadence: Some(85) },
+        ];
+
+        let plan = WorkoutPlan::new(&blocks, 200);
+
+        assert_eq!(
+            spans(&plan),
+            vec![
+                (0, 60, Target::Power(200)),
+                (60, 90, Target::Free),
+                (90, 150, Target::Power(200)),
+                (150, 180, Target::Free),
+                (180, 190, Target::Power(100)),
+            ]
+        );
+        let cadences: Vec<_> = plan.segments().iter().map(|s| s.cadence).collect();
+        assert_eq!(cadences, [Some(100), None, Some(100), None, Some(85)]);
+        assert_eq!(plan.total(), Duration::from_millis(crate::workout_parser::Workout {
+            name: String::new(),
+            blocks: blocks.to_vec(),
+        }.duration_ms()));
+    }
+
+    #[test]
+    fn each_step_of_a_ramp_and_each_part_of_an_interval_has_its_cadence() {
+        let blocks = [
+            Block::Ramp { duration_ms: 10_000, power_low: 0.5, power_high: 0.55, cadence: Some(90) },
+            Block::Interval {
+                repeat: 1,
+                on_power: 1.0,
+                on_duration_ms: 10_000,
+                on_cadence: Some(110),
+                off_power: 0.5,
+                off_duration_ms: 10_000,
+                off_cadence: Some(80),
+            },
+        ];
+
+        let plan = WorkoutPlan::new(&blocks, 200);
+
+        let cadences: Vec<_> = plan.segments().iter().map(|s| s.cadence).collect();
+        assert_eq!(cadences, [Some(90), Some(90), Some(90), Some(110), Some(80)]);
+    }
+
+    #[test]
     fn tabata_efforts_start_every_30_seconds() {
         let block = Block::Interval {
             repeat: 8,
@@ -178,6 +262,8 @@ mod tests {
             on_duration_ms: 20_000,
             off_power: 0.5,
             off_duration_ms: 10_000,
+            on_cadence: None,
+            off_cadence: None,
         };
 
         let plan = WorkoutPlan::new(&[block], 200);
@@ -200,6 +286,7 @@ mod tests {
             duration_ms: 300_000,
             power_low: 0.25,
             power_high: 0.75,
+            cadence: None,
         };
 
         let plan = WorkoutPlan::new(&[block], 180);
@@ -214,6 +301,7 @@ mod tests {
             duration_ms: 300_000,
             power_low: 0.75,
             power_high: 0.25,
+            cadence: None,
         };
 
         let plan = WorkoutPlan::new(&[block], 180);
@@ -254,6 +342,8 @@ mod tests {
             on_duration_ms: 30_000,
             off_power: 0.5,
             off_duration_ms: 30_000,
+            on_cadence: None,
+            off_cadence: None,
         };
         let plan = WorkoutPlan::new(&[block], 200);
 
@@ -284,17 +374,21 @@ mod tests {
                 on_duration_ms: 30_000,
                 off_power: 0.5,
                 off_duration_ms: 30_000,
+                on_cadence: None,
+                off_cadence: None,
             },
             Block::SteadyState {
                 duration_ms: 0,
                 power: 0.5,
+                cadence: None,
             },
             Block::Ramp {
                 duration_ms: 0,
                 power_low: 0.25,
                 power_high: 0.75,
+                cadence: None,
             },
-            Block::FreeRide { duration_ms: 0 },
+            Block::FreeRide { duration_ms: 0, cadence: None },
         ];
 
         let plan = WorkoutPlan::new(&blocks, 200);
@@ -308,6 +402,7 @@ mod tests {
             duration_ms: 60_000,
             power_low: 0.5,
             power_high: 0.5,
+            cadence: None,
         };
 
         let plan = WorkoutPlan::new(&[block], 200);
@@ -321,11 +416,13 @@ mod tests {
             Block::SteadyState {
                 duration_ms: u64::MAX,
                 power: f64::NAN,
+                cadence: None,
             },
             Block::Ramp {
                 duration_ms: u64::MAX,
                 power_low: -1.0,
                 power_high: 1e300,
+                cadence: None,
             },
             Block::Interval {
                 repeat: u8::MAX,
@@ -333,9 +430,12 @@ mod tests {
                 on_duration_ms: u64::MAX,
                 off_power: f64::NEG_INFINITY,
                 off_duration_ms: u64::MAX,
+                on_cadence: None,
+                off_cadence: None,
             },
             Block::FreeRide {
                 duration_ms: u64::MAX,
+                cadence: None,
             },
         ];
 
@@ -391,7 +491,7 @@ mod tests {
             power_high in 0.0..2.0f64,
             ftp in 50..=500u16,
         ) {
-            let block = Block::Ramp { duration_ms, power_low, power_high };
+            let block = Block::Ramp { duration_ms, power_low, power_high, cadence: None };
             let (low, high) = (watts(ftp, power_low), watts(ftp, power_high));
 
             let plan = WorkoutPlan::new(&[block], ftp);
@@ -485,12 +585,13 @@ mod tests {
     ) -> impl Strategy<Value = Block> {
         prop_oneof![
             (duration.clone(), power.clone())
-                .prop_map(|(duration_ms, power)| Block::SteadyState { duration_ms, power }),
+                .prop_map(|(duration_ms, power)| Block::SteadyState { duration_ms, power, cadence: None }),
             (duration.clone(), power.clone(), power.clone()).prop_map(
                 |(duration_ms, power_low, power_high)| Block::Ramp {
                     duration_ms,
                     power_low,
                     power_high,
+                    cadence: None,
                 }
             ),
             (
@@ -508,10 +609,12 @@ mod tests {
                             on_duration_ms,
                             off_power,
                             off_duration_ms,
+                            on_cadence: None,
+                            off_cadence: None,
                         }
                     }
                 ),
-            duration.prop_map(|duration_ms| Block::FreeRide { duration_ms }),
+            duration.prop_map(|duration_ms| Block::FreeRide { duration_ms, cadence: None }),
         ]
     }
 }

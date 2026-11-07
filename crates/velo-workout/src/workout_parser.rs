@@ -24,12 +24,26 @@ pub enum WorkoutParserError {
     },
 }
 
+/**
+ * A stretch of a workout. Powers are fractions of FTP. A cadence (rpm) is the rider's target
+ * beside the power, None for none; it is shown, never sent to the trainer.
+ */
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
-    SteadyState { duration_ms: u64, power: f64 },
-    Ramp { duration_ms: u64, power_low: f64, power_high: f64 },
-    Interval { repeat: u8, on_power: f64, on_duration_ms: u64, off_power: f64, off_duration_ms: u64 },
-    FreeRide { duration_ms: u64 },
+    SteadyState { duration_ms: u64, power: f64, cadence: Option<u16> },
+    Ramp { duration_ms: u64, power_low: f64, power_high: f64, cadence: Option<u16> },
+    Interval {
+        repeat: u8,
+        on_power: f64,
+        on_duration_ms: u64,
+        on_cadence: Option<u16>,
+        off_power: f64,
+        off_duration_ms: u64,
+        off_cadence: Option<u16>,
+    },
+    FreeRide { duration_ms: u64, cadence: Option<u16> },
+    /** `blocks` back to back, `repeat` times: a repeat group, made in the editor */
+    Repeat { repeat: u8, blocks: Vec<Block> },
 }
 
 /**
@@ -47,9 +61,11 @@ impl Block {
         match self {
             Block::SteadyState { duration_ms, .. }
             | Block::Ramp { duration_ms, .. }
-            | Block::FreeRide { duration_ms } => *duration_ms,
+            | Block::FreeRide { duration_ms, .. } => *duration_ms,
             Block::Interval { repeat, on_duration_ms, off_duration_ms, .. } => on_duration_ms
                 .saturating_add(*off_duration_ms)
+                .saturating_mul(u64::from(*repeat)),
+            Block::Repeat { repeat, blocks } => total_duration_ms(blocks)
                 .saturating_mul(u64::from(*repeat)),
         }
     }
@@ -58,8 +74,13 @@ impl Block {
 impl Workout {
     /** How long the whole workout lasts, ms: its blocks back to back, saturating. */
     pub fn duration_ms(&self) -> u64 {
-        self.blocks.iter().map(Block::duration_ms).fold(0, u64::saturating_add)
+        total_duration_ms(&self.blocks)
     }
+}
+
+/** `blocks` back to back, ms, saturating */
+fn total_duration_ms(blocks: &[Block]) -> u64 {
+    blocks.iter().map(Block::duration_ms).fold(0, u64::saturating_add)
 }
 
 #[derive(Debug, Default)]
@@ -139,6 +160,7 @@ impl BlockElement<'_, '_> {
             "SteadyState" => Block::SteadyState {
                 duration_ms: self.duration_ms("Duration")?,
                 power: self.power("Power")?,
+                cadence: self.cadence("Cadence")?,
             },
             // Zwift's Warmup and Cooldown are ramps too, from PowerLow to PowerHigh in either
             // direction.
@@ -146,20 +168,25 @@ impl BlockElement<'_, '_> {
                 duration_ms: self.duration_ms("Duration")?,
                 power_low: self.power("PowerLow")?,
                 power_high: self.power("PowerHigh")?,
+                cadence: self.cadence("Cadence")?,
             },
             "IntervalsT" => Block::Interval {
                 repeat: self.attr("Repeat")?,
                 on_duration_ms: self.duration_ms("OnDuration")?,
                 on_power: self.power("OnPower")?,
+                on_cadence: self.cadence("Cadence")?,
                 off_duration_ms: self.duration_ms("OffDuration")?,
                 off_power: self.power("OffPower")?,
+                off_cadence: self.cadence("CadenceResting")?,
             },
             "FreeRide" => Block::FreeRide {
                 duration_ms: self.duration_ms("Duration")?,
+                cadence: self.cadence("Cadence")?,
             },
             // An all-out effort has no target, like a free ride.
             "MaxEffort" => Block::FreeRide {
                 duration_ms: self.duration_ms("Duration")?,
+                cadence: None,
             },
             "textevent" => return Ok(None),
             other => {
@@ -199,6 +226,23 @@ impl BlockElement<'_, '_> {
         Ok(power)
     }
 
+    /**
+     * A target cadence in rpm, None when the attribute is missing or 0. Zwift writes whole
+     * numbers; a fraction is rounded.
+     */
+    fn cadence(&self, attribute: &'static str) -> Result<Option<u16>, WorkoutParserError> {
+        let Some(value) = self.node.attribute(attribute) else {
+            return Ok(None);
+        };
+        let rpm: f64 = value.trim().parse().map_err(|_| self.invalid(attribute))?;
+        if !rpm.is_finite() || !(0.0..=f64::from(u16::MAX)).contains(&rpm) {
+            return Err(self.invalid(attribute));
+        }
+        // In range and finite, so the cast is lossless.
+        let rpm = rpm.round() as u16;
+        Ok((rpm > 0).then_some(rpm))
+    }
+
     fn invalid(&self, attribute: &'static str) -> WorkoutParserError {
         WorkoutParserError::InvalidAttribute {
             block: self.name().to_owned(),
@@ -229,21 +273,23 @@ mod tests {
         assert_eq!(
             workout.blocks,
             vec![
-                Block::SteadyState { duration_ms: 300_000, power: 0.605 },
-                Block::Ramp { duration_ms: 300_000, power_low: 0.25, power_high: 0.75 },
-                Block::Ramp { duration_ms: 300_000, power_low: 0.75, power_high: 0.25 },
+                Block::SteadyState { duration_ms: 300_000, power: 0.605, cadence: None },
+                Block::Ramp { duration_ms: 300_000, power_low: 0.25, power_high: 0.75, cadence: None },
+                Block::Ramp { duration_ms: 300_000, power_low: 0.75, power_high: 0.25, cadence: None },
                 Block::Interval {
                     repeat: 3,
                     on_power: 1.0,
                     on_duration_ms: 30_000,
                     off_power: 0.5,
                     off_duration_ms: 120_000,
+                    on_cadence: None,
+                    off_cadence: None,
                 },
-                Block::FreeRide { duration_ms: 600_000 },
-                Block::SteadyState { duration_ms: 300_000, power: 1.194 },
-                Block::SteadyState { duration_ms: 300_000, power: 0.901 },
-                Block::SteadyState { duration_ms: 300_000, power: 0.763 },
-                Block::SteadyState { duration_ms: 300_000, power: 0.605 },
+                Block::FreeRide { duration_ms: 600_000, cadence: None },
+                Block::SteadyState { duration_ms: 300_000, power: 1.194, cadence: None },
+                Block::SteadyState { duration_ms: 300_000, power: 0.901, cadence: None },
+                Block::SteadyState { duration_ms: 300_000, power: 0.763, cadence: None },
+                Block::SteadyState { duration_ms: 300_000, power: 0.605, cadence: None },
             ]
         );
     }
@@ -261,13 +307,15 @@ mod tests {
         let workout = Workout {
             name: "Long".into(),
             blocks: vec![
-                Block::FreeRide { duration_ms: u64::MAX },
+                Block::FreeRide { duration_ms: u64::MAX, cadence: None },
                 Block::Interval {
                     repeat: 2,
                     on_power: 1.0,
                     on_duration_ms: u64::MAX,
                     off_power: 0.5,
                     off_duration_ms: 1,
+                    on_cadence: None,
+                    off_cadence: None,
                 },
             ],
         };
@@ -280,7 +328,7 @@ mod tests {
     fn steady_state_has_duration_and_power() {
         assert_eq!(
             parse(r#"<SteadyState Duration="60" Power="0.8"/>"#),
-            vec![Block::SteadyState { duration_ms: 60_000, power: 0.8 }]
+            vec![Block::SteadyState { duration_ms: 60_000, power: 0.8, cadence: None }]
         );
     }
 
@@ -288,7 +336,7 @@ mod tests {
     fn ramp_has_duration_and_both_powers() {
         assert_eq!(
             parse(r#"<Ramp Duration="120" PowerLow="0.5" PowerHigh="0.9"/>"#),
-            vec![Block::Ramp { duration_ms: 120_000, power_low: 0.5, power_high: 0.9 }]
+            vec![Block::Ramp { duration_ms: 120_000, power_low: 0.5, power_high: 0.9, cadence: None }]
         );
     }
 
@@ -304,10 +352,10 @@ mod tests {
         assert_eq!(
             blocks,
             vec![
-                Block::Ramp { duration_ms: 600_000, power_low: 0.25, power_high: 0.75 },
-                Block::Ramp { duration_ms: 60_000, power_low: 0.75, power_high: 0.5 },
-                Block::Ramp { duration_ms: 300_000, power_low: 0.75, power_high: 0.25 },
-                Block::Ramp { duration_ms: 30_000, power_low: 0.4, power_high: 0.6 },
+                Block::Ramp { duration_ms: 600_000, power_low: 0.25, power_high: 0.75, cadence: None },
+                Block::Ramp { duration_ms: 60_000, power_low: 0.75, power_high: 0.5, cadence: None },
+                Block::Ramp { duration_ms: 300_000, power_low: 0.75, power_high: 0.25, cadence: None },
+                Block::Ramp { duration_ms: 30_000, power_low: 0.4, power_high: 0.6, cadence: None },
             ]
         );
     }
@@ -322,6 +370,8 @@ mod tests {
                 on_duration_ms: 40_000,
                 off_power: 0.4,
                 off_duration_ms: 20_000,
+                on_cadence: None,
+                off_cadence: None,
             }]
         );
     }
@@ -330,8 +380,67 @@ mod tests {
     fn free_ride_has_duration() {
         assert_eq!(
             parse(r#"<FreeRide Duration="600" FlatRoad="0"/>"#),
-            vec![Block::FreeRide { duration_ms: 600_000 }]
+            vec![Block::FreeRide { duration_ms: 600_000, cadence: None }]
         );
+    }
+
+    #[test]
+    fn cadence_targets_are_read_and_zero_is_none() {
+        let blocks = parse(
+            r#"<SteadyState Duration="60" Power="0.8" Cadence="90"/>
+               <Warmup Duration="60" PowerLow="0.4" PowerHigh="0.6" Cadence="85.4"/>
+               <IntervalsT Repeat="2" OnDuration="30" OffDuration="30" OnPower="1.2" OffPower="0.5" Cadence="110" CadenceResting="80"/>
+               <FreeRide Duration="60" Cadence="0"/>"#,
+        );
+
+        assert_eq!(
+            blocks,
+            vec![
+                Block::SteadyState { duration_ms: 60_000, power: 0.8, cadence: Some(90) },
+                Block::Ramp { duration_ms: 60_000, power_low: 0.4, power_high: 0.6, cadence: Some(85) },
+                Block::Interval {
+                    repeat: 2,
+                    on_power: 1.2,
+                    on_duration_ms: 30_000,
+                    on_cadence: Some(110),
+                    off_power: 0.5,
+                    off_duration_ms: 30_000,
+                    off_cadence: Some(80),
+                },
+                Block::FreeRide { duration_ms: 60_000, cadence: None },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_invalid_cadence_is_an_error_naming_it() {
+        for block in [
+            r#"<SteadyState Duration="60" Power="0.8" Cadence="fast"/>"#,
+            r#"<SteadyState Duration="60" Power="0.8" Cadence="-5"/>"#,
+            r#"<SteadyState Duration="60" Power="0.8" Cadence="NaN"/>"#,
+            r#"<SteadyState Duration="60" Power="0.8" Cadence="70000"/>"#,
+        ] {
+            let error = parse_error(block);
+
+            assert_eq!(
+                error.to_string(),
+                "Line 1: the Cadence of <SteadyState> is missing or invalid.",
+                "{block}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeat_group_lasts_its_blocks_times_its_repeats() {
+        let group = Block::Repeat {
+            repeat: 3,
+            blocks: vec![
+                Block::SteadyState { duration_ms: 60_000, power: 1.0, cadence: None },
+                Block::FreeRide { duration_ms: 30_000, cadence: None },
+            ],
+        };
+
+        assert_eq!(group.duration_ms(), 270_000);
     }
 
     #[test]
@@ -379,7 +488,7 @@ mod tests {
     fn a_negative_power_parses() {
         assert_eq!(
             parse(r#"<SteadyState Duration="60" Power="-1"/>"#),
-            vec![Block::SteadyState { duration_ms: 60_000, power: -1.0 }]
+            vec![Block::SteadyState { duration_ms: 60_000, power: -1.0, cadence: None }]
         );
     }
 
@@ -438,8 +547,8 @@ mod tests {
         assert_eq!(
             blocks,
             vec![
-                Block::FreeRide { duration_ms: u64::MAX },
-                Block::FreeRide { duration_ms: u64::MAX },
+                Block::FreeRide { duration_ms: u64::MAX, cadence: None },
+                Block::FreeRide { duration_ms: u64::MAX, cadence: None },
             ]
         );
     }
@@ -455,8 +564,8 @@ mod tests {
         assert_eq!(
             blocks,
             vec![
-                Block::FreeRide { duration_ms: 20_000 },
-                Block::SteadyState { duration_ms: 60_000, power: 0.8 },
+                Block::FreeRide { duration_ms: 20_000, cadence: None },
+                Block::SteadyState { duration_ms: 60_000, power: 0.8, cadence: None },
             ]
         );
     }
