@@ -23,6 +23,14 @@ pub trait ConnectedDevice {
      * Whether the device's link is up, as `is_connected_to` sees it, and its changes.
      */
     fn link_up_changes(&self) -> watch::Receiver<bool>;
+
+    /**
+     * Whether the device's link is up now, as `is_connected_to` sees it. False while its
+     * supervisor reconnects it.
+     */
+    fn is_link_up(&self) -> bool {
+        *self.link_up_changes().borrow()
+    }
 }
 
 /**

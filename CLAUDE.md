@@ -71,12 +71,13 @@ src-tauri/src/
                    list/reschedule/delete/select_planned_workout, set_planned_workout_note),
                    history.rs (list/get/delete_completed_workout), profile.rs
                    (get/save_user_profile), device.rs (Bluetooth status, scan, connect, which also
-                   sets up the trainer, connect/disconnect the heart rate monitor), trainer.rs (POC set_target_power), workout.rs
+                   sets up the trainer, connect/disconnect the heart rate monitor,
+                   get_devices_in_use: both slots' devices, connected or reconnecting), trainer.rs (POC set_target_power), workout.rs
                    (start/stop/pause/resume, set_workout_intensity, get_workout_status,
                    get_live_recording)
   ipc/             every wire type (serde lives only here and in AppError), each with explicit
                    conversions from the domain type (or back, for an argument): device.rs
-                   (BluetoothDevice, DeviceKindDto, BluetoothStatusDto), ride.rs (RideData,
+                   (BluetoothDevice, DevicesInUse, DeviceKindDto, BluetoothStatusDto), ride.rs (RideData,
                    HeartRateData from a Measurement), workout.rs (WorkoutProgressDto,
                    PhaseDto, IntensityDto, BlockDto: both ways, with cadences and repeat groups), recording.rs (the live stream:
                    LiveRecording, RecordingUpdate, SeriesDto with tMs and workoutMs on every
@@ -210,7 +211,11 @@ src/
                    reorder by drag and drop (@dnd-kit, a handle per block) or arrows;
                    WorkoutChart preview; asks before leaving unsaved), workoutEditor.models.ts
                    (drafts with keys, the backend's validation rules, duration parsing)
-  device/          scan + connect UI (trainers and heart rate monitors)
+  device/          DevicePage: the Bluetooth status, searching while open (useDiscovery, stop/start),
+                   a card per kind (DeviceSection: the device in use (connected, with its live
+                   values, or reconnecting) and the others found; connect, disconnect);
+                   useDevices: DEVICES_UPDATED kept app-wide (useFollowDevices in App.tsx), as
+                   the backend sends only changes, and get_devices_in_use fetched again on each
   workout/         workout library (useWorkoutLibrary hooks, WorkoutLibraryList: select,
                    rename, delete; import a file), WorkoutProfile (power over time by zone), WorkoutChart (the same in
                    watts with axes, for the editor), BlockList (blocks and repeat groups), FTP pre-filled

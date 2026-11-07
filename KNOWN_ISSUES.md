@@ -89,6 +89,10 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## Frontend (PoC)
 
+- **The device page doesn't show the reconnect at startup.** While `reconnect_last_devices`
+  scans for the remembered devices, nothing is in the slots, so the page shows no device in use
+  and doesn't say that Velo is still looking (see Discovery and connecting).
+
 - **The live chart doesn't show what comes next.** `RecordingChart`
   (`src/workout/RecordingChart.tsx`) draws the power, the heart rate and the target the workout
   has set so far, but not the planned blocks still ahead. The points carry `workoutMs` and the

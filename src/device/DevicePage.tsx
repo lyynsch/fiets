@@ -1,108 +1,131 @@
-import { Button, Flex, Heading, Stack } from '@chakra-ui/react';
+import { Alert, Button, HStack, SimpleGrid, Spinner, Text } from '@chakra-ui/react';
 import { invoke } from '@tauri-apps/api/core';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
+import { LuSearch } from 'react-icons/lu';
 import { showError } from '@/errors';
 import { Page } from '@/layout';
-import { useTauriEvent } from '@/useTauriEvent';
-import { BluetoothDevice, DeviceKind } from './device.models';
-import { DeviceList } from './DeviceList';
+import {
+  BluetoothDevice,
+  BluetoothStatus,
+  canScan,
+  CONNECT_COMMAND,
+  DeviceKind,
+  devicesOfKind,
+  DISCONNECT_COMMAND,
+} from './device.models';
+import { DeviceSection } from './DeviceSection';
+import {
+  ScanState,
+  useBluetoothStatus,
+  useDevices,
+  useDevicesInUse,
+  useDiscovery,
+} from './useDevices';
 
-/** The command that connects a device as what discovery found it to be. */
-const CONNECT_COMMAND: Record<DeviceKind, string> = {
-  trainer: 'connect_to_device',
-  heartRateMonitor: 'connect_to_heart_rate_monitor',
-};
+const KINDS: DeviceKind[] = ['trainer', 'heartRateMonitor'];
 
+/**
+ * Finds trainers and heart rate monitors while open, and connects one of each. The app connects
+ * the last ones again at its next start.
+ */
 export const DevicePage = () => {
-  const [devices, setDevices] = useState<BluetoothDevice[]>([]);
-  const isScanning = useRef(false);
-  const isConnecting = useRef(false);
+  const devices = useDevices();
+  const inUse = useDevicesInUse();
+  const bluetoothStatus = useBluetoothStatus();
+  const discovery = useDiscovery(canScan(bluetoothStatus));
+  const [connecting, setConnecting] = useState<Partial<Record<DeviceKind, string>>>({});
+  const [disconnecting, setDisconnecting] = useState<Partial<Record<DeviceKind, boolean>>>({});
 
-  const startScanning = useCallback(() => {
-    console.log('start scanning');
-    if (isScanning.current) {
-      return;
-    }
-
-    isScanning.current = true;
-    invoke('start_device_discovery')
-      .then(() => console.log('Started device listener'))
-      .catch((e) => showError('Failed to start listening', e))
-      .finally(() => (isScanning.current = false));
-  }, []);
-
-  const stopScanning = useCallback(() => {
-    invoke('stop_device_discovery')
-      .then(() => 'Stopped device listener')
-      .catch((e) => showError('Failed to stop listening', e));
-  }, []);
-
-  const getDevices = useCallback(() => {
-    invoke<BluetoothDevice[]>('get_devices')
-      .then((d) => {
-        setDevices(d);
-        console.log('devices', d);
-      })
-      .catch((e) => showError('Failed to get devices', e));
-  }, []);
-
-  const connectToDevice = useCallback((device: BluetoothDevice) => {
-    if (isConnecting.current) {
-      return;
-    }
-
-    isConnecting.current = true;
+  const connect = (device: BluetoothDevice) => {
+    setConnecting((c) => ({ ...c, [device.kind]: device.id }));
     invoke(CONNECT_COMMAND[device.kind], { deviceId: device.id })
-      .catch((e) => showError('Failed to connect', e))
-      .finally(() => (isConnecting.current = false));
-  }, []);
+      .catch((e) => showError(`Could not connect to ${device.name}`, e))
+      .finally(() => setConnecting((c) => ({ ...c, [device.kind]: undefined })));
+  };
 
-  const disconnectTrainer = useCallback(() => {
-    invoke('disconnect_from_device').catch((e) => showError('Failed to disconnect', e));
-  }, []);
-
-  const disconnectHeartRateMonitor = useCallback(() => {
-    invoke('disconnect_from_heart_rate_monitor').catch((e) => showError('Failed to disconnect', e));
-  }, []);
-
-  useTauriEvent<BluetoothDevice[]>('devices_updated', (updated) => {
-    console.log(JSON.stringify(updated));
-    setDevices(updated);
-  });
-
-  useEffect(() => {
-    startScanning();
-  }, [startScanning]);
-
-  const ofKind = (kind: DeviceKind) => devices.filter((d) => d.kind === kind);
+  const disconnect = (kind: DeviceKind) => {
+    setDisconnecting((d) => ({ ...d, [kind]: true }));
+    invoke(DISCONNECT_COMMAND[kind])
+      .catch((e) => showError('Could not disconnect', e))
+      .finally(() => setDisconnecting((d) => ({ ...d, [kind]: false })));
+  };
 
   return (
-    <Page title="Devices">
-      <Flex gap={4} wrap="wrap">
-        <Button size="md" onClick={() => startScanning()}>
-          Start scanning
-        </Button>
-        <Button size="md" onClick={stopScanning}>
-          Stop scanning
-        </Button>
-        <Button size="md" onClick={getDevices}>
-          Get device list
-        </Button>
-        <Button size="md" onClick={disconnectTrainer}>
-          Disconnect trainer
-        </Button>
-        <Button size="md" onClick={disconnectHeartRateMonitor}>
-          Disconnect heart rate monitor
-        </Button>
-      </Flex>
-      <Stack gap={2}>
-        <Heading size="md">Trainers</Heading>
-        <DeviceList devices={ofKind('trainer')} onConnect={connectToDevice} />
-      </Stack>
-      <Stack gap={2}>
-        <Heading size="md">Heart rate monitors</Heading>
-        <DeviceList devices={ofKind('heartRateMonitor')} onConnect={connectToDevice} />
-      </Stack>
+    <Page
+      title="Devices"
+      actions={
+        canScan(bluetoothStatus) && (
+          <ScanControl state={discovery.state} onStart={discovery.start} onStop={discovery.stop} />
+        )
+      }>
+      {bluetoothStatus && <BluetoothAlert status={bluetoothStatus} />}
+      <SimpleGrid columns={{ base: 1, lg: 2 }} gap={6} alignItems="start">
+        {KINDS.map((kind) => (
+          <DeviceSection
+            key={kind}
+            kind={kind}
+            devices={devicesOfKind(devices, inUse[kind], kind)}
+            scanState={discovery.state}
+            canScan={canScan(bluetoothStatus)}
+            connectingId={connecting[kind]}
+            disconnecting={disconnecting[kind] ?? false}
+            onConnect={connect}
+            onDisconnect={disconnect}
+          />
+        ))}
+      </SimpleGrid>
     </Page>
+  );
+};
+
+interface ScanControlProps {
+  state: ScanState;
+  onStart: () => void;
+  onStop: () => void;
+}
+
+const ScanControl = ({ state, onStart, onStop }: ScanControlProps) =>
+  state === 'stopped' ? (
+    <Button variant="outline" onClick={onStart}>
+      <LuSearch /> Search for devices
+    </Button>
+  ) : (
+    <HStack gap={3}>
+      <HStack gap={2} color="fg.muted" aria-live="polite">
+        <Spinner size="sm" />
+        <Text textStyle="sm">Searching…</Text>
+      </HStack>
+      <Button variant="outline" onClick={onStop}>
+        Stop
+      </Button>
+    </HStack>
+  );
+
+const STATUS_TEXT: Record<Exclude<BluetoothStatus, 'on' | 'unknown'>, [string, string]> = {
+  off: ['Bluetooth is off', 'Switch it on to find and connect your devices.'],
+  unavailable: [
+    'Bluetooth is not available',
+    'No Bluetooth adapter was found. Velo keeps checking for one.',
+  ],
+  unauthorized: [
+    'Velo may not use Bluetooth',
+    'Allow Velo to use Bluetooth in the system settings.',
+  ],
+};
+
+/** Why devices can't be found or connected, while Bluetooth can't be used. */
+const BluetoothAlert = ({ status }: { status: BluetoothStatus }) => {
+  if (status === 'on' || status === 'unknown') {
+    return null;
+  }
+  const [title, description] = STATUS_TEXT[status];
+  return (
+    <Alert.Root status="warning">
+      <Alert.Indicator />
+      <Alert.Content>
+        <Alert.Title>{title}</Alert.Title>
+        <Alert.Description>{description}</Alert.Description>
+      </Alert.Content>
+    </Alert.Root>
   );
 };

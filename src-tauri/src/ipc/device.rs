@@ -27,6 +27,18 @@ pub struct BluetoothDevice {
     pub address: String,
 }
 
+/**
+ * The trainer and the heart rate monitor Velo uses (`get_devices_in_use`), each None without
+ * one. A device's `is_connected` is false while its link is down and Velo reconnects it.
+ * `DevicesInUse` in src/device/device.models.ts.
+ */
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicesInUse {
+    pub trainer: Option<BluetoothDevice>,
+    pub heart_rate_monitor: Option<BluetoothDevice>,
+}
+
 /** `DeviceKind` */
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -123,6 +135,40 @@ mod tests {
                 "kind": "heartRateMonitor",
                 "isConnected": true,
                 "address": "00:00:00:00:00:00",
+            })
+        );
+    }
+
+    #[test]
+    fn devices_in_use_are_camel_case_and_null_when_missing() {
+        let trainer = DiscoveredDevice {
+            kind: DeviceKind::Trainer,
+            info: DeviceInfo {
+                id: "hci0/dev_02",
+                name: Some(String::from("KICKR")),
+                address: BDAddr::default(),
+                services: vec![],
+                service_data: HashMap::new(),
+            },
+        };
+        let in_use = DevicesInUse {
+            trainer: Some(BluetoothDevice::from_discovered(&trainer, false)),
+            heart_rate_monitor: None,
+        };
+
+        let json = serde_json::to_value(&in_use).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "trainer": {
+                    "id": "hci0/dev_02",
+                    "name": "KICKR",
+                    "kind": "trainer",
+                    "isConnected": false,
+                    "address": "00:00:00:00:00:00",
+                },
+                "heartRateMonitor": null,
             })
         );
     }

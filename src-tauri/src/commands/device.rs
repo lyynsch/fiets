@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+
+use btleplug::{api::Peripheral as ApiPeripheral, platform::Peripheral};
 use tauri::State;
 use velo_store::last_devices::LastDevices;
 
@@ -6,7 +9,7 @@ use crate::{
         channels::{
             AppErrorChannel, BluetoothStatusChannel, DiscoveredDeviceChannel, MeasurementChannel,
         },
-        error::{AppError, AppResult},
+        error::AppResult,
         session::{
             connect_heart_rate_monitor, connect_trainer, connected_devices, forget_device,
             get_or_create_discovery, get_usable_context, remember_device,
@@ -15,11 +18,14 @@ use crate::{
         state::Slot,
     },
     bluetooth::{
-        device_context::{device_info, DeviceContext},
+        device_context::{device_info, DeviceContext, DeviceInfo},
         discovery::{find_usable_devices, DeviceDiscovery, DeviceKind, DiscoveredDevice},
     },
-    ipc::device::{BluetoothDevice, BluetoothStatusDto},
-    ride::{heart_rate_monitor::HeartRateMonitor, trainer::Trainer, workout::WorkoutState},
+    ipc::device::{BluetoothDevice, BluetoothStatusDto, DevicesInUse},
+    ride::{
+        connected_devices::ConnectedDevice, heart_rate_monitor::HeartRateMonitor, trainer::Trainer,
+        workout::WorkoutState,
+    },
 };
 
 const LOGGER_TARGET: &str = "DeviceCommands";
@@ -93,23 +99,51 @@ pub async fn stop_device_discovery(discovery: State<'_, Slot<DeviceDiscovery>>) 
 }
 
 /**
- * Get the currently connected fitness machine service peripheral
+ * The trainer and the heart rate monitor in use, also while discovery doesn't list them (a
+ * connected device stops advertising) and while their link is down and they reconnect.
+ * DEVICES_UPDATED is sent whenever one is replaced or its link goes up or down.
  */
 #[tauri::command(async)]
-pub async fn get_connected_fms_device(
+pub async fn get_devices_in_use(
     trainer: State<'_, Slot<Trainer>>,
-) -> AppResult<BluetoothDevice> {
-    let trainer = trainer.get().await.ok_or(AppError::NoTrainer)?;
-    let peripheral = trainer
-        .connected_peripheral()
-        .await
-        .ok_or(AppError::NotConnected)?;
-
-    let trainer = DiscoveredDevice {
-        kind: DeviceKind::Trainer,
-        info: device_info(&peripheral).await?,
+    heart_rate_monitor: State<'_, Slot<HeartRateMonitor>>,
+) -> AppResult<DevicesInUse> {
+    let trainer = match trainer.get().await {
+        Some(trainer) => {
+            let is_connected = trainer.is_link_up();
+            Some(in_use(DeviceKind::Trainer, trainer.peripheral(), is_connected).await)
+        }
+        None => None,
     };
-    Ok(BluetoothDevice::from_discovered(&trainer, true))
+    let heart_rate_monitor = match heart_rate_monitor.get().await {
+        Some(monitor) => {
+            let is_connected = monitor.is_link_up();
+            let kind = DeviceKind::HeartRateMonitor;
+            Some(in_use(kind, monitor.peripheral(), is_connected).await)
+        }
+        None => None,
+    };
+    Ok(DevicesInUse {
+        trainer,
+        heart_rate_monitor,
+    })
+}
+
+/**
+ * The device in use on `peripheral`, without its name if the adapter can't tell it.
+ */
+async fn in_use(kind: DeviceKind, peripheral: &Peripheral, is_connected: bool) -> BluetoothDevice {
+    let info = device_info(peripheral).await.unwrap_or_else(|e| {
+        log::warn!(target: &LOGGER_TARGET, "No device info for the {kind:?} in use. {e}");
+        DeviceInfo {
+            id: ApiPeripheral::id(peripheral),
+            name: None,
+            address: peripheral.address(),
+            services: vec![],
+            service_data: HashMap::new(),
+        }
+    });
+    BluetoothDevice::from_discovered(&DiscoveredDevice { kind, info }, is_connected)
 }
 
 /**

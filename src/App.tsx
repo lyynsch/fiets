@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useEffect } from 'react';
 import { Toaster, toaster } from '@/components/ui/toaster';
+import { useFollowDevices } from '@/device';
 import { AppError, errorMessage } from '@/errors';
 import { AppShell } from '@/layout';
 
@@ -15,6 +16,9 @@ const showBackgroundError = (error: AppError) => {
 };
 
 const App = () => {
+  // DEVICES_UPDATED only sends changes, so the list is kept while the device page is closed.
+  useFollowDevices();
+
   // Errors from background tasks (APP_ERROR in src-tauri/src/app/events.rs) have no invoke to
   // reject, so they are shown here, whatever page is open. The backend holds those reported
   // before anyone listened; they are taken once listening, so none falls in between.

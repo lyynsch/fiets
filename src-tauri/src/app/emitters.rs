@@ -131,10 +131,10 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
 }
 
 /**
- * Keeps the list of discovered devices and passes it to `emit` whenever it changes: discovery
- * reports a device or something new about it, or the trainer's or the heart rate monitor's
- * device connects or disconnects (it is replaced, or its link goes up or down). Runs until
- * `discovered` closes.
+ * Keeps the list of discovered devices and passes it to `emit` whenever discovery reports a
+ * device or something new about it, and whenever the trainer or the heart rate monitor is
+ * replaced or its link goes up or down, even if no listed device changed: the device in use
+ * may not be listed (`get_devices_in_use`). Runs until `discovered` closes.
  */
 async fn follow_devices<P: GattPeripheral>(
     mut discovered: Receiver<DiscoveredDevice<P::Id>>,
@@ -162,7 +162,8 @@ async fn follow_devices<P: GattPeripheral>(
         };
 
         let connected = connected_devices(trainers, monitors).await;
-        let mut changed = false;
+        // A device in use changed.
+        let mut changed = found.is_none();
         if let Some(found) = found {
             let is_connected = connected.is_connected(found.kind, &found.info.id);
             let device = BluetoothDevice::from_discovered(&found, is_connected);
@@ -326,6 +327,23 @@ mod tests {
                 .unwrap();
             sleep(Duration::from_millis(10)).await;
             assert_eq!(connected(&emitted), Some(false));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_in_use_that_isn_t_listed_still_sends_the_list() {
+        guard(async {
+            let peripheral = FakePeripheral::new().with_control_point_responder();
+            let trainers = Arc::new(Slot::default());
+            let (_infos, emitted) = follow(&trainers, &Arc::default());
+
+            trainers.replace(Some(trainer_on(&peripheral).await)).await;
+            until(|| !emitted.lock().unwrap().is_empty()).await;
+            trainers.replace(None).await;
+            until(|| emitted.lock().unwrap().len() >= 2).await;
+
+            assert!(emitted.lock().unwrap().iter().all(Vec::is_empty));
         })
         .await;
     }

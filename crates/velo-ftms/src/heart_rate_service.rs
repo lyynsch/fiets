@@ -95,6 +95,13 @@ impl<P: gatt::GattPeripheral> HeartRateService<P> {
     }
 
     /**
+     * The peripheral the service is on, connected or not.
+     */
+    pub fn peripheral(&self) -> &P {
+        self.link.peripheral()
+    }
+
+    /**
      * Whether the link has a session (see `GattLink::is_link_up`). Cheap, but it notices a
      * lost link late. Use `is_connected` to be sure.
      */
