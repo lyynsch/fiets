@@ -43,3 +43,6 @@ docs/FTMS_v1.0.pdf
 .agents/
 .claude/skills/chakra-ui-*
 skills-lock.json
+
+# Local Playwright screenshots and their mock-backend scripts
+devtools/screenshots/
