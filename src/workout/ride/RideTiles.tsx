@@ -1,5 +1,5 @@
-import { Flex, HStack, Icon, IconButton, Text, Button } from '@chakra-ui/react';
-import { LuArrowDown, LuArrowUp, LuMinus, LuPlus } from 'react-icons/lu';
+import { HStack, Icon, Text } from '@chakra-ui/react';
+import { LuArrowDown, LuArrowUp } from 'react-icons/lu';
 import { formatDuration } from '@/calendar/calendar.models';
 import { ProfileShape } from '../workoutProfile.models';
 import { Intensity } from '../workoutProgress.models';
@@ -10,8 +10,6 @@ import {
   DeviationLevel,
   formatCountdown,
   intervalWatts,
-  MAX_PERCENT,
-  MIN_PERCENT,
 } from './ride.models';
 
 const DEVIATION_PALETTE: Record<DeviationLevel, string | undefined> = {
@@ -112,7 +110,10 @@ export const TotalTile = ({ remainingMs, totalMs }: { remainingMs: number; total
   </RideTile>
 );
 
-/** A measurement with its target, if the workout has one */
+/**
+ * A measurement with its target, if the workout has one. The target's line stays empty without
+ * one, so the tiles and the chart below don't move as intervals with a target come and go.
+ */
 export const MetricTile = ({
   label,
   value,
@@ -126,50 +127,6 @@ export const MetricTile = ({
 }) => (
   <RideTile label={label}>
     <BigValue value={value ?? '–'} unit={unit} />
-    {target && <SubValue>{target}</SubValue>}
-  </RideTile>
-);
-
-/**
- * Makes the workout harder or easier by 1 % of every target per tap. The buttons are big, to
- * hit from the bike; ↑ and ↓ do the same.
- */
-export const IntensityTile = ({
-  percent,
-  onStep,
-  onReset,
-}: {
-  percent: number;
-  onStep: (steps: number) => void;
-  onReset: () => void;
-}) => (
-  <RideTile label="Intensity">
-    <Flex alignItems="center" justifyContent="space-between" gap={3}>
-      <IconButton
-        aria-label="Easier by 1 %"
-        size="2xl"
-        variant="subtle"
-        onClick={() => onStep(-1)}
-        disabled={percent <= MIN_PERCENT}>
-        <LuMinus />
-      </IconButton>
-      <BigValue value={percent} unit="%" />
-      <IconButton
-        aria-label="Harder by 1 %"
-        size="2xl"
-        variant="subtle"
-        onClick={() => onStep(1)}
-        disabled={percent >= MAX_PERCENT}>
-        <LuPlus />
-      </IconButton>
-    </Flex>
-    <Button
-      size="xs"
-      variant="ghost"
-      alignSelf="center"
-      onClick={onReset}
-      visibility={percent === 100 ? 'hidden' : undefined}>
-      Reset to 100 %
-    </Button>
+    <SubValue>{target ?? '\u00A0'}</SubValue>
   </RideTile>
 );
