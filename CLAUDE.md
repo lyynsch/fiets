@@ -29,6 +29,7 @@ without Tauri.
 | Check Rust | `cargo check` |
 | Lint Rust | `cargo clippy` |
 | Rust tests | `cargo test` |
+| Frontend tests (Vitest, pure `*.models.ts` logic) | `npm test` |
 
 Verify a change with `cargo check` (Rust) or `npx tsc --noEmit` (TS) at minimum. BLE features
 can't be exercised without a real trainer. Say so rather than claiming they were tested; the
