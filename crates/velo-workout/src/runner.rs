@@ -228,7 +228,11 @@ async fn run(
         let (phase, target, cadence) = if clock.is_paused() {
             (Phase::Paused, PAUSE_TARGET, None)
         } else {
-            (Phase::Running, intensity.adjust(segment.target), segment.cadence)
+            (
+                Phase::Running,
+                intensity.adjust(segment.target),
+                segment.cadence,
+            )
         };
         // The writer only writes changes, and only changes are events.
         sink.set(target);
