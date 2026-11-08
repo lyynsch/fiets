@@ -249,7 +249,8 @@ src/
                    /workout?plan=<id>, which WorkoutPage selects
   history/         the completed workouts' data (useHistory hooks, for a time range;
                    useCompletedWorkoutOfRecording for the summary), RideStatsGrid (a ride's
-                   numbers, in the calendar and the summary). Ride again is
+                   numbers in cards by group (rideStats.models.ts), in the calendar and the
+                   summary). Ride again is
                    /workout?workout=<id>. A change to either reloads both
   profile/         the profile form (name, weight, FTP), useUserProfile
   components/ui/   Chakra v3 snippets from the CLI (provider, color-mode, toaster, tooltip),
