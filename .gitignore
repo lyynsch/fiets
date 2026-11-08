@@ -38,3 +38,8 @@ CLAUDE.local.md
 
 # Bluetooth SIG spec (proprietary, keep local)
 docs/FTMS_v1.0.pdf
+
+# Installed agent skills (skills CLI)
+.agents/
+.claude/skills/chakra-ui-*
+skills-lock.json
