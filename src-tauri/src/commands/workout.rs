@@ -5,6 +5,7 @@ use velo_workout::runner::Command;
 use crate::{
     app::{error::AppResult, session, state::Slot},
     ipc::{
+        library::SelectedWorkout,
         recording::LiveRecording,
         workout::{IntensityDto, WorkoutProgressDto},
     },
@@ -56,6 +57,21 @@ pub async fn set_workout_intensity(
 ) -> AppResult<()> {
     workout_state.set_intensity(intensity.into()).await?;
     Ok(())
+}
+
+/**
+ * The workout the next start runs, None before one is selected. While a workout is running,
+ * the one being ridden.
+ */
+#[tauri::command(async)]
+pub async fn get_selected_workout(
+    workout_state: State<'_, WorkoutState>,
+) -> AppResult<Option<SelectedWorkout>> {
+    Ok(workout_state
+        .selected()
+        .await
+        .as_ref()
+        .map(SelectedWorkout::from))
 }
 
 /**

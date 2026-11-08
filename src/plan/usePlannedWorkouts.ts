@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { invoke } from '@tauri-apps/api/core';
 import { HISTORY_KEY } from '@/history/useHistory';
+import { SELECTED_WORKOUT_KEY } from '@/workout/useWorkoutLibrary';
 import { SelectedWorkout } from '@/workout/workoutLibrary.models';
 import { PlannedWorkout } from './plan.models';
 
@@ -56,7 +57,10 @@ export const useDeletePlannedWorkout = () =>
   usePlanMutation((id: number) => invoke<void>('delete_planned_workout', { id }));
 
 /** Makes a plan's workout the one `start_workout` runs, ridden for the plan. */
-export const useSelectPlannedWorkout = () =>
-  useMutation({
+export const useSelectPlannedWorkout = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
     mutationFn: (id: number) => invoke<SelectedWorkout>('select_planned_workout', { id }),
+    onSuccess: (selected) => queryClient.setQueryData(SELECTED_WORKOUT_KEY, selected),
   });
+};

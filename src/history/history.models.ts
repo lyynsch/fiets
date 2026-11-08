@@ -3,6 +3,12 @@ import { IntensityChangeDto, Pause, Series } from '@/workout/liveRecording.model
 /** `WorkoutEnd` in src-tauri/src/ipc/history.rs */
 export type WorkoutEnd = 'finished' | 'stopped' | 'recovered';
 
+export const END_LABELS: Record<WorkoutEnd, string> = {
+  finished: 'Finished',
+  stopped: 'Stopped',
+  recovered: 'Recovered',
+};
+
 /** `CompletedWorkoutSummary`: a completed workout in the history list */
 export interface CompletedWorkoutSummary {
   id: number;

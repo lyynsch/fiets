@@ -7,9 +7,7 @@ import {
   Heading,
   Input,
   Portal,
-  SimpleGrid,
   Stack,
-  Stat,
   Text,
   Textarea,
 } from '@chakra-ui/react';
@@ -17,7 +15,8 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ConfirmDelete } from '@/components/ConfirmDelete';
 import { errorMessage, showError } from '@/errors';
-import { RideStats, WorkoutEnd } from '@/history/history.models';
+import { END_LABELS } from '@/history/history.models';
+import { RideStatsGrid } from '@/history/RideStats';
 import { useCompletedWorkout, useDeleteCompletedWorkout } from '@/history/useHistory';
 import { fromDateInput, toDateInput } from '@/plan/plan.models';
 import {
@@ -176,12 +175,6 @@ const PlanDetails = ({ entry: { plan, status }, onSelect, onClose }: PlanDetails
   );
 };
 
-const END_LABELS: Record<WorkoutEnd, string> = {
-  finished: 'Finished',
-  stopped: 'Stopped',
-  recovered: 'Recovered',
-};
-
 const RideDetails = ({ id, onClose }: { id: number; onClose: () => void }) => {
   const navigate = useNavigate();
   const { data: ride, error } = useCompletedWorkout(id);
@@ -209,14 +202,7 @@ const RideDetails = ({ id, onClose }: { id: number; onClose: () => void }) => {
         {error && <Text color="fg.error">{errorMessage(error)}</Text>}
         {ride && (
           <Stack gap={6}>
-            <SimpleGrid columns={{ base: 2, md: 3 }} gap={4}>
-              <StatItem label="Time" value={formatDuration(ride.workoutMs)} />
-              <StatItem label="Paused" value={formatDuration(ride.pausedMs)} />
-              <StatItem label="FTP" value={ride.ftp} unit="W" />
-              {statItems(ride.stats).map((item) => (
-                <StatItem key={item.label} {...item} />
-              ))}
-            </SimpleGrid>
+            <RideStatsGrid ride={ride} />
             <RecordingChart series={ride.series} />
           </Stack>
         )}
@@ -236,68 +222,4 @@ const RideDetails = ({ id, onClose }: { id: number; onClose: () => void }) => {
       </Drawer.Footer>
     </>
   );
-};
-
-interface StatItemProps {
-  label: string;
-  value: string | number;
-  unit?: string;
-}
-
-const StatItem = ({ label, value, unit }: StatItemProps) => (
-  <Stat.Root size="sm">
-    <Stat.Label>{label}</Stat.Label>
-    <Stat.ValueText>
-      {value}
-      {unit && <Stat.ValueUnit>{unit}</Stat.ValueUnit>}
-    </Stat.ValueText>
-  </Stat.Root>
-);
-
-/** The stats the devices sent */
-const statItems = (stats: RideStats): StatItemProps[] => {
-  const round = (value: number, digits = 0) => value.toFixed(digits);
-  const items: (StatItemProps | false)[] = [
-    stats.distanceM !== null && {
-      label: 'Distance',
-      value: (stats.distanceM / 1000).toFixed(1),
-      unit: 'km',
-    },
-    stats.averagePowerW !== null && {
-      label: 'Avg power',
-      value: round(stats.averagePowerW),
-      unit: 'W',
-    },
-    stats.normalizedPowerW !== null && {
-      label: 'Normalized power',
-      value: round(stats.normalizedPowerW),
-      unit: 'W',
-    },
-    stats.maxPowerW !== null && { label: 'Max power', value: stats.maxPowerW, unit: 'W' },
-    stats.intensityFactor !== null && {
-      label: 'Intensity factor',
-      value: round(stats.intensityFactor, 2),
-    },
-    stats.trainingStressScore !== null && {
-      label: 'TSS',
-      value: round(stats.trainingStressScore),
-    },
-    stats.workKj !== null && { label: 'Work', value: round(stats.workKj), unit: 'kJ' },
-    stats.averageHeartRateBpm !== null && {
-      label: 'Avg heart rate',
-      value: round(stats.averageHeartRateBpm),
-      unit: 'bpm',
-    },
-    stats.maxHeartRateBpm !== null && {
-      label: 'Max heart rate',
-      value: stats.maxHeartRateBpm,
-      unit: 'bpm',
-    },
-    stats.averageCadenceRpm !== null && {
-      label: 'Avg cadence',
-      value: round(stats.averageCadenceRpm),
-      unit: 'rpm',
-    },
-  ];
-  return items.filter((item): item is StatItemProps => item !== false);
 };

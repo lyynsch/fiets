@@ -5,7 +5,7 @@ use std::path::Path;
 use velo_ftms::gatt::GattPeripheral;
 use velo_store::error::StoreError;
 use velo_store::planned_workouts::{PlannedWorkoutId, PlannedWorkouts};
-use velo_store::workout_library::{LibraryEntry, LibraryWorkout, WorkoutId, WorkoutLibrary};
+use velo_store::workout_library::{LibraryEntry, WorkoutId, WorkoutLibrary};
 use velo_workout::recorder::RecordingJournal;
 use velo_workout::workout_parser::{Workout, WorkoutParser, WorkoutParserError};
 
@@ -59,27 +59,28 @@ pub async fn import_workout(file: &Path, library: &WorkoutLibrary) -> AppResult<
 }
 
 /**
- * Makes a library workout the one the next start runs, and returns it. Rejected while a
- * workout is running.
+ * Makes a library workout the one the next start runs, and returns the selection. Rejected
+ * while a workout is running.
  */
 pub async fn select_workout(
     id: WorkoutId,
     library: &WorkoutLibrary,
     workout_state: &WorkoutState,
-) -> AppResult<LibraryWorkout> {
+) -> AppResult<Selection> {
     select(id, None, library, workout_state).await
 }
 
 /**
  * Makes a plan's library workout the one the next start runs, ridden for the plan, and returns
- * it. A plan whose workout was deleted has nothing to ride. Rejected while a workout is running.
+ * the selection. A plan whose workout was deleted has nothing to ride. Rejected while a workout
+ * is running.
  */
 pub async fn select_planned_workout(
     id: PlannedWorkoutId,
     plans: &PlannedWorkouts,
     library: &WorkoutLibrary,
     workout_state: &WorkoutState,
-) -> AppResult<LibraryWorkout> {
+) -> AppResult<Selection> {
     let plan = plans.get(id).await?;
     let workout_id = plan
         .workout_id
@@ -92,18 +93,18 @@ async fn select(
     planned_id: Option<PlannedWorkoutId>,
     library: &WorkoutLibrary,
     workout_state: &WorkoutState,
-) -> AppResult<LibraryWorkout> {
+) -> AppResult<Selection> {
     let workout = library.get(id).await?;
     let selection = Selection {
         library_id: Some(id.0),
         planned_id: planned_id.map(|id| id.0),
         workout: Workout {
-            name: workout.entry.name.clone(),
-            blocks: workout.blocks.clone(),
+            name: workout.entry.name,
+            blocks: workout.blocks,
         },
     };
-    workout_state.select(selection).await?;
-    Ok(workout)
+    workout_state.select(selection.clone()).await?;
+    Ok(selection)
 }
 
 /**
@@ -189,8 +190,13 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(selected.entry, entry);
-        assert_eq!(selected.blocks.len(), 9);
+        assert_eq!(
+            (selected.library_id, selected.planned_id),
+            (Some(entry.id.0), None)
+        );
+        assert_eq!(selected.workout.name, entry.name);
+        assert_eq!(selected.workout.blocks.len(), 9);
+        assert_eq!(workout_state.selected().await, Some(selected));
         assert!(
             matches!(
                 workout_state.start(200, None, &recorder()).await,
@@ -239,7 +245,10 @@ mod tests {
                 .unwrap();
             until(|| !journal.recording_ids().is_empty()).await;
 
-            assert_eq!(selected.entry, entry);
+            assert_eq!(
+                (selected.library_id, selected.planned_id),
+                (Some(entry.id.0), Some(plan.id.0))
+            );
             let ids = journal.recording_ids();
             let header = journal.header(&ids[0]).unwrap();
             assert_eq!(

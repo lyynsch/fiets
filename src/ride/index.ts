@@ -1,1 +1,1 @@
-export { RideDataDisplay } from './RideDataDisplay';
+export * from './rideData.models';
