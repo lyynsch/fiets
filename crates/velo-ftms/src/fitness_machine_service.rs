@@ -161,11 +161,11 @@ impl<P: gatt::GattPeripheral> FitnessMachineService<P> {
         self.link.close();
     }
 
-    pub async fn get_connected_device(&self) -> Option<P> {
-        if !self.is_connected().await {
-            return None;
-        }
-        Some(self.link.peripheral().clone())
+    /**
+     * The peripheral the service is on, connected or not.
+     */
+    pub fn peripheral(&self) -> &P {
+        self.link.peripheral()
     }
 
     /**

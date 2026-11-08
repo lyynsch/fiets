@@ -11,6 +11,7 @@ use crate::{
     app::{
         channels::{AppErrorChannel, BluetoothStatusChannel, MeasurementChannel},
         error::{AppError, AppResult},
+        reconnects::{Reconnects, Search},
         state::Slot,
     },
     bluetooth::{
@@ -56,10 +57,12 @@ pub async fn forget_device(last_devices: &LastDevices, kind: DeviceKind) {
 /**
  * Connects the trainer and the heart rate monitor of the last run again, at startup, after
  * Bluetooth was set up. Scans meanwhile, since some platforms connect only to a device they
- * saw advertising. Failures are logged, not reported: the devices page shows what connected.
+ * saw advertising. Failures are logged, not reported: `reconnects` has how each goes, for the
+ * devices page, which also stops one through it.
  */
 pub async fn reconnect_last_devices(
     last_devices: &LastDevices,
+    reconnects: &Reconnects,
     device_context: &Slot<DeviceContext>,
     status: &BluetoothStatusChannel,
     devices: TrainerSlots<'_, btleplug::platform::Peripheral>,
@@ -84,7 +87,15 @@ pub async fn reconnect_last_devices(
     if let Err(e) = &scanning {
         log::warn!(target: &LOGGER_TARGET, "Could not scan for the devices to connect again: {e}");
     }
-    reconnect(&remembered, &context, devices, measurements, app_errors).await;
+    reconnect(
+        &remembered,
+        &context,
+        devices,
+        reconnects,
+        measurements,
+        app_errors,
+    )
+    .await;
     if scanning.is_ok() {
         if let Err(e) = context.stop_scan().await {
             log::warn!(target: &LOGGER_TARGET, "Could not stop scanning: {e}");
@@ -95,26 +106,30 @@ pub async fn reconnect_last_devices(
 /**
  * Connects the `remembered` devices through `connector`, each one only while its slot is
  * empty, so a device the rider connects meanwhile wins. Tries each every
- * `RECONNECT_INTERVAL` for `RECONNECT_WINDOW`, both at once.
+ * `RECONNECT_INTERVAL` for `RECONNECT_WINDOW`, both at once, and reports each to `reconnects`.
  */
 async fn reconnect<C: DeviceConnector>(
     remembered: &RememberedDevices,
     connector: &C,
     devices: TrainerSlots<'_, C::Peripheral>,
+    reconnects: &Reconnects,
     measurements: &MeasurementChannel,
     app_errors: &AppErrorChannel,
 ) {
     let trainer = async {
         if let Some(id) = &remembered.trainer {
-            keep_trying(DeviceKind::Trainer, id, || {
+            let search = reconnects.begin(DeviceKind::Trainer, id);
+            let outcome = keep_trying(&search, id, || {
                 reconnect_trainer(id, connector, devices, measurements, app_errors)
             })
             .await;
+            reconnects.end(&search, outcome == Outcome::GaveUp);
         }
     };
     let heart_rate_monitor = async {
         if let Some(id) = &remembered.heart_rate_monitor {
-            keep_trying(DeviceKind::HeartRateMonitor, id, || {
+            let search = reconnects.begin(DeviceKind::HeartRateMonitor, id);
+            let outcome = keep_trying(&search, id, || {
                 reconnect_heart_rate_monitor(
                     id,
                     connector,
@@ -124,43 +139,68 @@ async fn reconnect<C: DeviceConnector>(
                 )
             })
             .await;
+            reconnects.end(&search, outcome == Outcome::GaveUp);
         }
     };
     tokio::join!(trainer, heart_rate_monitor);
 }
 
+/** How `keep_trying` ended. */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /** It connected, or another device took the slot */
+    Done,
+    GaveUp,
+    /** `Reconnects::stop` */
+    Stopped,
+}
+
 /**
  * Calls `attempt` until it connected, found its slot taken, failed in a way trying again can't
- * help, or `RECONNECT_WINDOW` passed, waiting `RECONNECT_INTERVAL` after each failure.
+ * help, `RECONNECT_WINDOW` passed or `search` was stopped, waiting `RECONNECT_INTERVAL` after
+ * each failure. A stop ends the wait, not an attempt under way: a half-made connection would
+ * be left behind.
  */
-async fn keep_trying<Fut>(kind: DeviceKind, device_id: &str, mut attempt: impl FnMut() -> Fut)
+async fn keep_trying<Fut>(
+    search: &Search,
+    device_id: &str,
+    mut attempt: impl FnMut() -> Fut,
+) -> Outcome
 where
     Fut: Future<Output = AppResult<bool>>,
 {
+    let kind = search.kind();
     let deadline = Instant::now() + RECONNECT_WINDOW;
     loop {
+        if search.token.is_cancelled() {
+            log::info!(target: &LOGGER_TARGET, "Stopped connecting the {kind} {device_id} again.");
+            return Outcome::Stopped;
+        }
         match attempt().await {
             Ok(true) => {
                 log::info!(target: &LOGGER_TARGET, "Connected the {kind} {device_id} of the last run again.");
-                return;
+                return Outcome::Done;
             }
             Ok(false) => {
                 log::info!(target: &LOGGER_TARGET, "Not connecting the {kind} {device_id} again: another one was connected.");
-                return;
+                return Outcome::Done;
             }
             Err(e) if !worth_trying_again(&e) => {
                 log::info!(target: &LOGGER_TARGET, "Not connecting the {kind} {device_id} again: {e}");
-                return;
+                return Outcome::GaveUp;
             }
             Err(e) if Instant::now() + RECONNECT_INTERVAL >= deadline => {
                 log::info!(target: &LOGGER_TARGET, "Gave up connecting the {kind} {device_id} again after {RECONNECT_WINDOW:?}: {e}");
-                return;
+                return Outcome::GaveUp;
             }
             Err(e) => {
                 log::debug!(target: &LOGGER_TARGET, "Connecting the {kind} {device_id} again failed, trying again: {e}");
             }
         }
-        tokio::time::sleep(RECONNECT_INTERVAL).await;
+        tokio::select! {
+            () = tokio::time::sleep(RECONNECT_INTERVAL) => {}
+            () = search.token.cancelled() => {}
+        }
     }
 }
 
@@ -192,6 +232,7 @@ mod tests {
     use velo_ftms::uuids::FITNESS_MACHINE_SERVICE_UUID;
 
     use super::*;
+    use crate::app::reconnects::{ReconnectState, ReconnectStatus};
     use crate::app::session::testing::*;
     use crate::ride::{
         connected_devices::ConnectedDevice, heart_rate_monitor::HeartRateMonitor, trainer::Trainer,
@@ -208,6 +249,7 @@ mod tests {
             reconnect_through(&FakeConnector::new(&trainer).or(&hrm), &both(), &slots).await;
 
             assert!(slots.trainer.get().await.unwrap().has_control());
+            assert_eq!(slots.reconnects.status(), ReconnectStatus::default());
             assert!(slots
                 .monitor
                 .get()
@@ -245,15 +287,14 @@ mod tests {
             trainer.set_connect(ConnectBehaviour::Fail);
             let started = Instant::now();
 
-            reconnect_through(
-                &FakeConnector::new(&trainer),
-                &trainer_only(),
-                &Slots::default(),
-            )
-            .await;
+            let slots = Slots::default();
+            reconnect_through(&FakeConnector::new(&trainer), &trainer_only(), &slots).await;
 
             assert_eq!(started.elapsed(), Duration::from_secs(115));
             assert_eq!(trainer.count(&Call::Connect), 24);
+            let gave_up = slots.reconnects.status().trainer.unwrap();
+            assert_eq!(gave_up.state, ReconnectState::GaveUp);
+            assert_eq!(gave_up.device_id, "fake-trainer");
         })
         .await
         .unwrap();
@@ -279,6 +320,31 @@ mod tests {
 
             assert_eq!(trainer.count(&Call::Connect), 4);
             assert!(slots.trainer.get().await.unwrap().has_control());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_search_is_reported_and_stops_when_the_rider_stops_it() {
+        guard(async {
+            let trainer = FakePeripheral::new();
+            trainer.set_connect(ConnectBehaviour::Fail);
+            let slots = Slots::default();
+            let stop = async {
+                until(|| trainer.count(&Call::Connect) == 2).await;
+                let searching = slots.reconnects.status().trainer.unwrap();
+                assert_eq!(searching.state, ReconnectState::Searching);
+                slots.reconnects.stop(DeviceKind::Trainer);
+            };
+            let started = Instant::now();
+
+            let (connector, remembered) = (FakeConnector::new(&trainer), trainer_only());
+            tokio::join!(reconnect_through(&connector, &remembered, &slots), stop);
+
+            // Ended in the wait after the second try, not at the end of the window.
+            assert!(started.elapsed() < RECONNECT_INTERVAL * 2);
+            assert_eq!(trainer.count(&Call::Connect), 2);
+            assert_eq!(slots.reconnects.status(), ReconnectStatus::default());
         })
         .await;
     }
@@ -395,6 +461,7 @@ mod tests {
         trainer: Slot<Trainer<FakePeripheral>>,
         monitor: Slot<HeartRateMonitor<FakePeripheral>>,
         workout_state: WorkoutState,
+        reconnects: Reconnects,
     }
 
     /**
@@ -416,7 +483,15 @@ mod tests {
             heart_rate_monitor: &slots.monitor,
             workout_state: &slots.workout_state,
         };
-        reconnect(remembered, connector, devices, &measurements, &app_errors).await;
+        reconnect(
+            remembered,
+            connector,
+            devices,
+            &slots.reconnects,
+            &measurements,
+            &app_errors,
+        )
+        .await;
     }
 
     fn both() -> RememberedDevices {

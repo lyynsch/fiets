@@ -140,10 +140,10 @@ impl<P: GattPeripheral> Trainer<P> {
     }
 
     /**
-     * The trainer's peripheral, None while it isn't connected.
+     * The trainer's peripheral, connected or not (`ConnectedDevice::is_link_up` tells).
      */
-    pub async fn connected_peripheral(&self) -> Option<P> {
-        self.fms.get_connected_device().await
+    pub fn peripheral(&self) -> &P {
+        self.fms.peripheral()
     }
 
     /**

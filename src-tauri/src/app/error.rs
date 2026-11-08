@@ -25,8 +25,6 @@ pub enum AppError {
     BluetoothUnavailable(BluetoothError),
     #[error("Bluetooth is turned off. Turn it on and try again.")]
     BluetoothOff,
-    #[error("No device is connected.")]
-    NotConnected,
     #[error("No trainer is set up. Connect to a trainer first.")]
     NoTrainer,
     /** The service the device lacks */
@@ -64,7 +62,6 @@ impl AppError {
         match self {
             AppError::BluetoothUnavailable(_) => "bluetoothUnavailable",
             AppError::BluetoothOff => "bluetoothOff",
-            AppError::NotConnected => "notConnected",
             AppError::NoTrainer => "noTrainer",
             AppError::UnsupportedDevice(_) => "unsupportedDevice",
             AppError::DeviceInUse(_) => "deviceInUse",
@@ -160,7 +157,6 @@ mod tests {
         let _exhaustive = |error: &AppError| match error {
             AppError::BluetoothUnavailable(_)
             | AppError::BluetoothOff
-            | AppError::NotConnected
             | AppError::NoTrainer
             | AppError::UnsupportedDevice(_)
             | AppError::DeviceInUse(_)
@@ -177,7 +173,6 @@ mod tests {
         vec![
             AppError::BluetoothUnavailable(BluetoothError::NoAdapter),
             AppError::BluetoothOff,
-            AppError::NotConnected,
             AppError::NoTrainer,
             AppError::UnsupportedDevice(ServiceKind::FitnessMachine),
             AppError::DeviceInUse(DeviceKind::HeartRateMonitor),

@@ -11,7 +11,11 @@ use crate::{
     ride::{measurement::Measurements, target::ErrorSink},
 };
 
-use super::{error::AppError, pending_errors::PendingAppErrors};
+use super::{
+    error::AppError,
+    pending_errors::PendingAppErrors,
+    reconnects::{ReconnectStatus, Reconnects},
+};
 
 /**
  * The trainer's and the heart rate monitor's measurements, which they publish themselves. The
@@ -59,6 +63,7 @@ pub struct Receivers {
     pub discovered: Receiver<DiscoveredDevice>,
     pub app_errors: Receiver<AppError>,
     pub bluetooth_status: watch::Receiver<BluetoothStatus>,
+    pub reconnect_status: watch::Receiver<ReconnectStatus>,
     pub recording_updates: Receiver<LiveUpdate>,
 }
 
@@ -116,12 +121,16 @@ pub fn manage_channels(app: &App) -> Receivers {
     app.manage(BluetoothStatusChannel {
         sender: bluetooth_status_sender,
     });
+    let reconnects = Reconnects::default();
+    let reconnect_status = reconnects.subscribe();
+    app.manage(reconnects);
 
     Receivers {
         measurements,
         discovered,
         app_errors,
         bluetooth_status,
+        reconnect_status,
         recording_updates,
     }
 }
