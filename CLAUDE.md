@@ -234,7 +234,8 @@ src/
                    ReadyCard (the selected workout at the
                    rider's FTP, the devices, Start), the ride screen (ride/: RideScreen with
                    tiles for power against target (tinted by powerDeviation), the interval and
-                   the total counting down, heart rate, cadence and the intensity in 1 % steps
+                   the total counting down, heart rate and cadence, PauseOverlay over them
+                   (Resume, Stop), IntensityBar at the bottom in 1 % steps
                    (useIntensity over intensitySender: sent after a pause in the taps, one
                    request at a time), ↑/↓ and Space (useRideKeys); ride.models.ts, tested
                    with Vitest), RideSummary (the ride once saved, until Done). The workout
