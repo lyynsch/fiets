@@ -5,7 +5,6 @@ import {
   Field,
   Flex,
   Heading,
-  Input,
   Portal,
   Stack,
   Text,
@@ -14,6 +13,7 @@ import {
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ConfirmDelete } from '@/components/ConfirmDelete';
+import { DateField } from '@/components/DateField';
 import { errorMessage, showError } from '@/errors';
 import { END_LABELS } from '@/history/history.models';
 import { RideStatsGrid } from '@/history/RideStats';
@@ -24,6 +24,7 @@ import {
   useReschedulePlannedWorkout,
   useSetPlannedWorkoutNote,
 } from '@/plan/usePlannedWorkouts';
+import { formatDateTime, useDateFormat } from '@/profile';
 import { RecordingChart } from '@/workout/RecordingChart';
 import { CalendarEntry, DELETED_WORKOUT, EntrySelection, formatDuration } from './calendar.models';
 import { StatusBadge } from './EntryStatus';
@@ -70,6 +71,7 @@ interface PlanDetailsProps {
 }
 
 const PlanDetails = ({ entry: { plan, status }, onSelect, onClose }: PlanDetailsProps) => {
+  const dateFormat = useDateFormat();
   const navigate = useNavigate();
   const reschedule = useReschedulePlannedWorkout();
   const setNote = useSetPlannedWorkoutNote();
@@ -113,11 +115,10 @@ const PlanDetails = ({ entry: { plan, status }, onSelect, onClose }: PlanDetails
         <Stack gap={6}>
           <Field.Root>
             <Field.Label>Day</Field.Label>
-            <Input
-              type="date"
+            <DateField
               value={toDateInput(plan.plannedFor)}
               disabled={reschedule.isPending}
-              onChange={(e) => moveTo(e.currentTarget.value)}
+              onChange={moveTo}
             />
           </Field.Root>
           <Field.Root>
@@ -148,7 +149,7 @@ const PlanDetails = ({ entry: { plan, status }, onSelect, onClose }: PlanDetails
                   variant="outline"
                   justifyContent="space-between"
                   onClick={() => onSelect({ kind: 'ride', id: ride.id })}>
-                  <Text>{new Date(ride.startedAt).toLocaleString()}</Text>
+                  <Text>{formatDateTime(new Date(ride.startedAt), dateFormat)}</Text>
                   <Text color="fg.muted">{formatDuration(ride.workoutMs)}</Text>
                 </Button>
               ))}
@@ -177,6 +178,7 @@ const PlanDetails = ({ entry: { plan, status }, onSelect, onClose }: PlanDetails
 
 const RideDetails = ({ id, onClose }: { id: number; onClose: () => void }) => {
   const navigate = useNavigate();
+  const dateFormat = useDateFormat();
   const { data: ride, error } = useCompletedWorkout(id);
   const remove = useDeleteCompletedWorkout();
 
@@ -193,7 +195,7 @@ const RideDetails = ({ id, onClose }: { id: number; onClose: () => void }) => {
           <Drawer.Title>{ride ? ride.workoutName ?? DELETED_WORKOUT : 'Ride'}</Drawer.Title>
           {ride && (
             <Text textStyle="sm" color="fg.muted">
-              {new Date(ride.startedAt).toLocaleString()} · {END_LABELS[ride.end]}
+              {formatDateTime(new Date(ride.startedAt), dateFormat)} · {END_LABELS[ride.end]}
             </Text>
           )}
         </Stack>

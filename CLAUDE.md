@@ -94,7 +94,7 @@ src-tauri/src/
                    (PlannedWorkoutDto with its rides), history.rs
                    (CompletedWorkoutSummary with the workout and plan ids, Detail with
                    RideStatsDto and the series as in the live recording),
-                   profile.rs (UserProfile with the weight in kg)
+                   profile.rs (UserProfile with the weight in kg, the date format and the weight unit)
   bluetooth/       BLE discovery/connection (DeviceContext), adapter_state.rs (BluetoothStatus
                    on/off/unknown/unavailable/unauthorized, followed by a DeviceContext task
                    that also restarts the scan when Bluetooth comes back on),
@@ -179,7 +179,8 @@ crates/
                    source_hash (SHA-256 of the file), create (by a created_key UUID) and update
                    from the editor, validated; an updated import is no longer its file's, so
                    importing that file again adds a copy; list, get, rename, delete),
-                   user_profiles.rs (UserProfiles: get, save over row 1; weight in g),
+                   user_profiles.rs (UserProfiles: get, save over row 1; weight in g whatever unit it
+                   is shown in; DateFormat, WeightUnit),
                    planned_workouts.rs (PlannedWorkouts: plan (idempotent by plan_key), list a
                    time range, get, reschedule, set_note, delete; each plan with its rides),
                    last_devices.rs (LastDevices: the device id last connected per DeviceRole,
@@ -252,7 +253,9 @@ src/
                    numbers in cards by group (rideStats.models.ts), in the calendar and the
                    summary). Ride again is
                    /workout?workout=<id>. A change to either reloads both
-  profile/         the profile form (name, weight, FTP), useUserProfile
+  profile/         ProfilePage: read-only rows, one field edited at a time and saved alone (name,
+                   weight, FTP, date format, weight unit), useUserProfile; useDateFormat +
+                   formatDate/formatDateTime (profile.models.ts): how every date is written
   theme.ts         the Chakra system the provider uses: our color scales (each built around one
                    picked main color; orange and teal take black text) and the font, Plus
                    Jakarta Sans, bundled from @fontsource-variable (imported in main.tsx);
@@ -261,6 +264,7 @@ src/
                    imported via the `@/` alias
   components/      ConfirmDelete: what every delete of saved data goes through (says what stays);
                    the editor's blocks are a draft and go at once
+                   DateField: a day, typed or picked, in the profile's date format
   useStoredState.ts state kept in localStorage (the sidebar, the calendar's view)
   errors.ts        AppError type + errorMessage() for rejected invokes
   useTauriEvent.ts useTauriEvent (listen while mounted, unlisten on unmount) and
