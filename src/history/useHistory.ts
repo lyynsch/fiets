@@ -27,6 +27,23 @@ export const useCompletedWorkout = (id: number | null) =>
     staleTime: Infinity,
   });
 
+/** How often `useCompletedWorkoutOfRecording` asks again until the record is saved */
+const UNTIL_SAVED_MS = 500;
+
+/**
+ * The completed workout recorded as `recordingId` (a live recording's), once its record is
+ * saved (`find_completed_workout`): null until then, asked again every half second. Null as
+ * the id fetches nothing.
+ */
+export const useCompletedWorkoutOfRecording = (recordingId: string | null) =>
+  useQuery({
+    queryKey: [...HISTORY_KEY, 'recording', recordingId],
+    queryFn: () => invoke<CompletedWorkoutDetail | null>('find_completed_workout', { recordingId }),
+    enabled: recordingId !== null,
+    refetchInterval: (query) => (query.state.data == null ? UNTIL_SAVED_MS : false),
+    staleTime: Infinity,
+  });
+
 /** Removes a completed workout, and reloads the lists afterwards, also when it failed. */
 export const useDeleteCompletedWorkout = () => {
   const queryClient = useQueryClient();

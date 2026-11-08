@@ -86,8 +86,24 @@ export const useUpdateWorkout = () =>
 export const useDeleteWorkout = () =>
   useLibraryMutation((id: number) => invoke<void>('delete_workout', { id }));
 
-/** Makes a workout the one `start_workout` runs, and returns it with its blocks. */
-export const useSelectWorkout = () =>
-  useMutation({
-    mutationFn: (id: number) => invoke<SelectedWorkout>('select_workout', { id }),
+export const SELECTED_WORKOUT_KEY = ['selectedWorkout'];
+
+/**
+ * The workout `start_workout` runs, null before one is selected (`get_selected_workout`).
+ * While a workout runs, the one being ridden. The select mutations keep it up to date.
+ */
+export const useSelectedWorkout = () =>
+  useQuery({
+    queryKey: SELECTED_WORKOUT_KEY,
+    queryFn: () => invoke<SelectedWorkout | null>('get_selected_workout'),
+    staleTime: Infinity,
   });
+
+/** Makes a workout the one `start_workout` runs, and returns it with its blocks. */
+export const useSelectWorkout = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => invoke<SelectedWorkout>('select_workout', { id }),
+    onSuccess: (selected) => queryClient.setQueryData(SELECTED_WORKOUT_KEY, selected),
+  });
+};

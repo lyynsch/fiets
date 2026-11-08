@@ -138,6 +138,14 @@ impl WorkoutState {
     }
 
     /**
+     * The workout the next `start` runs, None before the first `select`. It can't change while
+     * a workout is active, so it is also the one being ridden then.
+     */
+    pub async fn selected(&self) -> Option<Selection> {
+        self.inner.lock().await.selected.clone()
+    }
+
+    /**
      * Starts the runner on the trainer (None if there is none), its recording in
      * `recordings`, and the per-workout task that publishes its progress and follows the
      * trainer's pauses. The recorder listens before the runner starts, so it misses nothing;
@@ -459,6 +467,24 @@ mod tests {
             assert_eq!((finished.elapsed_ms, finished.target_power), (2_000, None));
             assert!(state.inner.lock().await.active().is_none());
             assert_eq!(state.progress(), Some(finished));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_selection_stays_while_its_workout_runs_and_after() {
+        guard(async {
+            assert_eq!(WorkoutState::default().selected().await, None);
+            let state = selected(vec![steady(60)]).await;
+            state.start(200, trainer(), &recorder()).await.unwrap();
+
+            assert_eq!(
+                state.selected().await,
+                Some(selection(vec![steady(60)])),
+                "the workout being ridden"
+            );
+            state.stop().await.unwrap();
+            assert_eq!(state.selected().await, Some(selection(vec![steady(60)])));
         })
         .await;
     }

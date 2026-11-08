@@ -73,13 +73,14 @@ src-tauri/src/
   commands/        #[tauri::command]s: app_errors.rs (take_pending_app_errors), library.rs
                    (import/create/update/list/get/rename/select/delete_workout), plan.rs (plan_workout,
                    list/reschedule/delete/select_planned_workout, set_planned_workout_note),
-                   history.rs (list/get/delete_completed_workout), profile.rs
+                   history.rs (list/get/find/delete_completed_workout; find: by a live
+                   recording's id, None until it is saved), profile.rs
                    (get/save_user_profile), device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor,
                    get_devices_in_use: both slots' devices, connected or reconnecting,
                    get_reconnect_status, stop_reconnecting), trainer.rs (POC set_target_power), workout.rs
                    (start/stop/pause/resume, set_workout_intensity, get_workout_status,
-                   get_live_recording)
+                   get_selected_workout (also the one being ridden), get_live_recording)
   ipc/             every wire type (serde lives only here and in AppError), each with explicit
                    conversions from the domain type (or back, for an argument): device.rs
                    (BluetoothDevice, DevicesInUse, ReconnectStatusDto, DeviceKindDto (also an argument),
@@ -87,7 +88,8 @@ src-tauri/src/
                    HeartRateData from a Measurement), workout.rs (WorkoutProgressDto,
                    PhaseDto, IntensityDto, BlockDto: both ways, with cadences and repeat groups), recording.rs (the live stream:
                    LiveRecording, RecordingUpdate, SeriesDto with tMs and workoutMs on every
-                   point), library.rs (WorkoutSummary with durationMs, WorkoutDetail, SelectedWorkout), plan.rs
+                   point), library.rs (WorkoutSummary with durationMs, WorkoutDetail, SelectedWorkout from the
+                   Selection, with the plan id), plan.rs
                    (PlannedWorkoutDto with its rides), history.rs
                    (CompletedWorkoutSummary with the workout and plan ids, Detail with
                    RideStatsDto and the series as in the live recording),
