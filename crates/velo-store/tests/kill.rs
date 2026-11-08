@@ -39,7 +39,11 @@ mod kill {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("velo.db");
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["kill::a_recording_survives_a_kill", "--exact", "--nocapture"])
+            .args([
+                "kill::a_recording_survives_a_kill",
+                "--exact",
+                "--nocapture",
+            ])
             .env(CHILD_DATABASE, &path)
             .stdout(Stdio::piped())
             .spawn()

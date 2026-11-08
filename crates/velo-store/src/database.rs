@@ -11,8 +11,8 @@ use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 
 use crate::error::{ErrorSink, StoreError};
-use crate::schema;
 use crate::retry::RetryPolicy;
+use crate::schema;
 
 const LOGGER_TARGET: &str = "Database";
 const THREAD_NAME: &str = "velo-db";
@@ -277,7 +277,9 @@ impl Worker {
         self.connection = None;
         match set_aside(path) {
             Ok(kept) => (self.location.errors)(StoreError::SetAside(kept)),
-            Err(e) => log::error!(target: LOGGER_TARGET, "Could not set the damaged database aside: {e}"),
+            Err(e) => {
+                log::error!(target: LOGGER_TARGET, "Could not set the damaged database aside: {e}")
+            }
         }
     }
 
@@ -685,7 +687,10 @@ mod tests {
         let profiles: i64 = kept
             .query_row("SELECT count(*) FROM user_profile", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(profiles, 1, "the old data is kept, with its write-ahead log");
+        assert_eq!(
+            profiles, 1,
+            "the old data is kept, with its write-ahead log"
+        );
     }
 
     #[tokio::test]

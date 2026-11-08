@@ -12,8 +12,8 @@ pub mod heart_rate_service;
 pub mod indoor_bike_data;
 pub mod link_supervisor;
 pub mod machine_status;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod units;
 mod utils;
 pub mod uuids;
-#[cfg(any(test, feature = "testing"))]
-pub mod testing;
