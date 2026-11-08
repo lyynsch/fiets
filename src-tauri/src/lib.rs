@@ -24,6 +24,7 @@ use app::{
         RecordingChannel,
     },
     emitters::spawn_emitters,
+    reconnects::Reconnects,
     session::{self, reconnect_last_devices, set_up_bluetooth, TrainerSlots},
     state::Slot,
 };
@@ -32,13 +33,13 @@ use commands::{
     app_errors::take_pending_app_errors,
     device::{
         connect_to_device, connect_to_heart_rate_monitor, disconnect_from_device,
-        disconnect_from_heart_rate_monitor, get_bluetooth_status, get_connected_fms_device,
-        get_devices, start_device_discovery, stop_device_discovery,
+        disconnect_from_heart_rate_monitor, get_bluetooth_status, get_devices, get_devices_in_use,
+        get_reconnect_status, start_device_discovery, stop_device_discovery, stop_reconnecting,
     },
     history::{delete_completed_workout, get_completed_workout, list_completed_workouts},
     library::{
-        create_workout, delete_workout, get_workout, import_workout, list_workouts,
-        rename_workout, select_workout, update_workout,
+        create_workout, delete_workout, get_workout, import_workout, list_workouts, rename_workout,
+        select_workout, update_workout,
     },
     plan::{
         delete_planned_workout, list_planned_workouts, plan_workout, reschedule_planned_workout,
@@ -168,6 +169,7 @@ pub fn run() {
                 .await;
                 reconnect_last_devices(
                     &bluetooth_handle.state::<LastDevices>(),
+                    &bluetooth_handle.state::<Reconnects>(),
                     &device_context,
                     &status,
                     TrainerSlots {
@@ -190,7 +192,9 @@ pub fn run() {
             disconnect_from_device,
             connect_to_heart_rate_monitor,
             disconnect_from_heart_rate_monitor,
-            get_connected_fms_device,
+            get_devices_in_use,
+            get_reconnect_status,
+            stop_reconnecting,
             start_device_discovery,
             stop_device_discovery,
             import_workout,

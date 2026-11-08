@@ -91,6 +91,13 @@ impl<P: GattPeripheral> HeartRateMonitor<P> {
     }
 
     /**
+     * The monitor's peripheral, connected or not (`ConnectedDevice::is_link_up` tells).
+     */
+    pub fn peripheral(&self) -> &P {
+        self.hrs.peripheral()
+    }
+
+    /**
      * Stops the monitor's tasks, waits for them (at most `TASK_STOP_TIMEOUT`), closes the HRS
      * and disconnects unless `disconnect` is false (another monitor uses the peripheral now).
      * Afterwards nothing connects through this monitor, also through clones taken earlier.

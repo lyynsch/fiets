@@ -4,7 +4,6 @@ import { toaster } from '@/components/ui/toaster';
 export type AppErrorKind =
   | 'bluetoothUnavailable'
   | 'bluetoothOff'
-  | 'notConnected'
   | 'noTrainer'
   | 'unsupportedDevice'
   | 'deviceInUse'

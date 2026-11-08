@@ -75,8 +75,8 @@ mod tests {
 
         assert_eq!(kinds(&taken), ["noTrainer", "bluetoothOff"]);
         assert!(matches!(
-            pending.hold_or_pass(AppError::NotConnected),
-            Some(AppError::NotConnected)
+            pending.hold_or_pass(AppError::NoTrainer),
+            Some(AppError::NoTrainer)
         ));
         assert!(pending.take().is_empty(), "taken once");
     }

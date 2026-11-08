@@ -85,7 +85,8 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   restart, CoreBluetooth's UUID is kept per Mac, and whether a device the adapter hasn't seen
   advertising since the start is found within the scan is not checked. A device id that
   changes (a strap with a random address, an Android id) is never found, and the app scans
-  for 2 minutes in vain. Nothing tells the UI that a reconnect is in progress or gave up.
+  for 2 minutes in vain. The device page shows it as looking for the trainer "from last time",
+  and then as not found, the same as a device that is switched off.
 
 ## Frontend (PoC)
 

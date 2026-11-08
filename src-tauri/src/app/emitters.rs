@@ -6,7 +6,7 @@ use velo_ftms::gatt::GattPeripheral;
 use crate::{
     bluetooth::discovery::DiscoveredDevice,
     ipc::{
-        device::{BluetoothDevice, BluetoothStatusDto},
+        device::{BluetoothDevice, BluetoothStatusDto, ReconnectStatusDto},
         recording::RecordingUpdate,
         ride::MeasurementEvent,
         workout::WorkoutProgressDto,
@@ -21,8 +21,8 @@ use super::{
     channels::Receivers,
     device_list::DeviceList,
     events::{
-        APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, RECORDING_UPDATE, RIDE_DATA,
-        WORKOUT_STATUS,
+        APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, RECONNECT_STATUS,
+        RECORDING_UPDATE, RIDE_DATA, WORKOUT_STATUS,
     },
     pending_errors::PendingAppErrors,
     session::connected_devices,
@@ -40,6 +40,7 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
         discovered,
         mut app_errors,
         mut bluetooth_status,
+        mut reconnect_status,
         mut recording_updates,
     } = receivers;
 
@@ -81,6 +82,16 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
             let status = BluetoothStatusDto::from(*bluetooth_status.borrow_and_update());
             if let Err(e) = bluetooth_status_handle.emit(BLUETOOTH_STATUS, status) {
                 log::error!("Failed to emit the Bluetooth status: {e}");
+            }
+        }
+    });
+
+    let reconnect_status_handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        while reconnect_status.changed().await.is_ok() {
+            let status = ReconnectStatusDto::from(&*reconnect_status.borrow_and_update());
+            if let Err(e) = reconnect_status_handle.emit(RECONNECT_STATUS, status) {
+                log::error!("Failed to emit the reconnect status: {e}");
             }
         }
     });
@@ -131,10 +142,10 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
 }
 
 /**
- * Keeps the list of discovered devices and passes it to `emit` whenever it changes: discovery
- * reports a device or something new about it, or the trainer's or the heart rate monitor's
- * device connects or disconnects (it is replaced, or its link goes up or down). Runs until
- * `discovered` closes.
+ * Keeps the list of discovered devices and passes it to `emit` whenever discovery reports a
+ * device or something new about it, and whenever the trainer or the heart rate monitor is
+ * replaced or its link goes up or down, even if no listed device changed: the device in use
+ * may not be listed (`get_devices_in_use`). Runs until `discovered` closes.
  */
 async fn follow_devices<P: GattPeripheral>(
     mut discovered: Receiver<DiscoveredDevice<P::Id>>,
@@ -162,7 +173,8 @@ async fn follow_devices<P: GattPeripheral>(
         };
 
         let connected = connected_devices(trainers, monitors).await;
-        let mut changed = false;
+        // A device in use changed.
+        let mut changed = found.is_none();
         if let Some(found) = found {
             let is_connected = connected.is_connected(found.kind, &found.info.id);
             let device = BluetoothDevice::from_discovered(&found, is_connected);
@@ -326,6 +338,23 @@ mod tests {
                 .unwrap();
             sleep(Duration::from_millis(10)).await;
             assert_eq!(connected(&emitted), Some(false));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_in_use_that_isn_t_listed_still_sends_the_list() {
+        guard(async {
+            let peripheral = FakePeripheral::new().with_control_point_responder();
+            let trainers = Arc::new(Slot::default());
+            let (_infos, emitted) = follow(&trainers, &Arc::default());
+
+            trainers.replace(Some(trainer_on(&peripheral).await)).await;
+            until(|| !emitted.lock().unwrap().is_empty()).await;
+            trainers.replace(None).await;
+            until(|| emitted.lock().unwrap().len() >= 2).await;
+
+            assert!(emitted.lock().unwrap().iter().all(Vec::is_empty));
         })
         .await;
     }
