@@ -13,6 +13,7 @@ import { useMemo } from 'react';
 import { LuChevronLeft, LuChevronRight, LuPlus } from 'react-icons/lu';
 import { CompletedWorkoutSummary } from '@/history/history.models';
 import { startOfDay } from '@/plan/plan.models';
+import { formatDate, useDateFormat } from '@/profile';
 import { CalendarEntry, EntrySelection, formatHoursMinutes, weekdayNames } from './calendar.models';
 import { EntryChip } from './EntryStatus';
 
@@ -177,6 +178,7 @@ const Day = ({
   onSelect,
   onPlan,
 }: DayProps) => {
+  const dateFormat = useDateFormat();
   const date = new Date(day);
   return (
     <Stack
@@ -206,7 +208,7 @@ const Day = ({
         )}
         {!isPast && (
           <IconButton
-            aria-label={`Plan a workout on ${date.toLocaleDateString()}`}
+            aria-label={`Plan a workout on ${formatDate(date, dateFormat)}`}
             size="2xs"
             variant="ghost"
             opacity={0}

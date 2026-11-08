@@ -772,7 +772,8 @@ mod tests {
 
     fn insert_profile(tx: &Transaction<'_>) -> Result<(), StoreError> {
         tx.execute(
-            "INSERT INTO user_profile (id, name, updated_at) VALUES (1, 'Lyn', 0)",
+            "INSERT INTO user_profile (id, name, date_format, weight_unit, updated_at)
+             VALUES (1, 'Lyn', 'system', 'kg', 0)",
             [],
         )?;
         Ok(())

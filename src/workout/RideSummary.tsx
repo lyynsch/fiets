@@ -6,6 +6,7 @@ import { END_LABELS } from '@/history/history.models';
 import { RideStatsGrid } from '@/history/RideStats';
 import { useCompletedWorkoutOfRecording } from '@/history/useHistory';
 import { Page } from '@/layout';
+import { formatDateTime, useDateFormat } from '@/profile';
 import { RecordingChart } from './RecordingChart';
 
 /**
@@ -20,6 +21,7 @@ export const RideSummary = ({
   onDone: () => void;
 }) => {
   const navigate = useNavigate();
+  const dateFormat = useDateFormat();
   const { data: ride, error } = useCompletedWorkoutOfRecording(recordingId);
 
   return (
@@ -43,7 +45,7 @@ export const RideSummary = ({
       {ride && (
         <Stack gap={8}>
           <Text color="fg.muted">
-            {END_LABELS[ride.end]} · {new Date(ride.startedAt).toLocaleString()}
+            {END_LABELS[ride.end]} · {formatDateTime(new Date(ride.startedAt), dateFormat)}
           </Text>
           <RideStatsGrid ride={ride} />
           <RecordingChart series={ride.series} />

@@ -79,6 +79,8 @@ CREATE TABLE user_profile (
   name TEXT NOT NULL,
   weight_g INTEGER CHECK (weight_g IS NULL OR weight_g > 0),
   ftp_w INTEGER CHECK (ftp_w IS NULL OR ftp_w > 0),
+  date_format TEXT NOT NULL CHECK (date_format IN ('system','day_month_year_dots','day_month_year_slashes','month_day_year','year_month_day')),
+  weight_unit TEXT NOT NULL CHECK (weight_unit IN ('kg','lb')),  -- how it is shown: weight_g is always grams
   updated_at INTEGER NOT NULL                          -- unix ms
 );
 
@@ -259,7 +261,8 @@ mod tests {
         insert_profile(&connection);
 
         let second = connection.execute(
-            "INSERT INTO user_profile (id, name, updated_at) VALUES (2, 'Other', 0)",
+            "INSERT INTO user_profile (id, name, date_format, weight_unit, updated_at)
+             VALUES (2, 'Other', 'system', 'kg', 0)",
             [],
         );
 
@@ -267,6 +270,22 @@ mod tests {
             constraint_code(second),
             Some(rusqlite::ErrorCode::ConstraintViolation)
         );
+    }
+
+    #[test]
+    fn a_date_format_and_a_weight_unit_are_known_ones() {
+        let connection = created();
+        let insert = |date_format: &str, weight_unit: &str| {
+            connection.execute(
+                "INSERT INTO user_profile (id, name, date_format, weight_unit, updated_at)
+                 VALUES (1, 'Lyn', ?1, ?2, 0)",
+                [date_format, weight_unit],
+            )
+        };
+
+        assert!(constraint_code(insert("dd-mm", "kg")).is_some());
+        assert!(constraint_code(insert("system", "stone")).is_some());
+        insert("year_month_day", "lb").unwrap();
     }
 
     #[test]
@@ -413,7 +432,8 @@ mod tests {
     fn insert_profile(connection: &Connection) {
         connection
             .execute(
-                "INSERT INTO user_profile (id, name, updated_at) VALUES (1, 'Lyn', 0)",
+                "INSERT INTO user_profile (id, name, date_format, weight_unit, updated_at)
+                 VALUES (1, 'Lyn', 'system', 'kg', 0)",
                 [],
             )
             .unwrap();

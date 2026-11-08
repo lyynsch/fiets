@@ -13,7 +13,8 @@ pub struct UserProfiles {
 }
 
 /**
- * Who rides: a name, and the weight and FTP if the rider gave them.
+ * Who rides: a name, the weight and FTP if the rider gave them, and how the app shows dates
+ * and the weight.
  */
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserProfile {
@@ -22,6 +23,76 @@ pub struct UserProfile {
     pub weight_g: Option<u32>,
     /** W */
     pub ftp_w: Option<u16>,
+    pub date_format: DateFormat,
+    pub weight_unit: WeightUnit,
+}
+
+/**
+ * How dates are written.
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateFormat {
+    /** As the operating system's language writes them */
+    System,
+    /** 31.12.2026 */
+    DayMonthYearDots,
+    /** 31/12/2026 */
+    DayMonthYearSlashes,
+    /** 12/31/2026 */
+    MonthDayYear,
+    /** 2026-12-31 */
+    YearMonthDay,
+}
+
+impl DateFormat {
+    /** The `date_format` column's value, which never changes */
+    fn column(self) -> &'static str {
+        match self {
+            DateFormat::System => "system",
+            DateFormat::DayMonthYearDots => "day_month_year_dots",
+            DateFormat::DayMonthYearSlashes => "day_month_year_slashes",
+            DateFormat::MonthDayYear => "month_day_year",
+            DateFormat::YearMonthDay => "year_month_day",
+        }
+    }
+
+    fn from_column(value: &str) -> DateFormat {
+        match value {
+            "day_month_year_dots" => DateFormat::DayMonthYearDots,
+            "day_month_year_slashes" => DateFormat::DayMonthYearSlashes,
+            "month_day_year" => DateFormat::MonthDayYear,
+            "year_month_day" => DateFormat::YearMonthDay,
+            // The schema allows only "system" besides these.
+            _ => DateFormat::System,
+        }
+    }
+}
+
+/**
+ * The unit the weight is shown and entered in. It is always stored in grams.
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeightUnit {
+    Kg,
+    Lb,
+}
+
+impl WeightUnit {
+    /** The `weight_unit` column's value, which never changes */
+    fn column(self) -> &'static str {
+        match self {
+            WeightUnit::Kg => "kg",
+            WeightUnit::Lb => "lb",
+        }
+    }
+
+    fn from_column(value: &str) -> WeightUnit {
+        match value {
+            "lb" => WeightUnit::Lb,
+            // The schema allows only "kg" besides this.
+            _ => WeightUnit::Kg,
+        }
+    }
 }
 
 impl UserProfiles {
@@ -37,13 +108,20 @@ impl UserProfiles {
             .read(RetryPolicy::Interactive, |tx| {
                 let profile = tx
                     .query_row(
-                        "SELECT name, weight_g, ftp_w FROM user_profile WHERE id = 1",
+                        "SELECT name, weight_g, ftp_w, date_format, weight_unit
+                         FROM user_profile WHERE id = 1",
                         [],
                         |row| {
                             Ok(UserProfile {
                                 name: row.get(0)?,
                                 weight_g: row.get(1)?,
                                 ftp_w: row.get(2)?,
+                                date_format: DateFormat::from_column(
+                                    row.get::<_, String>(3)?.as_str(),
+                                ),
+                                weight_unit: WeightUnit::from_column(
+                                    row.get::<_, String>(4)?.as_str(),
+                                ),
                             })
                         },
                     )
@@ -76,14 +154,24 @@ impl UserProfiles {
         self.database
             .write(RetryPolicy::Interactive, move |tx| {
                 tx.execute(
-                    "INSERT INTO user_profile (id, name, weight_g, ftp_w, updated_at)
-                     VALUES (1, ?1, ?2, ?3, ?4)
+                    "INSERT INTO user_profile
+                       (id, name, weight_g, ftp_w, date_format, weight_unit, updated_at)
+                     VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT (id) DO UPDATE SET
                        name = excluded.name,
                        weight_g = excluded.weight_g,
                        ftp_w = excluded.ftp_w,
+                       date_format = excluded.date_format,
+                       weight_unit = excluded.weight_unit,
                        updated_at = excluded.updated_at",
-                    params![saved.name, saved.weight_g, saved.ftp_w, updated_at],
+                    params![
+                        saved.name,
+                        saved.weight_g,
+                        saved.ftp_w,
+                        saved.date_format.column(),
+                        saved.weight_unit.column(),
+                        updated_at
+                    ],
                 )?;
                 Ok(())
             })
@@ -125,9 +213,9 @@ mod tests {
         let (dir, profiles) = profiles();
         profiles.save(&lyn()).await.unwrap();
         let changed = UserProfile {
-            name: "Lyn".into(),
             weight_g: None,
             ftp_w: Some(260),
+            ..lyn()
         };
 
         profiles.save(&changed).await.unwrap();
@@ -135,6 +223,33 @@ mod tests {
 
         assert_eq!(profiles.get().await.unwrap(), Some(changed));
         assert_eq!(row_count(&dir), 1);
+    }
+
+    #[tokio::test]
+    async fn every_date_format_and_weight_unit_reads_back() {
+        let (_dir, profiles) = profiles();
+        let date_formats = [
+            DateFormat::System,
+            DateFormat::DayMonthYearDots,
+            DateFormat::DayMonthYearSlashes,
+            DateFormat::MonthDayYear,
+            DateFormat::YearMonthDay,
+        ];
+
+        for (date_format, weight_unit) in date_formats
+            .into_iter()
+            .flat_map(|format| [(format, WeightUnit::Kg), (format, WeightUnit::Lb)])
+        {
+            let profile = UserProfile {
+                date_format,
+                weight_unit,
+                ..lyn()
+            };
+
+            profiles.save(&profile).await.unwrap();
+
+            assert_eq!(profiles.get().await.unwrap(), Some(profile));
+        }
     }
 
     #[tokio::test]
@@ -211,6 +326,8 @@ mod tests {
             name: "Lyn".into(),
             weight_g: Some(64_500),
             ftp_w: Some(245),
+            date_format: DateFormat::System,
+            weight_unit: WeightUnit::Kg,
         }
     }
 
