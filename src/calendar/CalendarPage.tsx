@@ -70,7 +70,6 @@ export const CalendarPage = () => {
     <HStack gap={3}>
       {!isNarrow && (
         <SegmentGroup.Root
-          size="sm"
           value={view}
           onValueChange={(e) => e.value && isView(e.value) && setView(e.value)}>
           <SegmentGroup.Indicator />
@@ -96,7 +95,7 @@ export const CalendarPage = () => {
           />
         </SegmentGroup.Root>
       )}
-      <Button size="sm" onClick={() => setPlanDay(today)}>
+      <Button onClick={() => setPlanDay(today)}>
         <LuPlus /> Plan workout
       </Button>
     </HStack>
