@@ -23,8 +23,8 @@ export interface RideOverlay {
 
 interface WorkoutChartProps extends Omit<BoxProps, 'children'> {
   blocks: WorkoutBlock[];
-  /** W, what the powers (fractions of FTP) are drawn as */
-  ftp: number;
+  /** W, what the powers (fractions of FTP) are drawn as; left out, they are drawn as % of FTP */
+  ftp?: number;
   /** The top-level block to stand out, the others dimmed; null: none */
   highlighted?: number | null;
   /** Called with the top-level block a shape belongs to, when it is clicked */
@@ -40,8 +40,8 @@ const TIME_STEPS = [30, 60, 120, 300, 600, 900, 1800, 3600, 7200];
 const MAX_TIME_TICKS = 8;
 
 /**
- * The workout's target power in watts over time, with axes: each stretch colored by its zone,
- * a free ride drawn grey, FTP as a dashed line. Hovering a stretch tells its power and cadence.
+ * The workout's target power over time in watts (or % of FTP), with axes: each stretch colored
+ * by its zone, a free ride drawn grey, FTP as a dashed line. Hovering a stretch tells its power and cadence.
  * With `ride`, the blocks are drawn with its intensity, the ridden part dimmed up to a cursor,
  * with the power and the heart rate over them.
  */
@@ -57,8 +57,11 @@ export const WorkoutChart = ({
   const shapes = useMemo(() => profileShapes(blocks), [blocks]);
   const totalMs = shapes.reduce((sum, shape) => sum + shape.durationMs, 0);
   const intensity = ride?.intensity;
-  const watts = (fraction: number) => {
-    const planned = Math.round(fraction * ftp);
+  // Everything below is in the chart's unit, which has this many to FTP.
+  const atFtp = ftp ?? 100;
+  const unit = ftp === undefined ? '%' : 'W';
+  const level = (fraction: number) => {
+    const planned = Math.round(fraction * atFtp);
     return intensity ? applyIntensity(planned, intensity) : planned;
   };
   const heartRate = useMemo(() => (ride ? heartRateScale(ride.heartRate) : null), [ride]);
@@ -73,15 +76,15 @@ export const WorkoutChart = ({
     );
   }
 
-  const topW = Math.max(
-    ftp * MIN_TOP,
-    ...shapes.flatMap((shape) => [watts(shape.from), watts(shape.to)]),
+  const top = Math.max(
+    atFtp * MIN_TOP,
+    ...shapes.flatMap((shape) => [level(shape.from), level(shape.to)]),
     ...(ride ? [Math.max(0, ...ride.power.values) * 1.05] : [])
   );
-  const wattStep = niceWattStep(topW);
-  const wattTicks = Array.from(
-    { length: Math.floor(topW / wattStep) },
-    (_, i) => (i + 1) * wattStep
+  const levelStep = niceLevelStep(top);
+  const levelTicks = Array.from(
+    { length: Math.floor(top / levelStep) },
+    (_, i) => (i + 1) * levelStep
   );
   const timeStep =
     (TIME_STEPS.find((s) => totalMs / (s * 1000) <= MAX_TIME_TICKS) ?? 14_400) * 1000;
@@ -89,7 +92,7 @@ export const WorkoutChart = ({
     { length: Math.floor(totalMs / timeStep) + 1 },
     (_, i) => i * timeStep
   );
-  const y = (w: number) => topW - w;
+  const y = (value: number) => top - value;
   const elapsedMs = ride ? Math.min(ride.elapsedMs, totalMs) : 0;
 
   return (
@@ -99,19 +102,19 @@ export const WorkoutChart = ({
       columnGap={2}
       rowGap={1}
       role="img"
-      aria-label="Power over time, in watts"
+      aria-label={`Power over time, in ${ftp === undefined ? '% of FTP' : 'watts'}`}
       {...boxProps}>
-      {/* The watts, beside the plot */}
+      {/* The levels, beside the plot */}
       <Box position="relative" minWidth="10" textStyle="xs" color="fg.muted">
-        {wattTicks.map((watts) => (
+        {levelTicks.map((tick) => (
           <Text
-            key={watts}
+            key={tick}
             position="absolute"
             insetEnd={0}
-            top={`${(1 - watts / topW) * 100}%`}
+            top={`${(1 - tick / top) * 100}%`}
             transform="translateY(-50%)"
             lineHeight="1">
-            {watts} W
+            {tick} {unit}
           </Text>
         ))}
       </Box>
@@ -119,16 +122,16 @@ export const WorkoutChart = ({
         <svg
           width="100%"
           height="100%"
-          viewBox={`0 0 ${totalMs} ${topW}`}
+          viewBox={`0 0 ${totalMs} ${top}`}
           preserveAspectRatio="none"
           style={{ display: 'block', overflow: 'visible' }}>
-          {wattTicks.map((watts) => (
+          {levelTicks.map((tick) => (
             <line
-              key={watts}
+              key={tick}
               x1={0}
               x2={totalMs}
-              y1={y(watts)}
-              y2={y(watts)}
+              y1={y(tick)}
+              y2={y(tick)}
               stroke="var(--chakra-colors-border-muted)"
               strokeWidth={1}
               vectorEffect="non-scaling-stroke"
@@ -138,8 +141,9 @@ export const WorkoutChart = ({
             <Shape
               key={i}
               shape={shape}
-              watts={watts}
-              top={topW}
+              level={level}
+              unit={unit}
+              top={top}
               dimmed={highlighted !== null && shape.block !== highlighted}
               onClick={onSelectBlock && (() => onSelectBlock(shape.block))}
             />
@@ -147,8 +151,8 @@ export const WorkoutChart = ({
           <line
             x1={0}
             x2={totalMs}
-            y1={y(ftp)}
-            y2={y(ftp)}
+            y1={y(atFtp)}
+            y2={y(atFtp)}
             stroke="var(--chakra-colors-fg-muted)"
             strokeWidth={1}
             strokeDasharray="4 4"
@@ -160,13 +164,13 @@ export const WorkoutChart = ({
                 x={0}
                 y={0}
                 width={elapsedMs}
-                height={topW}
+                height={top}
                 fill="var(--chakra-colors-bg)"
                 opacity={0.45}
               />
               {heartRate && (
                 <Line
-                  d={linePath(ride.heartRate, totalMs, (bpm) => y(heartRate.toUnit(bpm) * topW))}
+                  d={linePath(ride.heartRate, totalMs, (bpm) => y(heartRate.toUnit(bpm) * top))}
                   color={SERIES_COLORS.heartRate[mode]}
                 />
               )}
@@ -178,7 +182,7 @@ export const WorkoutChart = ({
                 x1={elapsedMs}
                 x2={elapsedMs}
                 y1={0}
-                y2={topW}
+                y2={top}
                 stroke="var(--chakra-colors-fg)"
                 strokeWidth={2}
                 vectorEffect="non-scaling-stroke"
@@ -189,13 +193,13 @@ export const WorkoutChart = ({
         <Text
           position="absolute"
           insetEnd={1}
-          top={`${(1 - ftp / topW) * 100}%`}
+          top={`${(1 - atFtp / top) * 100}%`}
           transform="translateY(-100%)"
           textStyle="xs"
           color="fg.muted"
           lineHeight="1.4"
           pointerEvents="none">
-          FTP {ftp} W
+          {ftp === undefined ? 'FTP' : `FTP ${ftp} W`}
         </Text>
       </Box>
       {heartRate && (
@@ -239,24 +243,30 @@ export const WorkoutChart = ({
 
 const Shape = ({
   shape,
-  watts,
+  level,
+  unit,
   top,
   dimmed,
   onClick,
 }: {
   shape: ProfileShape;
-  /** W, a fraction of FTP as drawn */
-  watts: (fraction: number) => number;
+  /** A fraction of FTP as drawn, in `unit` */
+  level: (fraction: number) => number;
+  unit: string;
   top: number;
   dimmed: boolean;
   onClick?: () => void;
 }) => {
   const [x0, x1] = [shape.startMs, shape.startMs + shape.durationMs];
-  const [from, to] = [watts(shape.from), watts(shape.to)];
+  const [from, to] = [level(shape.from), level(shape.to)];
   const color = shape.free
     ? 'var(--chakra-colors-gray-muted)'
     : tokenVar(zoneColor((shape.from + shape.to) / 2));
-  const power = shape.free ? 'free ride' : from === to ? `${from} W` : `${from} → ${to} W`;
+  const power = shape.free
+    ? 'free ride'
+    : from === to
+      ? `${from} ${unit}`
+      : `${from} → ${to} ${unit}`;
   const cadence = shape.cadence === null ? '' : `, ${shape.cadence} rpm`;
   return (
     <polygon
@@ -338,6 +348,6 @@ const heartRateScale = (points: Points<number | null>) => {
   return { toUnit: (bpm: number) => (bpm - low) / (high - low), ticks };
 };
 
-/** W between the lines: 25, 50, 100 or 200, for no more than 6 of them */
-const niceWattStep = (topW: number): number =>
-  [25, 50, 100, 200].find((step) => topW / step <= 6) ?? 500;
+/** The chart's units between the lines: 25, 50, 100 or 200, for no more than 6 of them */
+const niceLevelStep = (top: number): number =>
+  [25, 50, 100, 200].find((step) => top / step <= 6) ?? 500;

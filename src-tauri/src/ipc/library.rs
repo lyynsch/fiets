@@ -1,5 +1,5 @@
-use serde::Serialize;
-use velo_store::workout_library::{LibraryEntry, LibraryWorkout};
+use serde::{Deserialize, Serialize};
+use velo_store::workout_library::{LibraryEntry, LibraryWorkout, WorkoutCategory};
 
 use super::workout::BlockDto;
 use crate::ride::workout::Selection;
@@ -17,6 +17,26 @@ pub struct WorkoutSummary {
     pub duration_ms: u64,
     /** Unix ms */
     pub imported_at: i64,
+    pub category: Option<WorkoutCategoryDto>,
+    /** By name */
+    pub tags: Vec<String>,
+}
+
+/**
+ * `WorkoutCategory`, both ways (`create_workout` and `update_workout` take it).
+ * `WorkoutCategory` in src/workout/workoutLibrary.models.ts.
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkoutCategoryDto {
+    Recovery,
+    Endurance,
+    Tempo,
+    SweetSpot,
+    Threshold,
+    Vo2Max,
+    Anaerobic,
+    Sprint,
 }
 
 /**
@@ -45,7 +65,40 @@ pub struct WorkoutDetail {
     pub name: String,
     /** The whole workout, its blocks back to back */
     pub duration_ms: u64,
+    pub category: Option<WorkoutCategoryDto>,
+    /** By name */
+    pub tags: Vec<String>,
     pub blocks: Vec<BlockDto>,
+}
+
+impl From<WorkoutCategory> for WorkoutCategoryDto {
+    fn from(category: WorkoutCategory) -> WorkoutCategoryDto {
+        match category {
+            WorkoutCategory::Recovery => WorkoutCategoryDto::Recovery,
+            WorkoutCategory::Endurance => WorkoutCategoryDto::Endurance,
+            WorkoutCategory::Tempo => WorkoutCategoryDto::Tempo,
+            WorkoutCategory::SweetSpot => WorkoutCategoryDto::SweetSpot,
+            WorkoutCategory::Threshold => WorkoutCategoryDto::Threshold,
+            WorkoutCategory::Vo2Max => WorkoutCategoryDto::Vo2Max,
+            WorkoutCategory::Anaerobic => WorkoutCategoryDto::Anaerobic,
+            WorkoutCategory::Sprint => WorkoutCategoryDto::Sprint,
+        }
+    }
+}
+
+impl From<WorkoutCategoryDto> for WorkoutCategory {
+    fn from(category: WorkoutCategoryDto) -> WorkoutCategory {
+        match category {
+            WorkoutCategoryDto::Recovery => WorkoutCategory::Recovery,
+            WorkoutCategoryDto::Endurance => WorkoutCategory::Endurance,
+            WorkoutCategoryDto::Tempo => WorkoutCategory::Tempo,
+            WorkoutCategoryDto::SweetSpot => WorkoutCategory::SweetSpot,
+            WorkoutCategoryDto::Threshold => WorkoutCategory::Threshold,
+            WorkoutCategoryDto::Vo2Max => WorkoutCategory::Vo2Max,
+            WorkoutCategoryDto::Anaerobic => WorkoutCategory::Anaerobic,
+            WorkoutCategoryDto::Sprint => WorkoutCategory::Sprint,
+        }
+    }
 }
 
 impl From<LibraryEntry> for WorkoutSummary {
@@ -55,6 +108,8 @@ impl From<LibraryEntry> for WorkoutSummary {
             name: entry.name,
             duration_ms: entry.duration_ms,
             imported_at: entry.imported_at,
+            category: entry.labels.category.map(Into::into),
+            tags: entry.labels.tags,
         }
     }
 }
@@ -81,6 +136,8 @@ impl From<LibraryWorkout> for WorkoutDetail {
             id: workout.entry.id.0,
             name: workout.entry.name,
             duration_ms: workout.entry.duration_ms,
+            category: workout.entry.labels.category.map(Into::into),
+            tags: workout.entry.labels.tags,
             blocks: workout.blocks.iter().map(BlockDto::from).collect(),
         }
     }
@@ -99,6 +156,8 @@ mod tests {
             name: "Sweet spot".into(),
             duration_ms: 3_150_000,
             imported_at: 1_761_475_200_000,
+            category: Some(WorkoutCategoryDto::SweetSpot),
+            tags: vec!["indoor".into()],
         };
 
         assert_eq!(
@@ -107,9 +166,35 @@ mod tests {
                 "id": 3,
                 "name": "Sweet spot",
                 "durationMs": 3_150_000,
-                "importedAt": 1_761_475_200_000_i64
+                "importedAt": 1_761_475_200_000_i64,
+                "category": "sweetSpot",
+                "tags": ["indoor"]
             })
         );
+    }
+
+    #[test]
+    fn categories_are_camel_case_both_ways() {
+        for (category, wire) in [
+            (WorkoutCategoryDto::Recovery, "recovery"),
+            (WorkoutCategoryDto::Endurance, "endurance"),
+            (WorkoutCategoryDto::Tempo, "tempo"),
+            (WorkoutCategoryDto::SweetSpot, "sweetSpot"),
+            (WorkoutCategoryDto::Threshold, "threshold"),
+            (WorkoutCategoryDto::Vo2Max, "vo2Max"),
+            (WorkoutCategoryDto::Anaerobic, "anaerobic"),
+            (WorkoutCategoryDto::Sprint, "sprint"),
+        ] {
+            assert_eq!(serde_json::to_value(category).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<WorkoutCategoryDto>(wire.into()).unwrap(),
+                category
+            );
+            assert_eq!(
+                WorkoutCategoryDto::from(WorkoutCategory::from(category)),
+                category
+            );
+        }
     }
 
     #[test]
@@ -143,6 +228,8 @@ mod tests {
             id: 3,
             name: "Short".into(),
             duration_ms: 60_000,
+            category: None,
+            tags: vec![],
             blocks: vec![BlockDto::from(&Block::FreeRide {
                 duration_ms: 60_000,
                 cadence: None,
@@ -155,6 +242,8 @@ mod tests {
                 "id": 3,
                 "name": "Short",
                 "durationMs": 60_000,
+                "category": null,
+                "tags": [],
                 "blocks": [{ "type": "freeRide", "duration_ms": 60_000, "cadence": null }]
             })
         );

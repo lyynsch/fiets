@@ -3,6 +3,8 @@ import {
   Button,
   Card,
   EmptyState,
+  Grid,
+  Heading,
   HStack,
   Icon,
   SegmentGroup,
@@ -12,7 +14,15 @@ import {
   Text,
 } from '@chakra-ui/react';
 import { ComponentProps, ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
-import { LuClock, LuLayoutGrid, LuLibrary, LuList, LuPlus, LuUpload } from 'react-icons/lu';
+import {
+  LuClock,
+  LuLayoutGrid,
+  LuLibrary,
+  LuList,
+  LuPlus,
+  LuSearchX,
+  LuUpload,
+} from 'react-icons/lu';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PlanDialog } from '@/calendar/PlanDialog';
 import { formatDuration } from '@/calendar/calendar.models';
@@ -24,22 +34,44 @@ import { asWorkoutBlock } from '@/workout/workoutBlocks.models';
 import { WorkoutSummary } from '@/workout/workoutLibrary.models';
 import { WorkoutProfile } from '@/workout/WorkoutProfile';
 import { useImportWorkoutFile, useWorkout, useWorkouts } from '@/workout/useWorkoutLibrary';
+import { LibraryFilterBar } from './LibraryFilterBar';
+import {
+  LibraryFilters,
+  NO_FILTERS,
+  allTags,
+  filterWorkouts,
+  groupByCategory,
+} from './library.models';
 import { WorkoutDrawer } from './WorkoutDrawer';
+import { WorkoutLabels } from './WorkoutLabels';
 
 type View = 'grid' | 'list';
 const isView = (value: string): value is View => value === 'grid' || value === 'list';
 
+type Grouping = 'none' | 'category';
+const isGrouping = (value: string): value is Grouping => value === 'none' || value === 'category';
+
 /** As many columns as fit, none narrower than this */
 const CARD_MIN_WIDTH = '15rem';
+/** Columns that stay when there are few cards, so one card isn't as wide as the page */
+const CARD_COLUMNS = `repeat(auto-fill, minmax(${CARD_MIN_WIDTH}, 1fr))`;
 
 /**
- * The workouts in the library, by name, as cards or a list: each one's name, duration and power
- * profile. Open one for its blocks, to ride, plan, edit, rename or delete it; make a new one or
- * import a workout file. `/library?workout=<id>` opens that workout (where the editor returns).
+ * The workouts in the library, by name, as cards or a list: each one's name, category, tags,
+ * duration and power profile. Search them by name, filter them by category, duration and tags,
+ * or group them by category (remembered, the filters are not). Open one for its blocks, to
+ * ride, plan, edit, rename or delete it; make a new one or import a workout file.
+ * `/library?workout=<id>` opens that workout (where the editor returns).
  */
 export const LibraryPage = () => {
   const workouts = useWorkouts();
   const [view, setView] = useStoredState<View>('velo.library.view', 'grid', isView);
+  const [grouping, setGrouping] = useStoredState<Grouping>(
+    'velo.library.grouping',
+    'none',
+    isGrouping
+  );
+  const [filters, setFilters] = useState<LibraryFilters>(NO_FILTERS);
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [openId, setOpenId] = useState<number | null>(() => {
@@ -102,19 +134,38 @@ export const LibraryPage = () => {
     if (workouts.data.length === 0) {
       return <EmptyLibrary />;
     }
-    const Item = view === 'grid' ? WorkoutCard : WorkoutRow;
-    const items = workouts.data.map((workout) => (
-      <Box as="li" key={workout.id}>
-        <Item workout={workout} onOpen={() => setOpenId(workout.id)} />
-      </Box>
-    ));
-    return view === 'grid' ? (
-      <SimpleGrid as="ul" minChildWidth={CARD_MIN_WIDTH} gap={4} listStyle="none">
-        {items}
-      </SimpleGrid>
-    ) : (
-      <Stack as="ul" gap={0} listStyle="none" borderWidth="1px" borderRadius="l3" overflow="hidden">
-        {items}
+    const shown = filterWorkouts(workouts.data, filters);
+    const list = (items: WorkoutSummary[]) => (
+      <WorkoutList view={view} workouts={items} onOpen={setOpenId} />
+    );
+    return (
+      <Stack gap={6}>
+        <LibraryFilterBar
+          filters={filters}
+          onChange={setFilters}
+          tags={allTags(workouts.data)}
+          shown={shown.length}
+          total={workouts.data.length}
+          grouped={grouping === 'category'}
+          onGroupedChange={(grouped) => setGrouping(grouped ? 'category' : 'none')}
+        />
+        {shown.length === 0 ? (
+          <NoMatches onClear={() => setFilters(NO_FILTERS)} />
+        ) : grouping === 'category' ? (
+          groupByCategory(shown).map((group) => (
+            <Stack as="section" key={group.label} gap={3}>
+              <Heading as="h2" size="md">
+                {group.label}{' '}
+                <Text as="span" color="fg.muted" fontWeight="normal">
+                  {group.workouts.length}
+                </Text>
+              </Heading>
+              {list(group.workouts)}
+            </Stack>
+          ))
+        ) : (
+          list(shown)
+        )}
       </Stack>
     );
   };
@@ -136,6 +187,32 @@ export const LibraryPage = () => {
         onClose={() => setPlanWorkoutId(null)}
       />
     </Page>
+  );
+};
+
+const WorkoutList = ({
+  view,
+  workouts,
+  onOpen,
+}: {
+  view: View;
+  workouts: WorkoutSummary[];
+  onOpen: (id: number) => void;
+}) => {
+  const Item = view === 'grid' ? WorkoutCard : WorkoutRow;
+  const items = workouts.map((workout) => (
+    <Box as="li" key={workout.id}>
+      <Item workout={workout} onOpen={() => onOpen(workout.id)} />
+    </Box>
+  ));
+  return view === 'grid' ? (
+    <Grid as="ul" templateColumns={CARD_COLUMNS} gap={4} listStyle="none">
+      {items}
+    </Grid>
+  ) : (
+    <Stack as="ul" gap={0} listStyle="none" borderWidth="1px" borderRadius="l3" overflow="hidden">
+      {items}
+    </Stack>
   );
 };
 
@@ -168,6 +245,7 @@ const WorkoutCard = ({ workout, onOpen }: ItemProps) => (
             {workout.name}
           </Card.Title>
           <Duration ms={workout.durationMs} />
+          <WorkoutLabels category={workout.category} tags={workout.tags} limit={3} paddingTop={1} />
         </Stack>
         <Profile workoutId={workout.id} height="12" />
       </Card.Body>
@@ -192,7 +270,8 @@ const WorkoutRow = ({ workout, onOpen }: ItemProps) => (
       <Text flex={1} fontWeight="medium" truncate title={workout.name}>
         {workout.name}
       </Text>
-      <Profile workoutId={workout.id} width="40" height="6" hideBelow="sm" />
+      <WorkoutLabels category={workout.category} tags={workout.tags} limit={2} hideTagsBelow="md" />
+      <Profile workoutId={workout.id} width="40" height="6" hideBelow="md" />
       <Box minWidth="16" textAlign="end">
         <Duration ms={workout.durationMs} />
       </Box>
@@ -225,6 +304,21 @@ const Profile = ({
   // A workout that can't be read still has its name and duration; it just has no profile.
   return blocks ? <WorkoutProfile blocks={blocks} {...boxProps} /> : <Box {...boxProps} />;
 };
+
+const NoMatches = ({ onClear }: { onClear: () => void }) => (
+  <EmptyState.Root>
+    <EmptyState.Content>
+      <EmptyState.Indicator>
+        <LuSearchX />
+      </EmptyState.Indicator>
+      <EmptyState.Title>No workouts match</EmptyState.Title>
+      <EmptyState.Description>Try another search or fewer filters.</EmptyState.Description>
+      <Button variant="outline" onClick={onClear}>
+        Clear filters
+      </Button>
+    </EmptyState.Content>
+  </EmptyState.Root>
+);
 
 const EmptyLibrary = () => (
   <EmptyState.Root>

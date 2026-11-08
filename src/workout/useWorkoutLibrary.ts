@@ -4,9 +4,29 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { useCallback } from 'react';
 import { showError } from '@/errors';
 import { WorkoutBlock, toBlockDto } from './workoutBlocks.models';
-import { SelectedWorkout, WorkoutDetail, WorkoutSummary } from './workoutLibrary.models';
+import {
+  SelectedWorkout,
+  WorkoutCategory,
+  WorkoutDetail,
+  WorkoutSummary,
+} from './workoutLibrary.models';
 
 const WORKOUTS_KEY = ['workouts'];
+
+/** What the editor saves */
+interface EditedWorkout {
+  name: string;
+  blocks: WorkoutBlock[];
+  category: WorkoutCategory | null;
+  tags: string[];
+}
+
+const editedArgs = ({ name, blocks, category, tags }: EditedWorkout) => ({
+  name,
+  blocks: blocks.map(toBlockDto),
+  category,
+  tags,
+});
 
 /** The workouts in the library, by name (`list_workouts`). */
 export const useWorkouts = () =>
@@ -73,14 +93,14 @@ export const useRenameWorkout = () =>
 
 /** Adds a workout made in the editor (`create_workout`). */
 export const useCreateWorkout = () =>
-  useLibraryMutation(({ name, blocks }: { name: string; blocks: WorkoutBlock[] }) =>
-    invoke<WorkoutSummary>('create_workout', { name, blocks: blocks.map(toBlockDto) })
+  useLibraryMutation((workout: EditedWorkout) =>
+    invoke<WorkoutSummary>('create_workout', editedArgs(workout))
   );
 
-/** Replaces a library workout's name and blocks (`update_workout`). */
+/** Replaces a library workout's name, blocks, category and tags (`update_workout`). */
 export const useUpdateWorkout = () =>
-  useLibraryMutation(({ id, name, blocks }: { id: number; name: string; blocks: WorkoutBlock[] }) =>
-    invoke<WorkoutSummary>('update_workout', { id, name, blocks: blocks.map(toBlockDto) })
+  useLibraryMutation(({ id, ...workout }: EditedWorkout & { id: number }) =>
+    invoke<WorkoutSummary>('update_workout', { id, ...editedArgs(workout) })
   );
 
 export const useDeleteWorkout = () =>

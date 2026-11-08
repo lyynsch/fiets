@@ -1,4 +1,6 @@
-use rusqlite::{params, OptionalExtension, Row};
+use std::collections::{HashMap, HashSet};
+
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use velo_workout::validation::validate_blocks;
@@ -35,6 +37,63 @@ pub struct LibraryEntry {
     pub duration_ms: u64,
     /** Unix ms */
     pub imported_at: i64,
+    pub labels: WorkoutLabels,
+}
+
+/**
+ * How the rider sorts a workout: its category, if they gave it one, and their own tags, by
+ * name. A file brings neither.
+ */
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkoutLabels {
+    pub category: Option<WorkoutCategory>,
+    pub tags: Vec<String>,
+}
+
+/**
+ * What kind of training a workout is.
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkoutCategory {
+    Recovery,
+    Endurance,
+    Tempo,
+    SweetSpot,
+    Threshold,
+    Vo2Max,
+    Anaerobic,
+    Sprint,
+}
+
+impl WorkoutCategory {
+    /** The `category` column's value, which never changes */
+    fn column(self) -> &'static str {
+        match self {
+            WorkoutCategory::Recovery => "recovery",
+            WorkoutCategory::Endurance => "endurance",
+            WorkoutCategory::Tempo => "tempo",
+            WorkoutCategory::SweetSpot => "sweet_spot",
+            WorkoutCategory::Threshold => "threshold",
+            WorkoutCategory::Vo2Max => "vo2_max",
+            WorkoutCategory::Anaerobic => "anaerobic",
+            WorkoutCategory::Sprint => "sprint",
+        }
+    }
+
+    fn from_column(value: &str) -> Option<WorkoutCategory> {
+        match value {
+            "recovery" => Some(WorkoutCategory::Recovery),
+            "endurance" => Some(WorkoutCategory::Endurance),
+            "tempo" => Some(WorkoutCategory::Tempo),
+            "sweet_spot" => Some(WorkoutCategory::SweetSpot),
+            "threshold" => Some(WorkoutCategory::Threshold),
+            "vo2_max" => Some(WorkoutCategory::Vo2Max),
+            "anaerobic" => Some(WorkoutCategory::Anaerobic),
+            "sprint" => Some(WorkoutCategory::Sprint),
+            // The schema allows nothing else.
+            _ => None,
+        }
+    }
 }
 
 /**
@@ -46,7 +105,14 @@ pub struct LibraryWorkout {
     pub blocks: Vec<Block>,
 }
 
-const ENTRY_COLUMNS: &str = "id, name, duration_ms, imported_at";
+const ENTRY_COLUMNS: &str = "id, name, duration_ms, imported_at, category";
+
+/** In an UPDATE of a workout: whether its stored blocks are the new ones (?3, in format ?2) */
+const SAME_BLOCKS: &str = "(blocks = ?3 AND format_version = ?2)";
+
+/** Mirrored by the editor (`workoutEditor.models.ts`), so what it accepts can be saved */
+const MAX_TAGS: usize = 20;
+const MAX_TAG_CHARS: usize = 30;
 
 impl WorkoutLibrary {
     pub(crate) fn new(database: Database) -> WorkoutLibrary {
@@ -91,30 +157,38 @@ impl WorkoutLibrary {
                     [&source_hash],
                     entry_from_row,
                 )?;
-                Ok(entry)
+                with_tags(tx, entry)
             })
             .await
     }
 
     /**
-     * Adds a workout made in the editor. Its name is trimmed and mustn't be empty, and its
-     * blocks must pass `validate_blocks`. Repeating the call (a retry) can't add it twice.
+     * Adds a workout made in the editor. Its name is trimmed and mustn't be empty, its blocks
+     * must pass `validate_blocks`, and its tags are kept as `Edited::of` says. Repeating the
+     * call (a retry) can't add it twice.
      */
-    pub async fn create(&self, workout: &Workout) -> Result<LibraryEntry, StoreError> {
+    pub async fn create(
+        &self,
+        workout: &Workout,
+        labels: &WorkoutLabels,
+    ) -> Result<LibraryEntry, StoreError> {
         let created_key = Uuid::new_v4().to_string();
         let Edited {
             name,
             blocks,
             duration_ms,
-        } = Edited::of(workout)?;
+            category,
+            tags,
+        } = Edited::of(workout, labels)?;
         let imported_at = unix_ms_now();
 
         self.database
             .write(RetryPolicy::Interactive, move |tx| {
                 tx.execute(
                     "INSERT INTO workouts
-                       (name, created_key, format_version, blocks, duration_ms, imported_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                       (name, created_key, format_version, blocks, duration_ms, imported_at,
+                        category)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT (created_key) DO NOTHING",
                     params![
                         name,
@@ -122,7 +196,8 @@ impl WorkoutLibrary {
                         BlocksCodec::CURRENT,
                         blocks,
                         duration_ms,
-                        imported_at
+                        imported_at,
+                        category
                     ],
                 )?;
                 let entry = tx.query_row(
@@ -130,27 +205,32 @@ impl WorkoutLibrary {
                     [&created_key],
                     entry_from_row,
                 )?;
-                Ok(entry)
+                set_tags(tx, entry.id, &tags)?;
+                with_tags(tx, entry)
             })
             .await
     }
 
     /**
-     * Replaces the workout's name and blocks, under the same rules as `create`. Its plans ride
-     * the new blocks; its completed workouts keep the workout as it was ridden. An imported
-     * workout is no longer its file's: it becomes one made in the editor, so importing the file
-     * again adds it as a new workout. (A rename keeps the link.)
+     * Replaces the workout's name, blocks and labels, under the same rules as `create`. Its
+     * plans ride the new blocks; its completed workouts keep the workout as it was ridden. An
+     * imported workout whose blocks change is no longer its file's: it becomes one made in the
+     * editor, so importing the file again adds it as a new workout. (Changing only its name or
+     * labels keeps the link.)
      */
     pub async fn update(
         &self,
         id: WorkoutId,
         workout: &Workout,
+        labels: &WorkoutLabels,
     ) -> Result<LibraryEntry, StoreError> {
         let Edited {
             name,
             blocks,
             duration_ms,
-        } = Edited::of(workout)?;
+            category,
+            tags,
+        } = Edited::of(workout, labels)?;
         // Made before the job, so a retry sets the same key.
         let created_key = Uuid::new_v4().to_string();
 
@@ -161,22 +241,27 @@ impl WorkoutLibrary {
                         &format!(
                             "UPDATE workouts
                              SET name = ?1, format_version = ?2, blocks = ?3, duration_ms = ?4,
-                                 source_hash = NULL,
-                                 created_key = coalesce(created_key, ?5)
-                             WHERE id = ?6 RETURNING {ENTRY_COLUMNS}"
+                                 category = ?5,
+                                 source_hash = CASE WHEN {SAME_BLOCKS} THEN source_hash END,
+                                 created_key = CASE WHEN {SAME_BLOCKS} THEN created_key
+                                                    ELSE coalesce(created_key, ?6) END
+                             WHERE id = ?7 RETURNING {ENTRY_COLUMNS}"
                         ),
                         params![
                             name,
                             BlocksCodec::CURRENT,
                             blocks,
                             duration_ms,
+                            category,
                             created_key,
                             id.0
                         ],
                         entry_from_row,
                     )
                     .optional()?;
-                entry.ok_or(StoreError::WorkoutNotFound(id.0))
+                let entry = entry.ok_or(StoreError::WorkoutNotFound(id.0))?;
+                set_tags(tx, entry.id, &tags)?;
+                with_tags(tx, entry)
             })
             .await
     }
@@ -191,7 +276,15 @@ impl WorkoutLibrary {
                     "SELECT {ENTRY_COLUMNS} FROM workouts ORDER BY name COLLATE NOCASE, id"
                 ))?;
                 let entries = statement.query_map([], entry_from_row)?;
-                Ok(entries.collect::<Result<Vec<_>, _>>()?)
+                let entries = entries.collect::<Result<Vec<_>, _>>()?;
+                let mut tags = all_tags(tx)?;
+                Ok(entries
+                    .into_iter()
+                    .map(|mut entry| {
+                        entry.labels.tags = tags.remove(&entry.id).unwrap_or_default();
+                        entry
+                    })
+                    .collect())
             })
             .await
     }
@@ -209,12 +302,13 @@ impl WorkoutLibrary {
                             "SELECT {ENTRY_COLUMNS}, format_version, blocks FROM workouts WHERE id = ?1"
                         ),
                         [id.0],
-                        |row| Ok((entry_from_row(row)?, row.get(4)?, row.get::<_, String>(5)?)),
+                        |row| Ok((entry_from_row(row)?, row.get(5)?, row.get::<_, String>(6)?)),
                     )
                     .optional()?;
                 let (entry, format_version, blocks) =
                     row.ok_or(StoreError::WorkoutNotFound(id.0))?;
                 let blocks = BlocksCodec::decode(format_version, &blocks)?;
+                let entry = with_tags(tx, entry)?;
                 Ok(LibraryWorkout { entry, blocks })
             })
             .await
@@ -241,7 +335,7 @@ impl WorkoutLibrary {
                         entry_from_row,
                     )
                     .optional()?;
-                entry.ok_or(StoreError::WorkoutNotFound(id.0))
+                with_tags(tx, entry.ok_or(StoreError::WorkoutNotFound(id.0))?)
             })
             .await
     }
@@ -267,10 +361,16 @@ struct Edited {
     name: String,
     blocks: String,
     duration_ms: i64,
+    category: Option<&'static str>,
+    tags: Vec<String>,
 }
 
 impl Edited {
-    fn of(workout: &Workout) -> Result<Edited, StoreError> {
+    /**
+     * Tags are kept without leading and trailing spaces and once each, whatever their case.
+     * Empty ones are dropped; too long ones, or too many, are refused.
+     */
+    fn of(workout: &Workout, labels: &WorkoutLabels) -> Result<Edited, StoreError> {
         let name = workout.name.trim().to_owned();
         if name.is_empty() {
             return Err(StoreError::EmptyName);
@@ -281,8 +381,65 @@ impl Edited {
             blocks: BlocksCodec::encode(&workout.blocks)?,
             // At most a day: validate_blocks checked it.
             duration_ms: i64::try_from(workout.duration_ms()).unwrap_or(i64::MAX),
+            category: labels.category.map(WorkoutCategory::column),
+            tags: cleaned_tags(&labels.tags)?,
         })
     }
+}
+
+fn cleaned_tags(tags: &[String]) -> Result<Vec<String>, StoreError> {
+    let mut seen = HashSet::new();
+    let cleaned: Vec<String> = tags
+        .iter()
+        .map(|tag| tag.trim())
+        .filter(|tag| !tag.is_empty() && seen.insert(tag.to_lowercase()))
+        .map(str::to_owned)
+        .collect();
+    if cleaned.len() > MAX_TAGS {
+        return Err(StoreError::InvalidTags("A workout has 20 tags at most."));
+    }
+    if cleaned
+        .iter()
+        .any(|tag| tag.chars().count() > MAX_TAG_CHARS)
+    {
+        return Err(StoreError::InvalidTags(
+            "A tag is 30 characters long at most.",
+        ));
+    }
+    Ok(cleaned)
+}
+
+/** Replaces the workout's tags. */
+fn set_tags(connection: &Connection, id: WorkoutId, tags: &[String]) -> Result<(), StoreError> {
+    connection.execute("DELETE FROM workout_tags WHERE workout_id = ?1", [id.0])?;
+    let mut insert =
+        connection.prepare("INSERT INTO workout_tags (workout_id, tag) VALUES (?1, ?2)")?;
+    for tag in tags {
+        insert.execute(params![id.0, tag])?;
+    }
+    Ok(())
+}
+
+/** The entry with its tags, which `entry_from_row` can't read from its row */
+fn with_tags(connection: &Connection, mut entry: LibraryEntry) -> Result<LibraryEntry, StoreError> {
+    let mut statement =
+        connection.prepare("SELECT tag FROM workout_tags WHERE workout_id = ?1 ORDER BY tag")?;
+    let tags = statement.query_map([entry.id.0], |row| row.get(0))?;
+    entry.labels.tags = tags.collect::<Result<_, _>>()?;
+    Ok(entry)
+}
+
+/** Every workout's tags, each workout's by name */
+fn all_tags(connection: &Connection) -> Result<HashMap<WorkoutId, Vec<String>>, StoreError> {
+    let mut statement =
+        connection.prepare("SELECT workout_id, tag FROM workout_tags ORDER BY tag")?;
+    let rows = statement.query_map([], |row| Ok((WorkoutId(row.get(0)?), row.get(1)?)))?;
+    let mut tags: HashMap<WorkoutId, Vec<String>> = HashMap::new();
+    for row in rows {
+        let (id, tag) = row?;
+        tags.entry(id).or_default().push(tag);
+    }
+    Ok(tags)
 }
 
 /**
@@ -299,6 +456,13 @@ fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<LibraryEntry> {
         name: row.get(1)?,
         duration_ms: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
         imported_at: row.get(3)?,
+        labels: WorkoutLabels {
+            category: row
+                .get::<_, Option<String>>(4)?
+                .as_deref()
+                .and_then(WorkoutCategory::from_column),
+            tags: Vec::new(),
+        },
     })
 }
 
@@ -509,7 +673,10 @@ mod tests {
         let mut workout = editor_workout();
         workout.name = "  Over-unders ".into();
 
-        let entry = library.create(&workout).await.unwrap();
+        let entry = library
+            .create(&workout, &WorkoutLabels::default())
+            .await
+            .unwrap();
         let stored = library.get(entry.id).await.unwrap();
 
         assert_eq!(entry.name, "Over-unders");
@@ -522,8 +689,14 @@ mod tests {
     async fn the_same_workout_made_twice_is_two_workouts() {
         let (_dir, library) = library();
 
-        let first = library.create(&editor_workout()).await.unwrap();
-        let second = library.create(&editor_workout()).await.unwrap();
+        let first = library
+            .create(&editor_workout(), &WorkoutLabels::default())
+            .await
+            .unwrap();
+        let second = library
+            .create(&editor_workout(), &WorkoutLabels::default())
+            .await
+            .unwrap();
 
         assert_ne!(first.id, second.id);
         assert_eq!(library.list().await.unwrap().len(), 2);
@@ -532,7 +705,10 @@ mod tests {
     #[tokio::test]
     async fn an_invalid_workout_is_not_created_or_updated() {
         let (_dir, library) = library();
-        let entry = library.create(&editor_workout()).await.unwrap();
+        let entry = library
+            .create(&editor_workout(), &WorkoutLabels::default())
+            .await
+            .unwrap();
         let empty = Workout {
             name: "Empty".into(),
             blocks: vec![],
@@ -542,9 +718,18 @@ mod tests {
             ..editor_workout()
         };
 
-        let create = library.create(&empty).await.unwrap_err();
-        let update = library.update(entry.id, &empty).await.unwrap_err();
-        let rename = library.update(entry.id, &unnamed).await.unwrap_err();
+        let create = library
+            .create(&empty, &WorkoutLabels::default())
+            .await
+            .unwrap_err();
+        let update = library
+            .update(entry.id, &empty, &WorkoutLabels::default())
+            .await
+            .unwrap_err();
+        let rename = library
+            .update(entry.id, &unnamed, &WorkoutLabels::default())
+            .await
+            .unwrap_err();
 
         assert!(matches!(create, StoreError::InvalidWorkout(_)), "{create}");
         assert_eq!(update.to_string(), "A workout needs at least one block.");
@@ -557,7 +742,10 @@ mod tests {
         let (_dir, library) = library();
         let entry = library.import(SOURCE, &sweet_spot()).await.unwrap();
 
-        let updated = library.update(entry.id, &editor_workout()).await.unwrap();
+        let updated = library
+            .update(entry.id, &editor_workout(), &WorkoutLabels::default())
+            .await
+            .unwrap();
         let stored = library.get(entry.id).await.unwrap();
 
         assert_eq!(updated.id, entry.id);
@@ -571,7 +759,10 @@ mod tests {
     async fn an_edited_import_is_no_longer_its_files_so_importing_it_again_adds_a_copy() {
         let (_dir, library) = library();
         let entry = library.import(SOURCE, &sweet_spot()).await.unwrap();
-        let edited = library.update(entry.id, &editor_workout()).await.unwrap();
+        let edited = library
+            .update(entry.id, &editor_workout(), &WorkoutLabels::default())
+            .await
+            .unwrap();
 
         let again = library.import(SOURCE, &sweet_spot()).await.unwrap();
         let once_more = library.import(SOURCE, &sweet_spot()).await.unwrap();
@@ -589,12 +780,21 @@ mod tests {
     #[tokio::test]
     async fn editing_a_workout_twice_keeps_it_one_workout() {
         let (_dir, library) = library();
-        let entry = library.create(&editor_workout()).await.unwrap();
+        let entry = library
+            .create(&editor_workout(), &WorkoutLabels::default())
+            .await
+            .unwrap();
         let mut changed = editor_workout();
         changed.name = "Over-unders 2".into();
 
-        library.update(entry.id, &changed).await.unwrap();
-        let again = library.update(entry.id, &changed).await.unwrap();
+        library
+            .update(entry.id, &changed, &WorkoutLabels::default())
+            .await
+            .unwrap();
+        let again = library
+            .update(entry.id, &changed, &WorkoutLabels::default())
+            .await
+            .unwrap();
 
         assert_eq!(again.id, entry.id);
         assert_eq!(library.list().await.unwrap(), vec![again]);
@@ -605,11 +805,173 @@ mod tests {
         let (_dir, library) = library();
 
         let error = library
-            .update(WorkoutId(42), &editor_workout())
+            .update(WorkoutId(42), &editor_workout(), &WorkoutLabels::default())
             .await
             .unwrap_err();
 
         assert!(matches!(error, StoreError::WorkoutNotFound(42)), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_new_import_has_no_labels() {
+        let (_dir, library) = library();
+
+        let entry = library.import(SOURCE, &sweet_spot()).await.unwrap();
+
+        assert_eq!(entry.labels, WorkoutLabels::default());
+    }
+
+    #[tokio::test]
+    async fn a_workout_keeps_its_category_and_tags() {
+        let (_dir, library) = library();
+        let labels = WorkoutLabels {
+            category: Some(WorkoutCategory::SweetSpot),
+            tags: vec!["indoor".into(), "Base".into()],
+        };
+
+        let entry = library.create(&editor_workout(), &labels).await.unwrap();
+
+        let expected = WorkoutLabels {
+            category: Some(WorkoutCategory::SweetSpot),
+            tags: vec!["Base".into(), "indoor".into()],
+        };
+        assert_eq!(entry.labels, expected, "tags by name");
+        assert_eq!(library.get(entry.id).await.unwrap().entry, entry);
+        assert_eq!(library.list().await.unwrap(), vec![entry]);
+    }
+
+    #[tokio::test]
+    async fn every_category_survives_being_stored() {
+        for category in [
+            WorkoutCategory::Recovery,
+            WorkoutCategory::Endurance,
+            WorkoutCategory::Tempo,
+            WorkoutCategory::SweetSpot,
+            WorkoutCategory::Threshold,
+            WorkoutCategory::Vo2Max,
+            WorkoutCategory::Anaerobic,
+            WorkoutCategory::Sprint,
+        ] {
+            assert_eq!(
+                WorkoutCategory::from_column(category.column()),
+                Some(category)
+            );
+        }
+        let (_dir, library) = library();
+        let labels = WorkoutLabels {
+            category: Some(WorkoutCategory::Vo2Max),
+            tags: vec![],
+        };
+
+        let entry = library.create(&editor_workout(), &labels).await.unwrap();
+
+        assert_eq!(entry.labels, labels);
+    }
+
+    #[tokio::test]
+    async fn updating_replaces_the_labels() {
+        let (_dir, library) = library();
+        let labels = WorkoutLabels {
+            category: Some(WorkoutCategory::Tempo),
+            tags: vec!["old".into(), "kept".into()],
+        };
+        let entry = library.create(&editor_workout(), &labels).await.unwrap();
+        let changed = WorkoutLabels {
+            category: None,
+            tags: vec!["kept".into(), "new".into()],
+        };
+
+        let updated = library
+            .update(entry.id, &editor_workout(), &changed)
+            .await
+            .unwrap();
+
+        assert_eq!(updated.labels.category, None);
+        assert_eq!(updated.labels.tags, ["kept", "new"]);
+    }
+
+    #[tokio::test]
+    async fn tags_are_kept_trimmed_and_once_whatever_their_case() {
+        let (_dir, library) = library();
+        let labels = WorkoutLabels {
+            category: None,
+            tags: vec![
+                " Base ".into(),
+                "base".into(),
+                "".into(),
+                "   ".into(),
+                "Äpfel".into(),
+                "äpfel".into(),
+            ],
+        };
+
+        let entry = library.create(&editor_workout(), &labels).await.unwrap();
+
+        assert_eq!(entry.labels.tags, ["Base", "Äpfel"]);
+    }
+
+    #[tokio::test]
+    async fn too_many_or_too_long_tags_are_refused() {
+        let (_dir, library) = library();
+        let too_many = WorkoutLabels {
+            category: None,
+            tags: (0..=MAX_TAGS).map(|i| format!("tag {i}")).collect(),
+        };
+        let too_long = WorkoutLabels {
+            category: None,
+            tags: vec!["x".repeat(MAX_TAG_CHARS + 1)],
+        };
+        let longest = WorkoutLabels {
+            category: None,
+            tags: vec!["ä".repeat(MAX_TAG_CHARS)],
+        };
+
+        let many = library
+            .create(&editor_workout(), &too_many)
+            .await
+            .unwrap_err();
+        let long = library
+            .create(&editor_workout(), &too_long)
+            .await
+            .unwrap_err();
+
+        assert_eq!(many.to_string(), "A workout has 20 tags at most.");
+        assert_eq!(long.to_string(), "A tag is 30 characters long at most.");
+        assert!(library.list().await.unwrap().is_empty());
+        library.create(&editor_workout(), &longest).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn renaming_keeps_the_labels() {
+        let (_dir, library) = library();
+        let labels = WorkoutLabels {
+            category: Some(WorkoutCategory::Sprint),
+            tags: vec!["short".into()],
+        };
+        let entry = library.create(&editor_workout(), &labels).await.unwrap();
+
+        let renamed = library.rename(entry.id, "Sprints").await.unwrap();
+
+        assert_eq!(renamed.labels, labels);
+    }
+
+    #[tokio::test]
+    async fn labelling_an_import_keeps_it_its_files() {
+        let (_dir, library) = library();
+        let entry = library.import(SOURCE, &sweet_spot()).await.unwrap();
+        let labels = WorkoutLabels {
+            category: Some(WorkoutCategory::SweetSpot),
+            tags: vec!["base".into()],
+        };
+
+        let updated = library
+            .update(entry.id, &sweet_spot(), &labels)
+            .await
+            .unwrap();
+        let again = library.import(SOURCE, &sweet_spot()).await.unwrap();
+
+        assert_eq!(again, updated, "the file's workout, with its labels");
+        assert_eq!(library.list().await.unwrap().len(), 1);
     }
 
     #[test]
