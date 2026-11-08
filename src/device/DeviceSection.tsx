@@ -50,7 +50,7 @@ interface DeviceSectionProps {
   /** The devices of `kind`, the one in use first (`devicesOfKind`) */
   devices: ListedDevice[];
   scanState: ScanState;
-  /** Whether Bluetooth may be on, so the user can search */
+  /** Whether Bluetooth may be on, so the user can search and connect */
   canScan: boolean;
   /** The device of `kind` being connected, if any */
   connectingId: string | undefined;
@@ -109,6 +109,7 @@ export const DeviceSection = ({
                 state={state}
                 connecting={connectingId === device.id}
                 busy={connectingId !== undefined || disconnecting}
+                canConnect={canScan}
                 disconnecting={disconnecting}
                 onConnect={() => onConnect(device)}
                 onDisconnect={() => onDisconnect(kind)}
@@ -155,7 +156,11 @@ const NoDevices = ({ text, scanState, canScan }: NoDevicesProps) => {
           {searching ? <Spinner size="md" /> : <Icon as={text.icon} />}
         </EmptyState.Indicator>
         <EmptyState.Title>
-          {searching ? `Searching for ${text.plural}…` : `No ${text.plural} found`}
+          {searching
+            ? `Searching for ${text.plural}…`
+            : canScan
+              ? `No ${text.plural} found`
+              : 'Waiting for Bluetooth'}
         </EmptyState.Title>
         <EmptyState.Description>{hint}</EmptyState.Description>
       </EmptyState.Content>
@@ -169,6 +174,8 @@ interface DeviceRowProps {
   connecting: boolean;
   /** A device of this kind is being connected or disconnected */
   busy: boolean;
+  /** Bluetooth may be on; a device found earlier can't be connected while it's off */
+  canConnect: boolean;
   disconnecting: boolean;
   onConnect: () => void;
   onDisconnect: () => void;
@@ -188,6 +195,7 @@ const DeviceRow = ({
   state,
   connecting,
   busy,
+  canConnect,
   disconnecting,
   onConnect,
   onDisconnect,
@@ -273,7 +281,7 @@ const DeviceRow = ({
           flexShrink={0}
           loading={connecting}
           loadingText="Connecting"
-          disabled={busy && !connecting}
+          disabled={!canConnect || (busy && !connecting)}
           onClick={onConnect}>
           Connect
         </Button>
