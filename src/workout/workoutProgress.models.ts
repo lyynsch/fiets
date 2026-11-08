@@ -25,3 +25,7 @@ export interface WorkoutProgress {
   /** Applied to each power target, `targetPower` included */
   intensity: Intensity;
 }
+
+/** Whether a workout is being ridden: running or paused */
+export const isRiding = (progress: WorkoutProgress | null | undefined): boolean =>
+  progress?.phase === 'running' || progress?.phase === 'paused';

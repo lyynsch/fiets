@@ -88,12 +88,13 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   for 2 minutes in vain. The device page shows it as looking for the trainer "from last time",
   and then as not found, the same as a device that is switched off.
 
-## Frontend (PoC)
+## Frontend
 
-- **The live chart doesn't show what comes next.** `RecordingChart`
-  (`src/workout/RecordingChart.tsx`) draws the power, the heart rate and the target the workout
-  has set so far, but not the planned blocks still ahead. The points carry `workoutMs` and the
-  blocks' offsets are workout time, so the blocks can go on the same axis.
+- **The ride screen hasn't been used on a ride yet.** `src/workout/ride/` was checked against a
+  mocked backend in a browser only. Still to try on the bike: whether the values read well from
+  the saddle, whether the power tile's colors feel right (`powerDeviation`: within 5 % / 10 %,
+  nothing judged for 5 s after a target change) and whether the intensity follows taps quickly
+  enough (`intensitySender`: sent after 400 ms without a tap, at least once a second).
 
 ## Ride stats
 

@@ -1,8 +1,25 @@
 import { Box, BoxProps, Center, Grid, Text } from '@chakra-ui/react';
 import { useMemo } from 'react';
 import { formatDuration } from '@/calendar/calendar.models';
+import { useColorModeValue } from '@/components/ui/color-mode';
+import { Points } from './liveRecording.models';
+import { applyIntensity } from './ride/ride.models';
+import { SERIES_COLORS } from './seriesColors';
 import { WorkoutBlock } from './workoutBlocks.models';
 import { ProfileShape, profileShapes, zoneColor, tokenVar } from './workoutProfile.models';
+import { Intensity } from './workoutProgress.models';
+
+/** What the ride screen draws over the workout: the ride so far and where it is now */
+export interface RideOverlay {
+  /** Workout time ridden; what lies before it is dimmed */
+  elapsedMs: number;
+  /** Applied to every block's power, as the trainer gets it */
+  intensity: Intensity;
+  /** W over workout time */
+  power: Points<number>;
+  /** bpm over workout time, on its own scale at the right; null: no skin contact */
+  heartRate: Points<number | null>;
+}
 
 interface WorkoutChartProps extends Omit<BoxProps, 'children'> {
   blocks: WorkoutBlock[];
@@ -12,6 +29,8 @@ interface WorkoutChartProps extends Omit<BoxProps, 'children'> {
   highlighted?: number | null;
   /** Called with the top-level block a shape belongs to, when it is clicked */
   onSelectBlock?: (index: number) => void;
+  /** The ride over the blocks, on the ride screen */
+  ride?: RideOverlay;
 }
 
 /** Never lower than this at the top, as a fraction of FTP, so easy workouts look easy */
@@ -23,16 +42,26 @@ const MAX_TIME_TICKS = 8;
 /**
  * The workout's target power in watts over time, with axes: each stretch colored by its zone,
  * a free ride drawn grey, FTP as a dashed line. Hovering a stretch tells its power and cadence.
+ * With `ride`, the blocks are drawn with its intensity, the ridden part dimmed up to a cursor,
+ * with the power and the heart rate over them.
  */
 export const WorkoutChart = ({
   blocks,
   ftp,
   highlighted = null,
   onSelectBlock,
+  ride,
   ...boxProps
 }: WorkoutChartProps) => {
+  const mode = useColorModeValue<'light' | 'dark'>('light', 'dark');
   const shapes = useMemo(() => profileShapes(blocks), [blocks]);
   const totalMs = shapes.reduce((sum, shape) => sum + shape.durationMs, 0);
+  const intensity = ride?.intensity;
+  const watts = (fraction: number) => {
+    const planned = Math.round(fraction * ftp);
+    return intensity ? applyIntensity(planned, intensity) : planned;
+  };
+  const heartRate = useMemo(() => (ride ? heartRateScale(ride.heartRate) : null), [ride]);
 
   if (totalMs <= 0 || !Number.isFinite(totalMs)) {
     return (
@@ -44,7 +73,11 @@ export const WorkoutChart = ({
     );
   }
 
-  const topW = ftp * Math.max(MIN_TOP, ...shapes.flatMap((shape) => [shape.from, shape.to]));
+  const topW = Math.max(
+    ftp * MIN_TOP,
+    ...shapes.flatMap((shape) => [watts(shape.from), watts(shape.to)]),
+    ...(ride ? [Math.max(0, ...ride.power.values) * 1.05] : [])
+  );
   const wattStep = niceWattStep(topW);
   const wattTicks = Array.from(
     { length: Math.floor(topW / wattStep) },
@@ -56,11 +89,12 @@ export const WorkoutChart = ({
     { length: Math.floor(totalMs / timeStep) + 1 },
     (_, i) => i * timeStep
   );
-  const y = (watts: number) => topW - watts;
+  const y = (w: number) => topW - w;
+  const elapsedMs = ride ? Math.min(ride.elapsedMs, totalMs) : 0;
 
   return (
     <Grid
-      templateColumns="auto 1fr"
+      templateColumns={heartRate ? 'auto 1fr auto' : 'auto 1fr'}
       templateRows="1fr auto"
       columnGap={2}
       rowGap={1}
@@ -104,7 +138,7 @@ export const WorkoutChart = ({
             <Shape
               key={i}
               shape={shape}
-              ftp={ftp}
+              watts={watts}
               top={topW}
               dimmed={highlighted !== null && shape.block !== highlighted}
               onClick={onSelectBlock && (() => onSelectBlock(shape.block))}
@@ -120,6 +154,37 @@ export const WorkoutChart = ({
             strokeDasharray="4 4"
             vectorEffect="non-scaling-stroke"
           />
+          {ride && (
+            <>
+              <rect
+                x={0}
+                y={0}
+                width={elapsedMs}
+                height={topW}
+                fill="var(--chakra-colors-bg)"
+                opacity={0.45}
+              />
+              {heartRate && (
+                <Line
+                  d={linePath(ride.heartRate, totalMs, (bpm) => y(heartRate.toUnit(bpm) * topW))}
+                  color={SERIES_COLORS.heartRate[mode]}
+                />
+              )}
+              <Line
+                d={linePath(ride.power, totalMs, (w) => y(w))}
+                color={SERIES_COLORS.power[mode]}
+              />
+              <line
+                x1={elapsedMs}
+                x2={elapsedMs}
+                y1={0}
+                y2={topW}
+                stroke="var(--chakra-colors-fg)"
+                strokeWidth={2}
+                vectorEffect="non-scaling-stroke"
+              />
+            </>
+          )}
         </svg>
         <Text
           position="absolute"
@@ -133,6 +198,25 @@ export const WorkoutChart = ({
           FTP {ftp} W
         </Text>
       </Box>
+      {heartRate && (
+        <Box
+          position="relative"
+          minWidth="12"
+          textStyle="xs"
+          style={{ color: SERIES_COLORS.heartRate[mode] }}>
+          {heartRate.ticks.map((bpm) => (
+            <Text
+              key={bpm}
+              position="absolute"
+              insetStart={0}
+              top={`${(1 - heartRate.toUnit(bpm)) * 100}%`}
+              transform="translateY(-50%)"
+              lineHeight="1">
+              {bpm} bpm
+            </Text>
+          ))}
+        </Box>
+      )}
       {/* The time, below the plot */}
       <Box />
       <Box position="relative" height="4" textStyle="xs" color="fg.muted">
@@ -148,25 +232,27 @@ export const WorkoutChart = ({
           </Text>
         ))}
       </Box>
+      {heartRate && <Box />}
     </Grid>
   );
 };
 
 const Shape = ({
   shape,
-  ftp,
+  watts,
   top,
   dimmed,
   onClick,
 }: {
   shape: ProfileShape;
-  ftp: number;
+  /** W, a fraction of FTP as drawn */
+  watts: (fraction: number) => number;
   top: number;
   dimmed: boolean;
   onClick?: () => void;
 }) => {
   const [x0, x1] = [shape.startMs, shape.startMs + shape.durationMs];
-  const [from, to] = [Math.round(shape.from * ftp), Math.round(shape.to * ftp)];
+  const [from, to] = [watts(shape.from), watts(shape.to)];
   const color = shape.free
     ? 'var(--chakra-colors-gray-muted)'
     : tokenVar(zoneColor((shape.from + shape.to) / 2));
@@ -187,6 +273,69 @@ const Shape = ({
       </title>
     </polygon>
   );
+};
+
+/** A ride's line, with a halo in the background's color so it shows over every zone */
+const Line = ({ d, color }: { d: string; color: string }) => (
+  <>
+    <path
+      d={d}
+      fill="none"
+      stroke="var(--chakra-colors-bg-panel)"
+      strokeWidth={5}
+      strokeLinejoin="round"
+      vectorEffect="non-scaling-stroke"
+    />
+    <path
+      d={d}
+      fill="none"
+      stroke={color}
+      strokeWidth={2.5}
+      strokeLinejoin="round"
+      vectorEffect="non-scaling-stroke"
+    />
+  </>
+);
+
+/**
+ * An SVG path through `points` over workout time up to `totalMs`, `toY` placing a value. A
+ * null value (no skin contact) leaves a gap.
+ */
+const linePath = <T extends number | null>(
+  points: Points<T>,
+  totalMs: number,
+  toY: (value: number) => number
+): string => {
+  let path = '';
+  let drawing = false;
+  points.workoutMs.forEach((x, i) => {
+    const value = points.values[i];
+    if (value === null || x > totalMs) {
+      drawing = false;
+      return;
+    }
+    path += `${drawing ? 'L' : 'M'}${x},${toY(value)} `;
+    drawing = true;
+  });
+  return path;
+};
+
+/**
+ * The heart rate's scale: 10 bpm around what was measured, mapped onto 0..1 of the plot's
+ * height, with a tick every 20 bpm. Null before a heart rate was measured.
+ */
+const heartRateScale = (points: Points<number | null>) => {
+  const values = points.values.filter((bpm): bpm is number => bpm !== null);
+  if (values.length === 0) {
+    return null;
+  }
+  const low = Math.floor((Math.min(...values) - 10) / 10) * 10;
+  const high = Math.max(low + 40, Math.ceil((Math.max(...values) + 10) / 10) * 10);
+  const ticks: number[] = [];
+  for (let bpm = Math.ceil(low / 20) * 20; bpm <= high; bpm += 20) {
+    ticks.push(bpm);
+  }
+  return { toUnit: (bpm: number) => (bpm - low) / (high - low), ticks };
 };
 
 /** W between the lines: 25, 50, 100 or 200, for no more than 6 of them */

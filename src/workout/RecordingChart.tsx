@@ -12,13 +12,9 @@ import {
 } from 'recharts';
 import { useColorModeValue } from '@/components/ui/color-mode';
 import { Points, Series } from './liveRecording.models';
+import { SERIES_COLORS } from './seriesColors';
 
-/** Categorical slots 1-3 of the dataviz reference palette, light and dark */
-const SERIES = {
-  power: { light: '#2a78d6', dark: '#3987e5' },
-  targetPower: { light: '#eb6834', dark: '#d95926' },
-  heartRate: { light: '#1baf7a', dark: '#199e70' },
-};
+const SERIES = SERIES_COLORS;
 const MUTED_INK = 'var(--chakra-colors-fg-muted)';
 const GRID = 'var(--chakra-colors-border-muted)';
 

@@ -227,18 +227,28 @@ src/
                    useDevices: DEVICES_UPDATED kept app-wide (useFollowDevices in App.tsx), as
                    the backend sends only changes, get_devices_in_use fetched again on each,
                    and the reconnect status (useReconnectStatus)
-  workout/         workout library (useWorkoutLibrary hooks, WorkoutLibraryList: select,
-                   rename, delete; import a file), WorkoutProfile (power over time by zone), WorkoutChart (the same in
-                   watts with axes, for the editor), BlockList (blocks and repeat groups), FTP pre-filled
-                   from the profile, the live recording (useLiveRecording: snapshot +
+  workout/         WorkoutPage, by the backend's state: PickWorkout (nothing selected: today's
+                   plans, the way to the library), ReadyCard (the selected workout at the
+                   rider's FTP, the devices, Start), the ride screen (ride/: RideScreen with
+                   tiles for power against target (tinted by powerDeviation), the interval and
+                   the total counting down, heart rate, cadence and the intensity in 1 % steps
+                   (useIntensity over intensitySender: sent after a pause in the taps, one
+                   request at a time), ↑/↓ and Space (useRideKeys); ride.models.ts, tested
+                   with Vitest), RideSummary (the ride once saved, until Done). The workout
+                   library's hooks (useWorkoutLibrary, useSelectedWorkout), WorkoutProfile
+                   (power over time by zone), WorkoutChart (the same in watts with axes, for
+                   the editor and, with the ride over it, the ride screen), BlockList (blocks
+                   and repeat groups), the live recording (useLiveRecording: snapshot +
                    recording_update, applyUpdate in liveRecording.models.ts;
                    RecordingChart: power/target and heart rate over workout time,
                    recharts, shared with the calendar's ride details)
   plan/            the plans' data (usePlannedWorkouts hooks, for a time range); planStatus:
                    done/missed/planned, worked out from the rides and today. Ride on a plan is
-                   /workout?plan=<id>, which WorkoutSelection selects
-  history/         the completed workouts' data (useHistory hooks, for a time range). Ride
-                   again is /workout?workout=<id>. A change to either reloads both
+                   /workout?plan=<id>, which WorkoutPage selects
+  history/         the completed workouts' data (useHistory hooks, for a time range;
+                   useCompletedWorkoutOfRecording for the summary), RideStatsGrid (a ride's
+                   numbers, in the calendar and the summary). Ride again is
+                   /workout?workout=<id>. A change to either reloads both
   profile/         the profile form (name, weight, FTP), useUserProfile
   components/ui/   Chakra v3 snippets from the CLI (provider, color-mode, toaster, tooltip),
                    imported via the `@/` alias

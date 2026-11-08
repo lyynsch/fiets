@@ -9,10 +9,12 @@ import {
   LuPanelLeftOpen,
   LuUser,
 } from 'react-icons/lu';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useMatch } from 'react-router-dom';
 import { ColorModeButton } from '@/components/ui/color-mode';
 import { Tooltip } from '@/components/ui/tooltip';
 import { useStoredState } from '@/useStoredState';
+import { useWorkoutProgress } from '@/workout/useWorkoutProgress';
+import { isRiding } from '@/workout/workoutProgress.models';
 
 interface NavItem {
   to: string;
@@ -40,12 +42,13 @@ const useCollapsedPreference = () => {
 
 /**
  * The app's navigation. Collapsed, it shows only the icons, each named in a tooltip. A narrow
- * window always shows it collapsed, leaving the room to the page.
+ * window always shows it collapsed, leaving the room to the page, and so does the ride screen.
  */
 export const Sidebar = () => {
   const [collapsedByUser, toggle] = useCollapsedPreference();
   const isNarrow = useBreakpointValue({ base: true, md: false }) ?? false;
-  const collapsed = collapsedByUser || isNarrow;
+  const onRideScreen = useOnRideScreen();
+  const collapsed = collapsedByUser || isNarrow || onRideScreen;
 
   return (
     <Flex
@@ -70,7 +73,7 @@ export const Sidebar = () => {
             Velo
           </Heading>
         )}
-        {!isNarrow && (
+        {!isNarrow && !onRideScreen && (
           <IconButton
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             variant="ghost"
@@ -89,6 +92,13 @@ export const Sidebar = () => {
       </Flex>
     </Flex>
   );
+};
+
+/** Whether the workout page shows a ride, which takes all the room it can */
+const useOnRideScreen = () => {
+  const onWorkoutPage = useMatch('/workout') !== null;
+  const { data: progress } = useWorkoutProgress();
+  return onWorkoutPage && isRiding(progress);
 };
 
 const SidebarLink = ({ item, collapsed }: { item: NavItem; collapsed: boolean }) => (

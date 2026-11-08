@@ -1,154 +1,97 @@
-import { Flex, NumberInput, Button, Field, Text } from '@chakra-ui/react';
-import { WorkoutSelection } from './WorkoutSelection';
-import { useCallback, useEffect, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { showError } from '@/errors';
 import { Page } from '@/layout';
-import { useUserProfile } from '@/profile';
-import { RideDataDisplay } from '@/ride';
-import { useWorkoutProgress } from './useWorkoutProgress';
-import { IntensityControl } from './IntensityControl';
-import { RecordingChart } from './RecordingChart';
+import { useSelectPlannedWorkout } from '@/plan/usePlannedWorkouts';
+import { PickWorkout } from './PickWorkout';
+import { ReadyCard } from './ReadyCard';
+import { RideScreen } from './ride/RideScreen';
+import { RideSummary } from './RideSummary';
 import { useLiveRecording } from './useLiveRecording';
-import { WorkoutProgress } from './workoutProgress.models';
+import { useSelectedWorkout, useSelectWorkout } from './useWorkoutLibrary';
+import { useWorkoutProgress } from './useWorkoutProgress';
+import { isRiding } from './workoutProgress.models';
 
-type WorkoutSettingsProps = {
-  initialFtp: number;
-  onBaseFtpChange: (ftp: number) => void;
-};
-
-const WorkoutSettings = ({ initialFtp, onBaseFtpChange }: WorkoutSettingsProps) => {
-  const [isValid, setIsValid] = useState(true);
-
-  const isValidInput = (asNumber: number) =>
-    typeof asNumber === 'number' && asNumber === asNumber && asNumber <= 800 && asNumber >= 10;
-
-  return (
-    <Field.Root invalid={!isValid}>
-      <Field.Label>Base watts (FTP)</Field.Label>
-      <NumberInput.Root
-        defaultValue={`${initialFtp}`}
-        min={10}
-        max={800}
-        onValueChange={(e) => {
-          const value = e.valueAsNumber;
-          const valid = isValidInput(e.valueAsNumber);
-          setIsValid(valid);
-          if (valid) {
-            onBaseFtpChange(value);
-          }
-        }}>
-        <NumberInput.Control />
-
-        <NumberInput.Input />
-      </NumberInput.Root>
-      <Field.HelperText>Enter the base watts for the workout</Field.HelperText>
-      <Field.ErrorText>The value must be between 10 and 800</Field.ErrorText>
-    </Field.Root>
-  );
-};
-
-type WorkoutStatus = 'idle' | 'running' | 'paused';
-
-/** What the buttons follow. A finished or stopped workout leaves the page idle. */
-const statusOf = (progress: WorkoutProgress | null | undefined): WorkoutStatus => {
-  switch (progress?.phase) {
-    case 'running':
-      return 'running';
-    case 'paused':
-      return 'paused';
-    default:
-      return 'idle';
-  }
-};
-
-/** The FTP the workout page starts with when the profile has none */
-const DEFAULT_FTP = 100;
-
-/** m:ss */
-const formatTime = (ms: number): string => {
-  const seconds = Math.floor(ms / 1000);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-};
-
+/**
+ * The workout page, by what the backend says: riding (the ride screen), a ride that just
+ * ended (its summary, until Done), a workout selected (ready to start), or none (pick one).
+ */
 export const WorkoutPage = () => {
-  const [isWorkoutValid, setIsWorkoutValid] = useState(false);
-  // The profile's FTP once it has loaded; it can still be changed for this workout.
-  const profileFtp = useUserProfile().data?.ftp ?? null;
-  const [baseFtp, setBaseFtp] = useState(profileFtp ?? DEFAULT_FTP);
-  useEffect(() => {
-    if (profileFtp !== null) {
-      setBaseFtp(profileFtp);
-    }
-  }, [profileFtp]);
-  // The backend's, so pauses on the trainer and a workout that ends or is stopped show here.
+  useSelectFromLink();
   const { data: progress } = useWorkoutProgress();
-  const status = statusOf(progress);
-  const { data: liveRecording } = useLiveRecording();
+  const { data: selected } = useSelectedWorkout();
+  const { data: recording } = useLiveRecording();
+  const [lastRide, setLastRide] = useLastRide();
+  const riding = isRiding(progress);
 
-  const startWorkout = useCallback(() => {
-    invoke('start_workout', { baseFtp }).catch((e) => {
-      showError('Failed to start the workout', e);
-    });
-  }, [baseFtp]);
+  // The ride being recorded, for its summary once it ends.
+  useEffect(() => {
+    if (riding && recording && recording.recordingId !== lastRide) {
+      setLastRide(recording.recordingId);
+    }
+  }, [riding, recording, lastRide, setLastRide]);
 
-  const stopWorkout = useCallback(() => {
-    invoke('stop_workout').catch((e) => {
-      showError('Failed to stop the workout', e);
-    });
-  }, []);
-
-  const pauseWorkout = useCallback(() => {
-    invoke('pause_workout').catch((e) => {
-      showError('Failed to pause the workout', e);
-    });
-  }, []);
-
-  const resumeWorkout = useCallback(() => {
-    invoke('resume_workout').catch((e) => {
-      showError('Failed to resume the workout', e);
-    });
-  }, []);
-
+  if (progress && riding) {
+    return (
+      <RideScreen progress={progress} workout={selected ?? null} recording={recording ?? null} />
+    );
+  }
+  if (lastRide !== null) {
+    return <RideSummary recordingId={lastRide} onDone={() => setLastRide(null)} />;
+  }
   return (
-    <Page title="Workout">
-      <Flex direction="column" rowGap={8}>
-        <WorkoutSettings
-          key={profileFtp ?? 'default'}
-          initialFtp={profileFtp ?? DEFAULT_FTP}
-          onBaseFtpChange={setBaseFtp}
-        />
-        <WorkoutSelection onIsValidChanged={setIsWorkoutValid} />
-      </Flex>
-      <Flex>
-        <Button
-          onClick={startWorkout}
-          disabled={!isWorkoutValid || (isWorkoutValid && status !== 'idle')}>
-          Start
-        </Button>
-        <Button onClick={pauseWorkout} disabled={status !== 'running'}>
-          Pause
-        </Button>
-        <Button onClick={resumeWorkout} disabled={status !== 'paused'}>
-          Resume
-        </Button>
-        <Button onClick={stopWorkout} disabled={status === 'idle'}>
-          Stop
-        </Button>
-      </Flex>
-      {progress && status !== 'idle' && (
-        <Flex direction="column" rowGap={4}>
-          <Text>
-            {status === 'paused' ? 'Paused' : 'Running'}: {formatTime(progress.elapsedMs)} /{' '}
-            {formatTime(progress.totalMs)}
-            {progress.targetPower !== null && `, ${progress.targetPower} W`}
-            {progress.targetCadence !== null && ` at ${progress.targetCadence} rpm`}
-          </Text>
-          <IntensityControl progress={progress} />
-        </Flex>
-      )}
-      <RideDataDisplay />
-      {liveRecording && <RecordingChart series={liveRecording.series} />}
-    </Page>
+    <Page title="Workout">{selected ? <ReadyCard workout={selected} /> : <PickWorkout />}</Page>
   );
+};
+
+const LAST_RIDE_KEY = ['lastRide'];
+
+/**
+ * The recording id of the ride last seen riding here, null once its summary is done. Kept in
+ * the query cache, so it outlives leaving the page.
+ */
+const useLastRide = () => {
+  const queryClient = useQueryClient();
+  const { data } = useQuery({
+    queryKey: LAST_RIDE_KEY,
+    queryFn: () => null as string | null,
+    staleTime: Infinity,
+    gcTime: Infinity,
+  });
+  const set = useCallback(
+    (id: string | null) => queryClient.setQueryData(LAST_RIDE_KEY, id),
+    [queryClient]
+  );
+  return [data ?? null, set] as const;
+};
+
+/**
+ * Selects what a link to the page names, once: `?plan=<id>` (Ride on a plan in the calendar)
+ * that plan's workout, `?workout=<id>` (Ride in the library, Ride again in the calendar) that
+ * library workout.
+ */
+const useSelectFromLink = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const selectWorkout = useSelectWorkout();
+  const selectPlannedWorkout = useSelectPlannedWorkout();
+  const planId = searchParams.get('plan');
+  const workoutId = searchParams.get('workout');
+
+  useEffect(() => {
+    if (planId === null && workoutId === null) {
+      return;
+    }
+    // Once: a reload doesn't select it again.
+    setSearchParams({}, { replace: true });
+    if (planId !== null) {
+      selectPlannedWorkout.mutate(Number(planId), {
+        onError: (e) => showError('Failed to select the planned workout', e),
+      });
+    } else {
+      selectWorkout.mutate(Number(workoutId), {
+        onError: (e) => showError('Failed to select the workout', e),
+      });
+    }
+  }, [planId, workoutId, setSearchParams, selectWorkout.mutate, selectPlannedWorkout.mutate]);
 };
