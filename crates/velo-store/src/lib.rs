@@ -132,6 +132,13 @@ mod tests {
         let workouts = store.library.list().await.unwrap();
         assert_eq!(workouts.len(), 1);
         assert_eq!(
+            workouts[0].labels,
+            workout_library::WorkoutLabels {
+                category: Some(workout_library::WorkoutCategory::SweetSpot),
+                tags: vec!["indoor".into()],
+            }
+        );
+        assert_eq!(
             workouts[0].duration_ms,
             i64::MAX as u64,
             "its last block never ends"

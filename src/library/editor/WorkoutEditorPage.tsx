@@ -5,11 +5,10 @@ import {
   Dialog,
   Field,
   Flex,
+  Grid,
   HStack,
   Input,
-  Link,
   Portal,
-  SegmentGroup,
   Skeleton,
   Stack,
   Stat,
@@ -17,18 +16,17 @@ import {
 } from '@chakra-ui/react';
 import { useMemo, useRef, useState } from 'react';
 import { LuSave } from 'react-icons/lu';
-import { Link as RouterLink, useBlocker, useNavigate, useParams } from 'react-router-dom';
+import { useBlocker, useNavigate, useParams } from 'react-router-dom';
 import { formatDuration } from '@/calendar/calendar.models';
 import { errorMessage, showError } from '@/errors';
 import { Page } from '@/layout';
-import { useUserProfile } from '@/profile';
 import { asWorkoutBlock, totalDuration } from '@/workout/workoutBlocks.models';
 import { WorkoutChart } from '@/workout/WorkoutChart';
 import { useCreateWorkout, useUpdateWorkout, useWorkout } from '@/workout/useWorkoutLibrary';
 import { BlockListEditor } from './BlockListEditor';
+import { CategorySelect, TagsField } from './EditorInputs';
 import {
   DraftBlock,
-  PowerUnit,
   WorkoutDraft,
   draftProblems,
   hasProblems,
@@ -37,15 +35,12 @@ import {
   toDraftBlocks,
 } from './workoutEditor.models';
 
-/** The FTP powers are shown at when the profile has none */
-const ASSUMED_FTP = 200;
-
-const EMPTY_DRAFT: WorkoutDraft = { name: '', blocks: [] };
+const EMPTY_DRAFT: WorkoutDraft = { name: '', category: null, tags: [], blocks: [] };
 
 /**
  * Makes a new workout (`/library/new`) or changes one in the library (`/library/:id/edit`):
- * its name, and its blocks with their durations, powers and cadences, in repeat groups or not.
- * The chart above the blocks shows the workout as it will be ridden.
+ * its name, category and tags, and its blocks with their durations, powers in % of FTP and
+ * cadences, in repeat groups or not. The chart above the blocks shows the workout as it will be ridden.
  */
 export const WorkoutEditorPage = () => {
   const { id } = useParams();
@@ -79,6 +74,8 @@ export const WorkoutEditorPage = () => {
       id={workoutId}
       initial={{
         name: workout.data.name,
+        category: workout.data.category,
+        tags: workout.data.tags,
         blocks: toDraftBlocks(workout.data.blocks.map(asWorkoutBlock)),
       }}
     />
@@ -87,12 +84,6 @@ export const WorkoutEditorPage = () => {
 
 const Editor = ({ id, initial }: { id: number | null; initial: WorkoutDraft }) => {
   const navigate = useNavigate();
-  const profileFtp = useUserProfile().data?.ftp ?? null;
-  const ftp = profileFtp ?? ASSUMED_FTP;
-  // Until chosen: watts at the rider's FTP, % when there is none (watts at an assumed FTP mean
-  // little). The profile may load after the page.
-  const [chosenUnit, setUnit] = useState<PowerUnit | null>(null);
-  const unit = chosenUnit ?? (profileFtp === null ? 'percent' : 'watts');
   const [draft, setDraft] = useState(initial);
   const [active, setActive] = useState<number | null>(null);
   // Set before leaving after a save, which the blocker reads at once.
@@ -122,7 +113,12 @@ const Editor = ({ id, initial }: { id: number | null; initial: WorkoutDraft }) =
       navigate(`/library?workout=${summary.id}`);
     };
     const onError = (e: unknown) => showError('Failed to save the workout', e);
-    const workout = { name: draft.name.trim(), blocks };
+    const workout = {
+      name: draft.name.trim(),
+      blocks,
+      category: draft.category,
+      tags: draft.tags,
+    };
     if (id === null) {
       create.mutate(workout, { onSuccess, onError });
     } else {
@@ -151,16 +147,25 @@ const Editor = ({ id, initial }: { id: number | null; initial: WorkoutDraft }) =
   return (
     <Page title={id === null ? 'New workout' : 'Edit workout'} actions={actions}>
       <Stack gap={6}>
-        <Field.Root invalid={triedToSave && problems.name !== undefined} maxWidth="lg">
-          <Field.Label>Name</Field.Label>
-          <Input
-            value={draft.name}
-            placeholder="e.g. Sweet spot 3 × 10"
-            onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-            autoFocus={id === null}
+        <Grid templateColumns={{ base: '1fr', md: '2fr 1fr' }} gap={4} maxWidth="3xl">
+          <Field.Root invalid={triedToSave && problems.name !== undefined}>
+            <Field.Label>Name</Field.Label>
+            <Input
+              value={draft.name}
+              placeholder="e.g. Sweet spot 3 × 10"
+              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+              autoFocus={id === null}
+            />
+            <Field.ErrorText>{problems.name}</Field.ErrorText>
+          </Field.Root>
+          <CategorySelect
+            value={draft.category}
+            onChange={(category) => setDraft({ ...draft, category })}
           />
-          <Field.ErrorText>{problems.name}</Field.ErrorText>
-        </Field.Root>
+          <Box gridColumn="1 / -1">
+            <TagsField value={draft.tags} onChange={(tags) => setDraft({ ...draft, tags })} />
+          </Box>
+        </Grid>
 
         <Flex gap={8} wrap="wrap" alignItems="end" justifyContent="space-between">
           <Flex gap={8}>
@@ -173,39 +178,14 @@ const Editor = ({ id, initial }: { id: number | null; initial: WorkoutDraft }) =
               <Stat.ValueText>{blocks.length}</Stat.ValueText>
             </Stat.Root>
           </Flex>
-          <Stack gap={1} alignItems="end">
-            <SegmentGroup.Root
-              size="sm"
-              value={unit}
-              onValueChange={(e) => setUnit(e.value === 'percent' ? 'percent' : 'watts')}
-              aria-label="Enter powers in">
-              <SegmentGroup.Indicator />
-              <SegmentGroup.Items
-                items={[
-                  { value: 'watts', label: 'Watts' },
-                  { value: 'percent', label: '% of FTP' },
-                ]}
-              />
-            </SegmentGroup.Root>
-            <Text textStyle="xs" color="fg.muted">
-              {profileFtp === null ? (
-                <>
-                  At an FTP of {ASSUMED_FTP} W.{' '}
-                  <Link asChild colorPalette="blue">
-                    <RouterLink to="/profile">Set your FTP</RouterLink>
-                  </Link>
-                </>
-              ) : (
-                `At your FTP of ${ftp} W. Powers are kept as % of FTP.`
-              )}
-            </Text>
-          </Stack>
+          <Text textStyle="xs" color="fg.muted">
+            Powers are in % of FTP.
+          </Text>
         </Flex>
 
         <Box position="sticky" top={0} zIndex="sticky" bg="bg" paddingY={2}>
           <WorkoutChart
             blocks={blocks}
-            ftp={ftp}
             highlighted={active}
             onSelectBlock={showBlock}
             height="48"
@@ -218,8 +198,6 @@ const Editor = ({ id, initial }: { id: number | null; initial: WorkoutDraft }) =
           problems={triedToSave ? problems.blocks : {}}
           onActive={setActive}
           active={active}
-          unit={unit}
-          ftp={ftp}
         />
         {triedToSave && hasProblems(problems) && (
           <Text color="fg.error">

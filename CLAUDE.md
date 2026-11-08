@@ -89,7 +89,7 @@ src-tauri/src/
                    HeartRateData from a Measurement), workout.rs (WorkoutProgressDto,
                    PhaseDto, IntensityDto, BlockDto: both ways, with cadences and repeat groups), recording.rs (the live stream:
                    LiveRecording, RecordingUpdate, SeriesDto with tMs and workoutMs on every
-                   point), library.rs (WorkoutSummary with durationMs, WorkoutDetail, SelectedWorkout from the
+                   point), library.rs (WorkoutSummary with durationMs, category and tags, WorkoutDetail, SelectedWorkout from the
                    Selection, with the plan id), plan.rs
                    (PlannedWorkoutDto with its rides), history.rs
                    (CompletedWorkoutSummary with the workout and plan ids, Detail with
@@ -177,7 +177,8 @@ crates/
                    trait; block.rs: BlocksCodec with the frozen `mod v1`, golden file in
                    tests/fixtures/), workout_library.rs (WorkoutLibrary: import by
                    source_hash (SHA-256 of the file), create (by a created_key UUID) and update
-                   from the editor, validated; an updated import is no longer its file's, so
+                   from the editor, validated, each with its WorkoutLabels (category, tags in
+                   workout_tags); an import whose blocks were updated is no longer its file's, so
                    importing that file again adds a copy; list, get, rename, delete),
                    user_profiles.rs (UserProfiles: get, save over row 1; weight in g whatever unit it
                    is shown in; DateFormat, WeightUnit),
@@ -214,11 +215,12 @@ src/
                    view remembered, the list in a narrow window; EntryDrawer: a plan (ride,
                    move, note, delete) or a ride (stats, chart, ride again, delete);
                    PlanDialog: plan a library workout for a day
-  library/         LibraryPage: the library's workouts as cards or a list (name, duration, power
-                   profile; new, import; ?workout=<id> opens one); WorkoutDrawer: a workout's
+  library/         LibraryPage: the library's workouts as cards or a list (name, category, tags,
+                   duration, power profile; LibraryFilterBar: search by name, filters by category,
+                   duration and tags, group by category, library.models.ts; new, import; ?workout=<id> opens one); WorkoutDrawer: a workout's
                    blocks (ride, plan, edit, rename, delete); editor/: WorkoutEditorPage
-                   (/library/new, /library/:id/edit: name, blocks and repeat groups with
-                   duration, power in W or % of FTP and cadence, retype, delete at once,
+                   (/library/new, /library/:id/edit: name, category, tags, blocks and repeat
+                   groups with duration, power in whole % of FTP and cadence, retype, delete at once,
                    reorder by drag and drop (@dnd-kit, a handle per block) or arrows;
                    WorkoutChart preview; asks before leaving unsaved), workoutEditor.models.ts
                    (drafts with keys, the backend's validation rules, duration parsing)
@@ -240,8 +242,8 @@ src/
                    request at a time), ↑/↓ and Space (useRideKeys); ride.models.ts, tested
                    with Vitest), RideSummary (the ride once saved, until Done). The workout
                    library's hooks (useWorkoutLibrary, useSelectedWorkout), WorkoutProfile
-                   (power over time by zone), WorkoutChart (the same in watts with axes, for
-                   the editor and, with the ride over it, the ride screen), BlockList (blocks
+                   (power over time by zone), WorkoutChart (the same with axes, in % of FTP for
+                   the editor and in watts, with the ride over it, on the ride screen), BlockList (blocks
                    and repeat groups), the live recording (useLiveRecording: snapshot +
                    recording_update, applyUpdate in liveRecording.models.ts;
                    RecordingChart: power/target and heart rate over workout time,

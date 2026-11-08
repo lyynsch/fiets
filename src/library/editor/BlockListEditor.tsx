@@ -47,7 +47,6 @@ import {
   DraftBlock,
   DraftGroup,
   DraftStep,
-  PowerUnit,
   STEP_TYPES,
   changeType,
   move,
@@ -58,12 +57,7 @@ import {
   toBlocks,
 } from './workoutEditor.models';
 
-interface Units {
-  unit: PowerUnit;
-  ftp: number;
-}
-
-interface BlockListEditorProps<B extends DraftBlock> extends Units {
+interface BlockListEditorProps<B extends DraftBlock> {
   blocks: B[];
   onChange: (blocks: B[]) => void;
   /** Each block's problem, by key */
@@ -89,8 +83,6 @@ export const BlockListEditor = <B extends DraftBlock>({
   onActive,
   active = null,
   prefix = '',
-  unit,
-  ftp,
 }: BlockListEditorProps<B>) => {
   const allowGroups = prefix === '';
   const add = (block: DraftBlock) => onChange([...blocks, block as B]);
@@ -154,8 +146,6 @@ export const BlockListEditor = <B extends DraftBlock>({
                     problems={problems}
                     handle={handle}
                     controls={controls}
-                    unit={unit}
-                    ftp={ftp}
                   />
                 ) : (
                   <StepCard
@@ -166,8 +156,6 @@ export const BlockListEditor = <B extends DraftBlock>({
                     problem={problems[block.key]}
                     handle={handle}
                     controls={controls}
-                    unit={unit}
-                    ftp={ftp}
                   />
                 );
               }}
@@ -331,7 +319,7 @@ const accent = (step: DraftStep): string => {
   }
 };
 
-interface CardProps extends Units {
+interface CardProps {
   number: string;
   active: boolean;
   /** Drags the block to another place */
@@ -347,8 +335,6 @@ const StepCard = ({
   problem,
   handle,
   controls,
-  unit,
-  ftp,
 }: CardProps & {
   step: DraftStep;
   onChange: (step: DraftStep) => void;
@@ -392,7 +378,7 @@ const StepCard = ({
         </Text>
         {controls}
       </Flex>
-      <StepFields step={step} onChange={onChange} unit={unit} ftp={ftp} />
+      <StepFields step={step} onChange={onChange} />
       {problem && (
         <Text textStyle="sm" color="fg.error">
           {problem}
@@ -406,11 +392,12 @@ const StepCard = ({
 const StepFields = ({
   step,
   onChange,
-  unit,
-  ftp,
-}: Units & { step: DraftStep; onChange: (step: DraftStep) => void }) => {
+}: {
+  step: DraftStep;
+  onChange: (step: DraftStep) => void;
+}) => {
   const power = (label: string, value: number, set: (power: number) => void) => (
-    <PowerInput label={label} value={value} onChange={set} unit={unit} ftp={ftp} />
+    <PowerInput label={label} value={value} onChange={set} />
   );
   switch (step.type) {
     case 'steadyState':
@@ -512,8 +499,6 @@ const GroupCard = ({
   problems,
   handle,
   controls,
-  unit,
-  ftp,
 }: CardProps & {
   group: DraftGroup;
   onChange: (group: DraftGroup) => void;
@@ -558,8 +543,6 @@ const GroupCard = ({
             onChange={(blocks) => onChange({ ...group, blocks })}
             problems={problems}
             prefix={`${number}.`}
-            unit={unit}
-            ftp={ftp}
           />
         </Box>
       </Card.Body>

@@ -1,13 +1,13 @@
 use std::path::Path;
 
 use tauri::State;
-use velo_store::workout_library::{WorkoutId, WorkoutLibrary};
+use velo_store::workout_library::{WorkoutId, WorkoutLabels, WorkoutLibrary};
 use velo_workout::workout_parser::{Block, Workout};
 
 use crate::{
     app::{error::AppResult, session},
     ipc::{
-        library::{SelectedWorkout, WorkoutDetail, WorkoutSummary},
+        library::{SelectedWorkout, WorkoutCategoryDto, WorkoutDetail, WorkoutSummary},
         workout::BlockDto,
     },
     ride::workout::WorkoutState,
@@ -27,34 +27,45 @@ pub async fn import_workout(
 }
 
 /**
- * Adds a workout made in the editor. Its name mustn't be empty, and its blocks must be ridable
- * as meant (a duration each, powers from 0 to 1000 % of FTP, cadences from 20 to 200 rpm,
- * repeat groups with blocks and none inside another).
+ * Adds a workout made in the editor. Its name mustn't be empty, its blocks must be ridable as
+ * meant (a duration each, powers from 0 to 1000 % of FTP, cadences from 20 to 200 rpm, repeat
+ * groups with blocks and none inside another), and it has up to 20 tags of up to 30 characters.
  */
 #[tauri::command(async)]
 pub async fn create_workout(
     name: String,
     blocks: Vec<BlockDto>,
+    category: Option<WorkoutCategoryDto>,
+    tags: Vec<String>,
     library: State<'_, WorkoutLibrary>,
 ) -> AppResult<WorkoutSummary> {
-    let entry = library.create(&workout(name, blocks)).await?;
+    let entry = library
+        .create(&workout(name, blocks), &labels(category, tags))
+        .await?;
     Ok(entry.into())
 }
 
 /**
- * Replaces a library workout's name and blocks, under the same rules as `create_workout`. A
- * selected or running workout goes on as it was; its plans ride the new blocks. An imported
- * workout is no longer its file's, so importing the file again adds a new copy.
+ * Replaces a library workout's name, blocks, category and tags, under the same rules as
+ * `create_workout`. A selected or running workout goes on as it was; its plans ride the new
+ * blocks. An imported workout whose blocks change is no longer its file's, so importing the
+ * file again adds a new copy.
  */
 #[tauri::command(async)]
 pub async fn update_workout(
     id: i64,
     name: String,
     blocks: Vec<BlockDto>,
+    category: Option<WorkoutCategoryDto>,
+    tags: Vec<String>,
     library: State<'_, WorkoutLibrary>,
 ) -> AppResult<WorkoutSummary> {
     let entry = library
-        .update(WorkoutId(id), &workout(name, blocks))
+        .update(
+            WorkoutId(id),
+            &workout(name, blocks),
+            &labels(category, tags),
+        )
         .await?;
     Ok(entry.into())
 }
@@ -111,6 +122,13 @@ pub async fn select_workout(
 pub async fn delete_workout(id: i64, library: State<'_, WorkoutLibrary>) -> AppResult<()> {
     library.delete(WorkoutId(id)).await?;
     Ok(())
+}
+
+fn labels(category: Option<WorkoutCategoryDto>, tags: Vec<String>) -> WorkoutLabels {
+    WorkoutLabels {
+        category: category.map(Into::into),
+        tags,
+    }
 }
 
 fn workout(name: String, blocks: Vec<BlockDto>) -> Workout {

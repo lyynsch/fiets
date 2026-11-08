@@ -93,8 +93,15 @@ CREATE TABLE workouts (                                -- available workouts
   blocks TEXT NOT NULL,                                -- versioned JSON: Vec<Block>, changed by the editor
   duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0), -- the blocks' total: the list never decodes JSON
   imported_at INTEGER NOT NULL,                        -- unix ms, when it came into the library
+  category TEXT CHECK (category IN ('recovery','endurance','tempo','sweet_spot','threshold','vo2_max','anaerobic','sprint')), -- NULL: none set
   CHECK ((source_hash IS NULL) <> (created_key IS NULL))
 );
+
+CREATE TABLE workout_tags (                            -- the rider's own labels on a workout
+  workout_id INTEGER NOT NULL REFERENCES workouts(id) ON DELETE CASCADE,
+  tag TEXT NOT NULL COLLATE NOCASE,
+  PRIMARY KEY (workout_id, tag)
+) WITHOUT ROWID;
 
 CREATE TABLE planned_workouts (                        -- when the rider means to ride which workout
   id INTEGER PRIMARY KEY,
@@ -164,6 +171,7 @@ mod tests {
                 "planned_workouts",
                 "recording_journal",
                 "user_profile",
+                "workout_tags",
                 "workouts"
             ]
         );
@@ -324,6 +332,39 @@ mod tests {
             constraint_code(insert(None, Some("key"))).is_some(),
             "the key is unique"
         );
+    }
+
+    #[test]
+    fn a_workouts_category_is_a_known_one_or_none() {
+        let connection = created();
+        let insert = |key: &str, category: Option<&str>| {
+            connection.execute(
+                "INSERT INTO workouts
+                   (name, created_key, format_version, blocks, duration_ms, imported_at, category)
+                 VALUES ('W', ?1, 1, '[]', 0, 0, ?2)",
+                rusqlite::params![key, category],
+            )
+        };
+
+        insert("a", None).unwrap();
+        insert("b", Some("sweet_spot")).unwrap();
+        assert!(constraint_code(insert("c", Some("easy"))).is_some());
+    }
+
+    #[test]
+    fn deleting_a_workout_deletes_its_tags() {
+        let connection = created();
+        connection
+            .execute_batch(
+                "INSERT INTO workouts
+                   (id, name, source_hash, format_version, blocks, duration_ms, imported_at)
+                 VALUES (1, 'Sweet spot', 'hash', 1, '[]', 0, 0);
+                 INSERT INTO workout_tags VALUES (1, 'indoor'), (1, 'base');
+                 DELETE FROM workouts WHERE id = 1;",
+            )
+            .unwrap();
+
+        assert_eq!(count(&connection, "workout_tags"), 0);
     }
 
     #[test]
