@@ -60,7 +60,6 @@ export const LibraryPage = () => {
   const actions = (
     <HStack gap={2}>
       <SegmentGroup.Root
-        size="sm"
         value={view}
         onValueChange={(e) => e.value && isView(e.value) && setView(e.value)}>
         <SegmentGroup.Indicator />
@@ -72,13 +71,12 @@ export const LibraryPage = () => {
         />
       </SegmentGroup.Root>
       <Button
-        size="sm"
         variant="outline"
         onClick={importWorkout.importFile}
         loading={importWorkout.isPending}>
         <LuUpload /> Import
       </Button>
-      <Button size="sm" onClick={() => navigate('/library/new')}>
+      <Button onClick={() => navigate('/library/new')}>
         <LuPlus /> New workout
       </Button>
     </HStack>
