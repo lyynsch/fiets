@@ -201,10 +201,11 @@ crates/
                    recover, at most ~1 s lost
 src/
   routing.tsx      routes: /calendar (also what / redirects to), /library (+ /new, /:id/edit),
-                   /device, /workout, /profile
+                   /device, /workout (only through Ride, not in the sidebar), /profile
                    (children of App.tsx, which shows them in the AppShell)
   layout/          AppShell (collapsible Sidebar + the page in Chakra's Container: its gutters
-                   4/6/8, the same space above and below), Page (title, actions + content;
+                   4/6/8, the same space above and below; while a workout runs only /workout,
+                   without the sidebar), Page (title, actions + content;
                    every page's root, so they all look alike)
   calendar/        CalendarPage: the plans and the rides together (calendarEntries: a ride
                    ridden for a plan shown is shown with it), as MonthView (weeks Mon-Sun, time
@@ -227,8 +228,9 @@ src/
                    useDevices: DEVICES_UPDATED kept app-wide (useFollowDevices in App.tsx), as
                    the backend sends only changes, get_devices_in_use fetched again on each,
                    and the reconnect status (useReconnectStatus)
-  workout/         WorkoutPage, by the backend's state: PickWorkout (nothing selected: today's
-                   plans, the way to the library), ReadyCard (the selected workout at the
+  workout/         WorkoutPage (not in the sidebar: Ride in the library or the calendar opens
+                   it; nothing selected goes to the calendar), by the backend's state:
+                   ReadyCard (the selected workout at the
                    rider's FTP, the devices, Start), the ride screen (ride/: RideScreen with
                    tiles for power against target (tinted by powerDeviation), the interval and
                    the total counting down, heart rate, cadence and the intensity in 1 % steps

@@ -1,7 +1,6 @@
 import { Box, Button, Flex, Heading, Icon, IconButton, useBreakpointValue } from '@chakra-ui/react';
 import { IconType } from 'react-icons';
 import {
-  LuBike,
   LuBluetooth,
   LuCalendarDays,
   LuLibrary,
@@ -9,12 +8,10 @@ import {
   LuPanelLeftOpen,
   LuUser,
 } from 'react-icons/lu';
-import { NavLink, useMatch } from 'react-router-dom';
+import { NavLink } from 'react-router-dom';
 import { ColorModeButton } from '@/components/ui/color-mode';
 import { Tooltip } from '@/components/ui/tooltip';
 import { useStoredState } from '@/useStoredState';
-import { useWorkoutProgress } from '@/workout/useWorkoutProgress';
-import { isRiding } from '@/workout/workoutProgress.models';
 
 interface NavItem {
   to: string;
@@ -25,7 +22,6 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { to: '/calendar', label: 'Calendar', icon: LuCalendarDays },
   { to: '/library', label: 'Library', icon: LuLibrary },
-  { to: '/workout', label: 'Workout', icon: LuBike },
   { to: '/device', label: 'Devices', icon: LuBluetooth },
   { to: '/profile', label: 'Profile', icon: LuUser },
 ];
@@ -42,13 +38,13 @@ const useCollapsedPreference = () => {
 
 /**
  * The app's navigation. Collapsed, it shows only the icons, each named in a tooltip. A narrow
- * window always shows it collapsed, leaving the room to the page, and so does the ride screen.
+ * window always shows it collapsed, leaving the room to the page. The workout page isn't in it:
+ * Ride in the library or the calendar opens it, and while riding the sidebar is hidden.
  */
 export const Sidebar = () => {
   const [collapsedByUser, toggle] = useCollapsedPreference();
   const isNarrow = useBreakpointValue({ base: true, md: false }) ?? false;
-  const onRideScreen = useOnRideScreen();
-  const collapsed = collapsedByUser || isNarrow || onRideScreen;
+  const collapsed = collapsedByUser || isNarrow;
 
   return (
     <Flex
@@ -73,7 +69,7 @@ export const Sidebar = () => {
             Velo
           </Heading>
         )}
-        {!isNarrow && !onRideScreen && (
+        {!isNarrow && (
           <IconButton
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             variant="ghost"
@@ -92,13 +88,6 @@ export const Sidebar = () => {
       </Flex>
     </Flex>
   );
-};
-
-/** Whether the workout page shows a ride, which takes all the room it can */
-const useOnRideScreen = () => {
-  const onWorkoutPage = useMatch('/workout') !== null;
-  const { data: progress } = useWorkoutProgress();
-  return onWorkoutPage && isRiding(progress);
 };
 
 const SidebarLink = ({ item, collapsed }: { item: NavItem; collapsed: boolean }) => (

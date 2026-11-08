@@ -1,10 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Navigate, useSearchParams } from 'react-router-dom';
 import { showError } from '@/errors';
 import { Page } from '@/layout';
 import { useSelectPlannedWorkout } from '@/plan/usePlannedWorkouts';
-import { PickWorkout } from './PickWorkout';
 import { ReadyCard } from './ReadyCard';
 import { RideScreen } from './ride/RideScreen';
 import { RideSummary } from './RideSummary';
@@ -15,12 +14,14 @@ import { isRiding } from './workoutProgress.models';
 
 /**
  * The workout page, by what the backend says: riding (the ride screen), a ride that just
- * ended (its summary, until Done), a workout selected (ready to start), or none (pick one).
+ * ended (its summary, until Done), or a workout selected (ready to start). It isn't in the
+ * sidebar: Ride in the library or the calendar selects a workout and opens it, so with none
+ * selected it goes to the calendar.
  */
 export const WorkoutPage = () => {
-  useSelectFromLink();
+  const selecting = useSelectFromLink();
   const { data: progress } = useWorkoutProgress();
-  const { data: selected } = useSelectedWorkout();
+  const { data: selected, isPending: selectionLoading } = useSelectedWorkout();
   const { data: recording } = useLiveRecording();
   const [lastRide, setLastRide] = useLastRide();
   const riding = isRiding(progress);
@@ -40,9 +41,17 @@ export const WorkoutPage = () => {
   if (lastRide !== null) {
     return <RideSummary recordingId={lastRide} onDone={() => setLastRide(null)} />;
   }
-  return (
-    <Page title="Workout">{selected ? <ReadyCard workout={selected} /> : <PickWorkout />}</Page>
-  );
+  if (selected) {
+    return (
+      <Page title="Workout">
+        <ReadyCard workout={selected} />
+      </Page>
+    );
+  }
+  if (selectionLoading || selecting) {
+    return null;
+  }
+  return <Navigate to="/calendar" replace />;
 };
 
 const LAST_RIDE_KEY = ['lastRide'];
@@ -69,7 +78,7 @@ const useLastRide = () => {
 /**
  * Selects what a link to the page names, once: `?plan=<id>` (Ride on a plan in the calendar)
  * that plan's workout, `?workout=<id>` (Ride in the library, Ride again in the calendar) that
- * library workout.
+ * library workout. True until that selection is done.
  */
 const useSelectFromLink = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -94,4 +103,11 @@ const useSelectFromLink = () => {
       });
     }
   }, [planId, workoutId, setSearchParams, selectWorkout.mutate, selectPlannedWorkout.mutate]);
+
+  return (
+    planId !== null ||
+    workoutId !== null ||
+    selectWorkout.isPending ||
+    selectPlannedWorkout.isPending
+  );
 };
