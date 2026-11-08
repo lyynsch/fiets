@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { invoke } from '@tauri-apps/api/core';
-import { UserProfile } from './profile.models';
+import { DateFormat, EMPTY_PROFILE, UserProfile } from './profile.models';
 
 const PROFILE_KEY = ['userProfile'];
 
@@ -10,6 +10,10 @@ export const useUserProfile = () =>
     queryKey: PROFILE_KEY,
     queryFn: () => invoke<UserProfile | null>('get_user_profile'),
   });
+
+/** How the rider wants dates written, for `formatDate` and the like. */
+export const useDateFormat = (): DateFormat =>
+  useUserProfile().data?.dateFormat ?? EMPTY_PROFILE.dateFormat;
 
 /** Saves the profile; the cached one becomes what was saved. */
 export const useSaveUserProfile = () => {

@@ -2,6 +2,7 @@ import { Box, Button, Flex, Heading, Stack, Text } from '@chakra-ui/react';
 import { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { startOfDay } from '@/plan/plan.models';
+import { formatDayWithWeekday, useDateFormat } from '@/profile';
 import {
   CalendarEntry,
   EntrySelection,
@@ -82,6 +83,7 @@ const entryDetail = (entry: CalendarEntry): string => {
 
 const EntryRow = ({ entry, onSelect }: { entry: CalendarEntry; onSelect: () => void }) => {
   const navigate = useNavigate();
+  const dateFormat = useDateFormat();
   const status = entryStatus(entry);
   const canRide = entry.kind === 'plan' && entry.status !== 'done' && entry.plan.workoutId !== null;
 
@@ -94,12 +96,8 @@ const EntryRow = ({ entry, onSelect }: { entry: CalendarEntry; onSelect: () => v
         justifyContent="flex-start"
         gap={3}
         onClick={onSelect}>
-        <Text width="7rem" flexShrink={0} textAlign="start" color="fg.muted" fontWeight="normal">
-          {new Date(entry.at).toLocaleDateString(undefined, {
-            weekday: 'short',
-            day: 'numeric',
-            month: 'short',
-          })}
+        <Text width="9rem" flexShrink={0} textAlign="start" color="fg.muted" fontWeight="normal">
+          {formatDayWithWeekday(new Date(entry.at), dateFormat)}
         </Text>
         <StatusIcon status={status} />
         <Text truncate>{entryName(entry)}</Text>

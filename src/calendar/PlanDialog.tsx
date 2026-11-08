@@ -9,6 +9,7 @@ import {
   Stack,
 } from '@chakra-ui/react';
 import { useMemo, useState } from 'react';
+import { DateField } from '@/components/DateField';
 import { showError } from '@/errors';
 import { fromDateInput, toDateInput } from '@/plan/plan.models';
 import { usePlanWorkout } from '@/plan/usePlannedWorkouts';
@@ -101,7 +102,7 @@ const PlanForm = ({ initialDay, initialWorkoutId, onDone }: PlanFormProps) => {
             <Field.Label>
               Day <Field.RequiredIndicator />
             </Field.Label>
-            <Input type="date" value={day} onChange={(e) => setDay(e.currentTarget.value)} />
+            <DateField value={day} onChange={setDay} />
           </Field.Root>
           <Field.Root>
             <Field.Label>Note</Field.Label>

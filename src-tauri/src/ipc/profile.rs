@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use velo_store::user_profiles;
+use velo_store::user_profiles::{self, DateFormat, WeightUnit};
 
 /**
  * The rider's profile as the frontend shows and edits it. `UserProfile` in
@@ -13,6 +13,69 @@ pub struct UserProfile {
     pub weight_kg: Option<f64>,
     /** W */
     pub ftp: Option<u16>,
+    pub date_format: DateFormatDto,
+    pub weight_unit: WeightUnitDto,
+}
+
+/** `DateFormat` in src/profile/profile.models.ts */
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DateFormatDto {
+    System,
+    DayMonthYearDots,
+    DayMonthYearSlashes,
+    MonthDayYear,
+    YearMonthDay,
+}
+
+/** `WeightUnit` in src/profile/profile.models.ts */
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WeightUnitDto {
+    Kg,
+    Lb,
+}
+
+impl From<DateFormat> for DateFormatDto {
+    fn from(format: DateFormat) -> DateFormatDto {
+        match format {
+            DateFormat::System => DateFormatDto::System,
+            DateFormat::DayMonthYearDots => DateFormatDto::DayMonthYearDots,
+            DateFormat::DayMonthYearSlashes => DateFormatDto::DayMonthYearSlashes,
+            DateFormat::MonthDayYear => DateFormatDto::MonthDayYear,
+            DateFormat::YearMonthDay => DateFormatDto::YearMonthDay,
+        }
+    }
+}
+
+impl From<DateFormatDto> for DateFormat {
+    fn from(format: DateFormatDto) -> DateFormat {
+        match format {
+            DateFormatDto::System => DateFormat::System,
+            DateFormatDto::DayMonthYearDots => DateFormat::DayMonthYearDots,
+            DateFormatDto::DayMonthYearSlashes => DateFormat::DayMonthYearSlashes,
+            DateFormatDto::MonthDayYear => DateFormat::MonthDayYear,
+            DateFormatDto::YearMonthDay => DateFormat::YearMonthDay,
+        }
+    }
+}
+
+impl From<WeightUnit> for WeightUnitDto {
+    fn from(unit: WeightUnit) -> WeightUnitDto {
+        match unit {
+            WeightUnit::Kg => WeightUnitDto::Kg,
+            WeightUnit::Lb => WeightUnitDto::Lb,
+        }
+    }
+}
+
+impl From<WeightUnitDto> for WeightUnit {
+    fn from(unit: WeightUnitDto) -> WeightUnit {
+        match unit {
+            WeightUnitDto::Kg => WeightUnit::Kg,
+            WeightUnitDto::Lb => WeightUnit::Lb,
+        }
+    }
 }
 
 impl From<user_profiles::UserProfile> for UserProfile {
@@ -21,6 +84,8 @@ impl From<user_profiles::UserProfile> for UserProfile {
             name: profile.name,
             weight_kg: profile.weight_g.map(|grams| f64::from(grams) / 1000.0),
             ftp: profile.ftp_w,
+            date_format: profile.date_format.into(),
+            weight_unit: profile.weight_unit.into(),
         }
     }
 }
@@ -35,6 +100,8 @@ impl From<UserProfile> for user_profiles::UserProfile {
             name: profile.name,
             weight_g: profile.weight_kg.map(|kg| (kg * 1000.0).round() as u32),
             ftp_w: profile.ftp,
+            date_format: profile.date_format.into(),
+            weight_unit: profile.weight_unit.into(),
         }
     }
 }
@@ -66,8 +133,23 @@ mod tests {
     }
 
     #[test]
+    fn the_date_format_and_the_unit_survive_both_ways() {
+        let stored = user_profiles::UserProfile::from(profile(Some(64.5)));
+
+        assert_eq!(stored.date_format, DateFormat::DayMonthYearDots);
+        assert_eq!(stored.weight_unit, WeightUnit::Lb);
+        assert_eq!(UserProfile::from(stored), profile(Some(64.5)));
+    }
+
+    #[test]
     fn is_camel_case_both_ways() {
-        let json = serde_json::json!({ "name": "Lyn", "weightKg": 64.5, "ftp": 245 });
+        let json = serde_json::json!({
+            "name": "Lyn",
+            "weightKg": 64.5,
+            "ftp": 245,
+            "dateFormat": "dayMonthYearDots",
+            "weightUnit": "lb",
+        });
 
         let profile: UserProfile = serde_json::from_value(json.clone()).unwrap();
 
@@ -80,6 +162,8 @@ mod tests {
             name: "Lyn".into(),
             weight_kg,
             ftp: Some(245),
+            date_format: DateFormatDto::DayMonthYearDots,
+            weight_unit: WeightUnitDto::Lb,
         }
     }
 }
