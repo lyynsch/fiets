@@ -60,6 +60,9 @@ pub enum StoreError {
     /** Blocks the editor sent that can't be ridden as meant. The message says which. */
     #[error(transparent)]
     InvalidWorkout(#[from] WorkoutValidationError),
+    /** Tags the editor sent that can't be kept. The message says why. */
+    #[error("{0}")]
+    InvalidTags(&'static str),
     /** A profile value the schema doesn't allow. The message says which. */
     #[error("{0}")]
     InvalidProfile(&'static str),
@@ -120,6 +123,7 @@ impl StoreError {
             | StoreError::WorkoutNotFound(_)
             | StoreError::EmptyName
             | StoreError::InvalidWorkout(_)
+            | StoreError::InvalidTags(_)
             | StoreError::InvalidProfile(_)
             | StoreError::RecordingNotFound(_)
             | StoreError::CompletedWorkoutNotFound(_)

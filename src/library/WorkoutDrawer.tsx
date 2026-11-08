@@ -23,6 +23,7 @@ import { WorkoutDetail } from '@/workout/workoutLibrary.models';
 import { BlockList } from '@/workout/WorkoutBlocks';
 import { WorkoutProfile } from '@/workout/WorkoutProfile';
 import { useDeleteWorkout, useRenameWorkout, useWorkout } from '@/workout/useWorkoutLibrary';
+import { WorkoutLabels } from './WorkoutLabels';
 
 interface WorkoutDrawerProps {
   /** The workout shown; null: closed */
@@ -160,6 +161,7 @@ const WorkoutContent = ({ workout }: { workout: WorkoutDetail }) => {
 
   return (
     <Stack gap={6}>
+      <WorkoutLabels category={workout.category} tags={workout.tags} />
       <Flex gap={8}>
         <Stat.Root>
           <Stat.Label>Duration</Stat.Label>

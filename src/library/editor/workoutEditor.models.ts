@@ -5,6 +5,7 @@ import {
   WorkoutStepType,
   totalDuration,
 } from '@/workout/workoutBlocks.models';
+import { WorkoutCategory } from '@/workout/workoutLibrary.models';
 
 /**
  * The workout as the editor changes it: each block with a `key` that stays while it moves, for
@@ -16,6 +17,8 @@ export type DraftBlock = DraftStep | DraftGroup;
 
 export interface WorkoutDraft {
   name: string;
+  category: WorkoutCategory | null;
+  tags: string[];
   blocks: DraftBlock[];
 }
 
@@ -25,6 +28,9 @@ export const CADENCE_MIN = 20;
 export const CADENCE_MAX = 200;
 export const MAX_REPEAT = 255;
 export const MAX_DURATION_MS = 24 * 60 * 60 * 1000;
+/** As `MAX_TAGS` and `MAX_TAG_CHARS` in `velo_store::workout_library` */
+export const MAX_TAGS = 20;
+export const MAX_TAG_LENGTH = 30;
 
 const MINUTE = 60_000;
 
@@ -246,6 +252,8 @@ export const draftProblems = (draft: WorkoutDraft): DraftProblems => {
 /** Whether two drafts would save the same workout */
 export const sameDraft = (a: WorkoutDraft, b: WorkoutDraft): boolean =>
   a.name.trim() === b.name.trim() &&
+  a.category === b.category &&
+  JSON.stringify(a.tags) === JSON.stringify(b.tags) &&
   JSON.stringify(toBlocks(a.blocks)) === JSON.stringify(toBlocks(b.blocks));
 
 /**
@@ -268,13 +276,18 @@ export const parseDuration = (text: string): number | null => {
   return ((h * 60 + m) * 60 + s) * 1000;
 };
 
-/** How powers are typed: watts at the FTP, or % of FTP */
-export type PowerUnit = 'watts' | 'percent';
+/** A power (fraction of FTP) as the editor shows it: whole % of FTP */
+export const displayPower = (power: number): number => Math.round(power * 100);
 
-/** A power (fraction of FTP) as the editor shows it */
-export const displayPower = (power: number, unit: PowerUnit, ftp: number): number =>
-  unit === 'watts' ? Math.round(power * ftp) : Math.round(power * 1000) / 10;
+/** A power as typed in % of FTP, in whole steps, back to a fraction of FTP */
+export const powerFromPercent = (percent: number): number => Math.round(percent) / 100;
 
-/** A power as typed, back to a fraction of FTP */
-export const powerFromInput = (value: number, unit: PowerUnit, ftp: number): number =>
-  unit === 'watts' ? value / ftp : value / 100;
+/** Whether `tag` can join `tags`: as the backend keeps them, once each whatever their case */
+export const canAddTag = (tags: string[], tag: string): boolean => {
+  const trimmed = tag.trim().toLowerCase();
+  return (
+    trimmed !== '' &&
+    [...tag.trim()].length <= MAX_TAG_LENGTH &&
+    !tags.some((existing) => existing.toLowerCase() === trimmed)
+  );
+};

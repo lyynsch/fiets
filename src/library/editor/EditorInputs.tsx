@@ -1,14 +1,17 @@
-import { Field, Input, InputGroup, NumberInput } from '@chakra-ui/react';
+import { Field, Input, InputGroup, NativeSelect, NumberInput, TagsInput } from '@chakra-ui/react';
 import { useEffect, useState } from 'react';
 import { formatDuration } from '@/calendar/calendar.models';
+import { WORKOUT_CATEGORIES, WorkoutCategory } from '@/workout/workoutLibrary.models';
 import {
   CADENCE_MAX,
   CADENCE_MIN,
   MAX_REPEAT,
-  PowerUnit,
+  MAX_TAGS,
+  MAX_TAG_LENGTH,
+  canAddTag,
   displayPower,
   parseDuration,
-  powerFromInput,
+  powerFromPercent,
 } from './workoutEditor.models';
 
 interface FieldProps<T> {
@@ -117,21 +120,14 @@ const NumberField = ({
   );
 };
 
-/** A power (fraction of FTP), typed in watts at `ftp` or in % of FTP */
-export const PowerInput = ({
-  label,
-  value,
-  onChange,
-  unit,
-  ftp,
-}: FieldProps<number> & { unit: PowerUnit; ftp: number }) => (
+/** A power (fraction of FTP), typed in whole % of FTP */
+export const PowerInput = ({ label, value, onChange }: FieldProps<number>) => (
   <NumberField
     label={label}
-    value={displayPower(value, unit, ftp)}
-    onChange={(typed) => typed !== null && onChange(powerFromInput(typed, unit, ftp))}
-    unit={unit === 'watts' ? 'W' : '%'}
+    value={displayPower(value)}
+    onChange={(percent) => percent !== null && onChange(powerFromPercent(percent))}
+    unit="%"
     min={0}
-    step={unit === 'watts' ? 5 : 1}
   />
 );
 
@@ -162,4 +158,59 @@ export const RepeatInput = ({ label, value, onChange }: FieldProps<number>) => (
     max={MAX_REPEAT}
     width="20"
   />
+);
+
+/** The workout's kind of training, or none */
+export const CategorySelect = ({
+  value,
+  onChange,
+}: {
+  value: WorkoutCategory | null;
+  onChange: (value: WorkoutCategory | null) => void;
+}) => (
+  <Field.Root>
+    <Field.Label>Category</Field.Label>
+    <NativeSelect.Root>
+      <NativeSelect.Field
+        value={value ?? ''}
+        onChange={(e) => {
+          const picked = WORKOUT_CATEGORIES.find((c) => c.value === e.currentTarget.value);
+          onChange(picked?.value ?? null);
+        }}>
+        <option value="">None</option>
+        {WORKOUT_CATEGORIES.map((category) => (
+          <option key={category.value} value={category.value}>
+            {category.label}
+          </option>
+        ))}
+      </NativeSelect.Field>
+      <NativeSelect.Indicator />
+    </NativeSelect.Root>
+  </Field.Root>
+);
+
+/**
+ * The rider's own tags: each added with Enter or a comma, or by leaving the field, so one still
+ * being typed isn't lost on save.
+ */
+export const TagsField = ({
+  value,
+  onChange,
+}: {
+  value: string[];
+  onChange: (value: string[]) => void;
+}) => (
+  <TagsInput.Root
+    value={value}
+    onValueChange={(e) => onChange(e.value)}
+    max={MAX_TAGS}
+    validate={(e) => canAddTag(e.value, e.inputValue)}
+    blurBehavior="add"
+    addOnPaste>
+    <TagsInput.Label>Tags</TagsInput.Label>
+    <TagsInput.Control>
+      <TagsInput.Items />
+      <TagsInput.Input placeholder="Add a tag, optional" maxLength={MAX_TAG_LENGTH} />
+    </TagsInput.Control>
+  </TagsInput.Root>
 );
