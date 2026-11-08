@@ -253,6 +253,10 @@ src/
                    summary). Ride again is
                    /workout?workout=<id>. A change to either reloads both
   profile/         the profile form (name, weight, FTP), useUserProfile
+  theme.ts         the Chakra system the provider uses: our color scales (each built around one
+                   picked main color; orange and teal take black text) and the font, Plus
+                   Jakarta Sans, bundled from @fontsource-variable (imported in main.tsx);
+                   the charts' series colors are in workout/seriesColors.ts
   components/ui/   Chakra v3 snippets from the CLI (provider, color-mode, toaster, tooltip),
                    imported via the `@/` alias
   components/      ConfirmDelete: what every delete of saved data goes through (says what stays);
