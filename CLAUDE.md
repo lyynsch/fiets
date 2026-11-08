@@ -29,6 +29,7 @@ without Tauri.
 | Check Rust | `cargo check` |
 | Lint Rust | `cargo clippy` |
 | Rust tests | `cargo test` |
+| Frontend tests (Vitest, pure `*.models.ts` logic) | `npm test` |
 
 Verify a change with `cargo check` (Rust) or `npx tsc --noEmit` (TS) at minimum. BLE features
 can't be exercised without a real trainer. Say so rather than claiming they were tested; the
@@ -73,13 +74,14 @@ src-tauri/src/
   commands/        #[tauri::command]s: app_errors.rs (take_pending_app_errors), library.rs
                    (import/create/update/list/get/rename/select/delete_workout), plan.rs (plan_workout,
                    list/reschedule/delete/select_planned_workout, set_planned_workout_note),
-                   history.rs (list/get/delete_completed_workout), profile.rs
+                   history.rs (list/get/find/delete_completed_workout; find: by a live
+                   recording's id, None until it is saved), profile.rs
                    (get/save_user_profile), device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor,
                    get_devices_in_use: both slots' devices, connected or reconnecting,
                    get_reconnect_status, stop_reconnecting), trainer.rs (POC set_target_power), workout.rs
                    (start/stop/pause/resume, set_workout_intensity, get_workout_status,
-                   get_live_recording)
+                   get_selected_workout (also the one being ridden), get_live_recording)
   ipc/             every wire type (serde lives only here and in AppError), each with explicit
                    conversions from the domain type (or back, for an argument): device.rs
                    (BluetoothDevice, DevicesInUse, ReconnectStatusDto, DeviceKindDto (also an argument),
@@ -87,7 +89,8 @@ src-tauri/src/
                    HeartRateData from a Measurement), workout.rs (WorkoutProgressDto,
                    PhaseDto, IntensityDto, BlockDto: both ways, with cadences and repeat groups), recording.rs (the live stream:
                    LiveRecording, RecordingUpdate, SeriesDto with tMs and workoutMs on every
-                   point), library.rs (WorkoutSummary with durationMs, WorkoutDetail, SelectedWorkout), plan.rs
+                   point), library.rs (WorkoutSummary with durationMs, WorkoutDetail, SelectedWorkout from the
+                   Selection, with the plan id), plan.rs
                    (PlannedWorkoutDto with its rides), history.rs
                    (CompletedWorkoutSummary with the workout and plan ids, Detail with
                    RideStatsDto and the series as in the live recording),
@@ -198,10 +201,11 @@ crates/
                    recover, at most ~1 s lost
 src/
   routing.tsx      routes: /calendar (also what / redirects to), /library (+ /new, /:id/edit),
-                   /device, /workout, /profile
+                   /device, /workout (only through Ride, not in the sidebar), /profile
                    (children of App.tsx, which shows them in the AppShell)
   layout/          AppShell (collapsible Sidebar + the page in Chakra's Container: its gutters
-                   4/6/8, the same space above and below), Page (title, actions + content;
+                   4/6/8, the same space above and below; while a workout runs only /workout,
+                   without the sidebar), Page (title, actions + content;
                    every page's root, so they all look alike)
   calendar/        CalendarPage: the plans and the rides together (calendarEntries: a ride
                    ridden for a plan shown is shown with it), as MonthView (weeks Mon-Sun, time
@@ -224,18 +228,29 @@ src/
                    useDevices: DEVICES_UPDATED kept app-wide (useFollowDevices in App.tsx), as
                    the backend sends only changes, get_devices_in_use fetched again on each,
                    and the reconnect status (useReconnectStatus)
-  workout/         workout library (useWorkoutLibrary hooks, WorkoutLibraryList: select,
-                   rename, delete; import a file), WorkoutProfile (power over time by zone), WorkoutChart (the same in
-                   watts with axes, for the editor), BlockList (blocks and repeat groups), FTP pre-filled
-                   from the profile, the live recording (useLiveRecording: snapshot +
+  workout/         WorkoutPage (not in the sidebar: Ride in the library or the calendar opens
+                   it; nothing selected goes to the calendar), by the backend's state:
+                   ReadyCard (the selected workout at the
+                   rider's FTP, the devices, Start), the ride screen (ride/: RideScreen with
+                   tiles for power against target (tinted by powerDeviation), the interval and
+                   the total counting down, heart rate, cadence and the intensity in 1 % steps
+                   (useIntensity over intensitySender: sent after a pause in the taps, one
+                   request at a time), ↑/↓ and Space (useRideKeys); ride.models.ts, tested
+                   with Vitest), RideSummary (the ride once saved, until Done). The workout
+                   library's hooks (useWorkoutLibrary, useSelectedWorkout), WorkoutProfile
+                   (power over time by zone), WorkoutChart (the same in watts with axes, for
+                   the editor and, with the ride over it, the ride screen), BlockList (blocks
+                   and repeat groups), the live recording (useLiveRecording: snapshot +
                    recording_update, applyUpdate in liveRecording.models.ts;
                    RecordingChart: power/target and heart rate over workout time,
                    recharts, shared with the calendar's ride details)
   plan/            the plans' data (usePlannedWorkouts hooks, for a time range); planStatus:
                    done/missed/planned, worked out from the rides and today. Ride on a plan is
-                   /workout?plan=<id>, which WorkoutSelection selects
-  history/         the completed workouts' data (useHistory hooks, for a time range). Ride
-                   again is /workout?workout=<id>. A change to either reloads both
+                   /workout?plan=<id>, which WorkoutPage selects
+  history/         the completed workouts' data (useHistory hooks, for a time range;
+                   useCompletedWorkoutOfRecording for the summary), RideStatsGrid (a ride's
+                   numbers, in the calendar and the summary). Ride again is
+                   /workout?workout=<id>. A change to either reloads both
   profile/         the profile form (name, weight, FTP), useUserProfile
   components/ui/   Chakra v3 snippets from the CLI (provider, color-mode, toaster, tooltip),
                    imported via the `@/` alias

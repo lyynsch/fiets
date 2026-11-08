@@ -8,9 +8,15 @@ export interface WorkoutSummary {
   importedAt: number;
 }
 
-/** `SelectedWorkout` in src-tauri/src/ipc/library.rs: the workout the next start runs */
+/**
+ * `SelectedWorkout` in src-tauri/src/ipc/library.rs: the workout the next start runs, and the
+ * one being ridden while a workout runs
+ */
 export interface SelectedWorkout {
-  id: number;
+  /** The library workout's id */
+  id: number | null;
+  /** The plan it is ridden for, if any */
+  plannedWorkoutId: number | null;
   name: string;
   /** As the backend sends them, read with `asWorkoutBlock` */
   blocks: Record<string, unknown>[];

@@ -36,7 +36,10 @@ use commands::{
         disconnect_from_heart_rate_monitor, get_bluetooth_status, get_devices, get_devices_in_use,
         get_reconnect_status, start_device_discovery, stop_device_discovery, stop_reconnecting,
     },
-    history::{delete_completed_workout, get_completed_workout, list_completed_workouts},
+    history::{
+        delete_completed_workout, find_completed_workout, get_completed_workout,
+        list_completed_workouts,
+    },
     library::{
         create_workout, delete_workout, get_workout, import_workout, list_workouts, rename_workout,
         select_workout, update_workout,
@@ -48,8 +51,8 @@ use commands::{
     profile::{get_user_profile, save_user_profile},
     trainer::set_target_power,
     workout::{
-        get_live_recording, get_workout_status, pause_workout, resume_workout,
-        set_workout_intensity, start_workout, stop_workout,
+        get_live_recording, get_selected_workout, get_workout_status, pause_workout,
+        resume_workout, set_workout_intensity, start_workout, stop_workout,
     },
 };
 use ride::{
@@ -219,9 +222,11 @@ pub fn run() {
             resume_workout,
             set_workout_intensity,
             get_workout_status,
+            get_selected_workout,
             get_live_recording,
             list_completed_workouts,
             get_completed_workout,
+            find_completed_workout,
             delete_completed_workout,
             take_pending_app_errors
         ])

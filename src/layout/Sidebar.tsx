@@ -1,7 +1,6 @@
 import { Box, Button, Flex, Heading, Icon, IconButton, useBreakpointValue } from '@chakra-ui/react';
 import { IconType } from 'react-icons';
 import {
-  LuBike,
   LuBluetooth,
   LuCalendarDays,
   LuLibrary,
@@ -23,7 +22,6 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { to: '/calendar', label: 'Calendar', icon: LuCalendarDays },
   { to: '/library', label: 'Library', icon: LuLibrary },
-  { to: '/workout', label: 'Workout', icon: LuBike },
   { to: '/device', label: 'Devices', icon: LuBluetooth },
   { to: '/profile', label: 'Profile', icon: LuUser },
 ];
@@ -40,7 +38,8 @@ const useCollapsedPreference = () => {
 
 /**
  * The app's navigation. Collapsed, it shows only the icons, each named in a tooltip. A narrow
- * window always shows it collapsed, leaving the room to the page.
+ * window always shows it collapsed, leaving the room to the page. The workout page isn't in it:
+ * Ride in the library or the calendar opens it, and while riding the sidebar is hidden.
  */
 export const Sidebar = () => {
   const [collapsedByUser, toggle] = useCollapsedPreference();

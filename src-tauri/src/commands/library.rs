@@ -99,8 +99,8 @@ pub async fn select_workout(
     library: State<'_, WorkoutLibrary>,
     workout_state: State<'_, WorkoutState>,
 ) -> AppResult<SelectedWorkout> {
-    let workout = session::select_workout(WorkoutId(id), &library, &workout_state).await?;
-    Ok(workout.into())
+    let selection = session::select_workout(WorkoutId(id), &library, &workout_state).await?;
+    Ok(SelectedWorkout::from(&selection))
 }
 
 /**

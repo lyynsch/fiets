@@ -191,7 +191,7 @@ impl RecordingId {
         RecordingId(Uuid::new_v4().to_string())
     }
 
-    /** A recording id as the journal stored it. */
+    /** A recording id as the journal stored it, or as the frontend got it from there. */
     pub fn from_stored(id: String) -> RecordingId {
         RecordingId(id)
     }

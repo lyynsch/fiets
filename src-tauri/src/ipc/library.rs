@@ -2,6 +2,7 @@ use serde::Serialize;
 use velo_store::workout_library::{LibraryEntry, LibraryWorkout};
 
 use super::workout::BlockDto;
+use crate::ride::workout::Selection;
 
 /**
  * A workout in the library, for the list. `WorkoutSummary` in
@@ -19,13 +20,16 @@ pub struct WorkoutSummary {
 }
 
 /**
- * The workout the next start runs, with its blocks. `SelectedWorkout` in
- * src/workout/workoutLibrary.models.ts.
+ * The workout the next start runs, with its blocks (`select_workout`, `select_planned_workout`,
+ * `get_selected_workout`). `SelectedWorkout` in src/workout/workoutLibrary.models.ts.
  */
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelectedWorkout {
-    pub id: i64,
+    /** The library workout's id */
+    pub id: Option<i64>,
+    /** The plan it is ridden for, if any */
+    pub planned_workout_id: Option<i64>,
     pub name: String,
     pub blocks: Vec<BlockDto>,
 }
@@ -55,12 +59,18 @@ impl From<LibraryEntry> for WorkoutSummary {
     }
 }
 
-impl From<LibraryWorkout> for SelectedWorkout {
-    fn from(workout: LibraryWorkout) -> SelectedWorkout {
+impl From<&Selection> for SelectedWorkout {
+    fn from(selection: &Selection) -> SelectedWorkout {
         SelectedWorkout {
-            id: workout.entry.id.0,
-            name: workout.entry.name,
-            blocks: workout.blocks.iter().map(BlockDto::from).collect(),
+            id: selection.library_id,
+            planned_workout_id: selection.planned_id,
+            name: selection.workout.name.clone(),
+            blocks: selection
+                .workout
+                .blocks
+                .iter()
+                .map(BlockDto::from)
+                .collect(),
         }
     }
 }
@@ -78,7 +88,7 @@ impl From<LibraryWorkout> for WorkoutDetail {
 
 #[cfg(test)]
 mod tests {
-    use velo_workout::workout_parser::Block;
+    use velo_workout::workout_parser::{Block, Workout};
 
     use super::*;
 
@@ -104,19 +114,23 @@ mod tests {
 
     #[test]
     fn a_selected_workout_has_its_blocks_as_the_frontend_reads_them() {
-        let selected = SelectedWorkout {
-            id: 3,
-            name: "Short".into(),
-            blocks: vec![BlockDto::from(&Block::FreeRide {
-                duration_ms: 60_000,
-                cadence: None,
-            })],
-        };
+        let selected = SelectedWorkout::from(&Selection {
+            library_id: Some(3),
+            planned_id: Some(4),
+            workout: Workout {
+                name: "Short".into(),
+                blocks: vec![Block::FreeRide {
+                    duration_ms: 60_000,
+                    cadence: None,
+                }],
+            },
+        });
 
         assert_eq!(
             serde_json::to_value(selected).unwrap(),
             serde_json::json!({
                 "id": 3,
+                "plannedWorkoutId": 4,
                 "name": "Short",
                 "blocks": [{ "type": "freeRide", "duration_ms": 60_000, "cadence": null }]
             })
