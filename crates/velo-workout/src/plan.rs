@@ -206,11 +206,22 @@ mod tests {
             Block::Repeat {
                 repeat: 2,
                 blocks: vec![
-                    Block::SteadyState { duration_ms: 60_000, power: 1.0, cadence: Some(100) },
-                    Block::FreeRide { duration_ms: 30_000, cadence: None },
+                    Block::SteadyState {
+                        duration_ms: 60_000,
+                        power: 1.0,
+                        cadence: Some(100),
+                    },
+                    Block::FreeRide {
+                        duration_ms: 30_000,
+                        cadence: None,
+                    },
                 ],
             },
-            Block::SteadyState { duration_ms: 10_000, power: 0.5, cadence: Some(85) },
+            Block::SteadyState {
+                duration_ms: 10_000,
+                power: 0.5,
+                cadence: Some(85),
+            },
         ];
 
         let plan = WorkoutPlan::new(&blocks, 200);
@@ -227,16 +238,27 @@ mod tests {
         );
         let cadences: Vec<_> = plan.segments().iter().map(|s| s.cadence).collect();
         assert_eq!(cadences, [Some(100), None, Some(100), None, Some(85)]);
-        assert_eq!(plan.total(), Duration::from_millis(crate::workout_parser::Workout {
-            name: String::new(),
-            blocks: blocks.to_vec(),
-        }.duration_ms()));
+        assert_eq!(
+            plan.total(),
+            Duration::from_millis(
+                crate::workout_parser::Workout {
+                    name: String::new(),
+                    blocks: blocks.to_vec(),
+                }
+                .duration_ms()
+            )
+        );
     }
 
     #[test]
     fn each_step_of_a_ramp_and_each_part_of_an_interval_has_its_cadence() {
         let blocks = [
-            Block::Ramp { duration_ms: 10_000, power_low: 0.5, power_high: 0.55, cadence: Some(90) },
+            Block::Ramp {
+                duration_ms: 10_000,
+                power_low: 0.5,
+                power_high: 0.55,
+                cadence: Some(90),
+            },
             Block::Interval {
                 repeat: 1,
                 on_power: 1.0,
@@ -251,7 +273,10 @@ mod tests {
         let plan = WorkoutPlan::new(&blocks, 200);
 
         let cadences: Vec<_> = plan.segments().iter().map(|s| s.cadence).collect();
-        assert_eq!(cadences, [Some(90), Some(90), Some(90), Some(110), Some(80)]);
+        assert_eq!(
+            cadences,
+            [Some(90), Some(90), Some(90), Some(110), Some(80)]
+        );
     }
 
     #[test]
@@ -388,7 +413,10 @@ mod tests {
                 power_high: 0.75,
                 cadence: None,
             },
-            Block::FreeRide { duration_ms: 0, cadence: None },
+            Block::FreeRide {
+                duration_ms: 0,
+                cadence: None,
+            },
         ];
 
         let plan = WorkoutPlan::new(&blocks, 200);
@@ -584,8 +612,11 @@ mod tests {
         power: impl Strategy<Value = f64> + Clone,
     ) -> impl Strategy<Value = Block> {
         prop_oneof![
-            (duration.clone(), power.clone())
-                .prop_map(|(duration_ms, power)| Block::SteadyState { duration_ms, power, cadence: None }),
+            (duration.clone(), power.clone()).prop_map(|(duration_ms, power)| Block::SteadyState {
+                duration_ms,
+                power,
+                cadence: None
+            }),
             (duration.clone(), power.clone(), power.clone()).prop_map(
                 |(duration_ms, power_low, power_high)| Block::Ramp {
                     duration_ms,
@@ -614,7 +645,10 @@ mod tests {
                         }
                     }
                 ),
-            duration.prop_map(|duration_ms| Block::FreeRide { duration_ms, cadence: None }),
+            duration.prop_map(|duration_ms| Block::FreeRide {
+                duration_ms,
+                cadence: None
+            }),
         ]
     }
 }

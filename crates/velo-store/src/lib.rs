@@ -113,7 +113,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
 
-        assert_eq!(store.schema_version().await.unwrap(), schema::SCHEMA_VERSION);
+        assert_eq!(
+            store.schema_version().await.unwrap(),
+            schema::SCHEMA_VERSION
+        );
     }
 
     #[tokio::test]
@@ -128,11 +131,27 @@ mod tests {
         assert_eq!(store.profiles.get().await.unwrap().unwrap().name, "Lyn");
         let workouts = store.library.list().await.unwrap();
         assert_eq!(workouts.len(), 1);
-        assert_eq!(workouts[0].duration_ms, i64::MAX as u64, "its last block never ends");
-        assert_eq!(store.library.get(workouts[0].id).await.unwrap().blocks.len(), 6);
+        assert_eq!(
+            workouts[0].duration_ms,
+            i64::MAX as u64,
+            "its last block never ends"
+        );
+        assert_eq!(
+            store
+                .library
+                .get(workouts[0].id)
+                .await
+                .unwrap()
+                .blocks
+                .len(),
+            6
+        );
         let history = store.history.list().await.unwrap();
         assert_eq!(history.len(), 1);
-        assert_eq!(history[0].workout_name.as_deref(), Some(workouts[0].name.as_str()));
+        assert_eq!(
+            history[0].workout_name.as_deref(),
+            Some(workouts[0].name.as_str())
+        );
         store.history.get(history[0].id).await.unwrap();
         assert_eq!(
             store.last_devices.get().await.unwrap(),
