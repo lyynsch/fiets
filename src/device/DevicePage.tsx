@@ -111,7 +111,10 @@ const ScanControl = ({ state, onStart, onStop }: ScanControlProps) =>
   );
 
 const STATUS_TEXT: Record<Exclude<BluetoothStatus, 'on' | 'unknown'>, [string, string]> = {
-  off: ['Bluetooth is off', 'Switch it on to find and connect your devices.'],
+  off: [
+    'Turn on Bluetooth first',
+    'Bluetooth is off. Switch it on in the system settings so Velo can find and connect your trainer and heart rate monitor.',
+  ],
   unavailable: [
     'Bluetooth is not available',
     'No Bluetooth adapter was found. Velo keeps checking for one.',
