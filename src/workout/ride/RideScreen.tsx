@@ -1,7 +1,7 @@
-import { Badge, Button, Flex, Grid, Heading, HStack } from '@chakra-ui/react';
+import { Box, Button, Flex, Grid, Heading } from '@chakra-ui/react';
 import { invoke } from '@tauri-apps/api/core';
 import { useCallback, useMemo } from 'react';
-import { LuPause, LuPlay, LuSquare } from 'react-icons/lu';
+import { LuPause } from 'react-icons/lu';
 import { showError } from '@/errors';
 import { HeartRateData, RideData } from '@/ride/rideData.models';
 import { useLatestEvent } from '@/useTauriEvent';
@@ -19,7 +19,9 @@ import {
   rollingAverage,
   sinceTargetChange,
 } from './ride.models';
-import { IntensityTile, IntervalTile, MetricTile, PowerTile, TotalTile } from './RideTiles';
+import { IntensityBar } from './IntensityBar';
+import { PauseOverlay } from './PauseOverlay';
+import { IntervalTile, MetricTile, PowerTile, TotalTile } from './RideTiles';
 import { useIntensity } from './useIntensity';
 import { useRideKeys } from './useRideKeys';
 
@@ -40,9 +42,9 @@ interface RideScreenProps {
 
 /**
  * What the rider sees while riding: the power against the target, the time left in the
- * interval and in the workout, heart rate, cadence and the intensity, big enough to read from
- * the bike, and the workout with the ride over it. Pause sits at the top; Stop shows only while
- * paused, so a workout can't be ended by a slip.
+ * interval and in the workout, heart rate and cadence, big enough to read from the bike, the
+ * workout with the ride over it, and the intensity at the bottom. Pause sits at the top; Stop
+ * shows only on the overlay while paused, so a workout can't be ended by a slip.
  */
 export const RideScreen = ({ progress, workout, recording }: RideScreenProps) => {
   const paused = progress.phase === 'paused';
@@ -71,66 +73,48 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
 
   return (
     <Flex direction="column" gap={{ base: 3, lg: 4 }}>
-      <Flex alignItems="center" justifyContent="space-between" gap={3} wrap="wrap">
-        <HStack gap={3} minWidth={0}>
-          <Heading as="h1" size="lg" truncate>
-            {workout?.name ?? 'Workout'}
-          </Heading>
-          {paused && (
-            <Badge colorPalette="orange" size="lg">
-              Paused
-            </Badge>
-          )}
-        </HStack>
-        <HStack gap={2}>
-          {paused ? (
-            <>
-              <Button size="sm" onClick={resume}>
-                <LuPlay /> Resume
-              </Button>
-              <Button size="sm" variant="outline" colorPalette="red" onClick={stop}>
-                <LuSquare /> Stop
-              </Button>
-            </>
-          ) : (
-            <Button size="sm" variant="outline" onClick={pause}>
-              <LuPause /> Pause
-            </Button>
-          )}
-        </HStack>
+      <Flex alignItems="center" justifyContent="space-between" gap={3} wrap="wrap" minHeight="9">
+        <Heading as="h1" size="lg" truncate minWidth={0}>
+          {workout?.name ?? 'Workout'}
+        </Heading>
+        {!paused && (
+          <Button size="sm" variant="outline" onClick={pause}>
+            <LuPause /> Pause
+          </Button>
+        )}
       </Flex>
 
-      <Grid
-        templateColumns={{ base: '1fr', sm: 'repeat(2, 1fr)', lg: '2fr 1fr 1fr' }}
-        gap={{ base: 3, lg: 4 }}>
-        <PowerTile
-          powerW={rideData?.power ?? null}
-          targetW={progress.targetPower}
-          deviation={deviation}
-          paused={paused}
-        />
-        <IntervalTile interval={interval} ftp={progress.ftp} intensity={progress.intensity} />
-        <TotalTile
-          remainingMs={remainingMs(progress.totalMs, progress.elapsedMs)}
-          totalMs={progress.totalMs}
-        />
-      </Grid>
-      <Grid
-        templateColumns={{ base: '1fr', sm: 'repeat(2, 1fr)', lg: '1fr 1fr 2fr' }}
-        gap={{ base: 3, lg: 4 }}>
-        <MetricTile label="Heart rate" value={heartRate?.heartRate ?? null} unit="bpm" />
-        <MetricTile
-          label="Cadence"
-          value={cadence}
-          unit="rpm"
-          target={progress.targetCadence !== null ? `Target ${progress.targetCadence} rpm` : null}
-        />
-        <IntensityTile
-          percent={intensity.percent}
-          onStep={intensity.step}
-          onReset={intensity.reset}
-        />
-      </Grid>
+      <Box position="relative">
+        <Flex direction="column" gap={{ base: 3, lg: 4 }}>
+          <Grid
+            templateColumns={{ base: '1fr', sm: 'repeat(2, 1fr)', lg: '2fr 1fr 1fr' }}
+            gap={{ base: 3, lg: 4 }}>
+            <PowerTile
+              powerW={rideData?.power ?? null}
+              targetW={progress.targetPower}
+              deviation={deviation}
+              paused={paused}
+            />
+            <IntervalTile interval={interval} ftp={progress.ftp} intensity={progress.intensity} />
+            <TotalTile
+              remainingMs={remainingMs(progress.totalMs, progress.elapsedMs)}
+              totalMs={progress.totalMs}
+            />
+          </Grid>
+          <Grid templateColumns={{ base: '1fr', sm: 'repeat(2, 1fr)' }} gap={{ base: 3, lg: 4 }}>
+            <MetricTile label="Heart rate" value={heartRate?.heartRate ?? null} unit="bpm" />
+            <MetricTile
+              label="Cadence"
+              value={cadence}
+              unit="rpm"
+              target={
+                progress.targetCadence !== null ? `Target ${progress.targetCadence} rpm` : null
+              }
+            />
+          </Grid>
+        </Flex>
+        {paused && <PauseOverlay onResume={resume} onStop={stop} />}
+      </Box>
 
       {blocks.length > 0 && (
         <WorkoutChart
@@ -145,6 +129,8 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
           }}
         />
       )}
+
+      <IntensityBar percent={intensity.percent} onStep={intensity.step} onReset={intensity.reset} />
     </Flex>
   );
 };
