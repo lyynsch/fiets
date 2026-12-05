@@ -20,9 +20,10 @@ It runs entirely on your computer: no account, no server, no tracking.
 - **Heart rate** from any monitor that uses the standard Bluetooth **Heart Rate Service**,
   connected independently of the trainer.
 - **Reconnects at startup** to the trainer and heart rate monitor you used last time.
-- **Workout library**: import Zwift-style `.zwo` files or build workouts in the editor (steady
-  blocks, ramps, intervals, free ride, repeat groups, cadence targets, power in % of FTP).
-  Each has a category, tags and a power profile. Search, filter and group the library.
+- **Workout library**: import `.zwo`, `.mrc`, `.erg` or FIT workout files or build workouts in
+  the editor (steady blocks, ramps, intervals, free ride, repeat groups, cadence targets, power
+  in % of FTP). Each has a category, tags and a power profile. Search, filter and group the
+  library.
 - **Calendar**: plan workouts for a day, see planned workouts and completed rides together by
   month or as a list, move plans, add notes, see what's done or missed.
 - **Riding**: power against target, interval and total time remaining, heart rate and cadence,
@@ -91,7 +92,7 @@ Service such as GNOME Keyring or KWallet.
 2. **Devices**: turn Bluetooth on and open the device page. Fiets searches while the page is
    open; pick your trainer and your heart rate monitor. Most heart rate straps only advertise
    while you wear them.
-3. **Library**: import a `.zwo` file or create a workout.
+3. **Library**: import a workout file (`.zwo`, `.mrc`, `.erg` or `.fit`) or create a workout.
 4. **Ride** a workout from the library, or plan it on the **calendar** and ride it from there.
    The ride screen shows your targets; the trainer holds the power for you.
 5. After the ride, its summary and stats are in the calendar, and it is uploaded to
@@ -103,6 +104,19 @@ Fiets reads Zwift's `.zwo` XML format (example: [`assets/workouts/sample.xml`](a
 Supported blocks: `SteadyState`, `Ramp`, `Warmup`, `Cooldown`, `IntervalsT`, `FreeRide` and
 `MaxEffort` (ridden as free ride), with optional `Cadence` / `CadenceResting`. Text events are
 ignored; a file with any other block is rejected with its line number.
+
+It also reads, told apart by their content rather than their name:
+
+- **`.mrc` and `.erg`** course files (TrainerRoad, Golden Cheetah and many others): steps and
+  ramps, in % of FTP (`.mrc`) or in watts (`.erg`).
+- **FIT workout files** (Garmin, Wahoo, TrainingPeaks): timed steps with a power target in % of
+  FTP or in watts (a range is ridden at its middle), an optional cadence, repeat steps. A step
+  without a target is ridden as free ride. A file with a step Fiets can't run (a power zone, a
+  heart rate target, a step that lasts until the lap button or a distance) is rejected, naming
+  the step.
+
+Watts become % of FTP when the file is imported: of the FTP the `.erg` names in its header, or
+else of the FTP in your profile, so set it before importing such a file.
 
 ## Your data
 
@@ -139,7 +153,7 @@ What Fiets stores and sends is described in the [privacy policy](PRIVACY.md).
 | Crate | What it does |
 |---|---|
 | [`fiets-ftms`](crates/fiets-ftms) | The Bluetooth protocols over `btleplug`: FTMS (control point, Indoor Bike Data, status) and the Heart Rate Service, with link supervision and reconnects |
-| [`fiets-workout`](crates/fiets-workout) | Parsing `.zwo`, turning workouts into timed targets, the runner, the recorder, ride stats and FIT export |
+| [`fiets-workout`](crates/fiets-workout) | Reading `.zwo`, `.mrc`, `.erg` and FIT workouts, turning workouts into timed targets, the runner, the recorder, ride stats and FIT export |
 | [`fiets-store`](crates/fiets-store) | The SQLite database: library, plans, history, profile, crash recovery |
 | [`fiets-intervals`](crates/fiets-intervals) | intervals.icu: OAuth, calendar, uploads and the sync rules |
 

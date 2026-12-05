@@ -270,7 +270,10 @@ trainer.
 
 ### Workouts
 
-A workout file is parsed once when imported and stored in the library. A workout can also be
+A workout file is parsed once when imported and stored in the library. Fiets reads .zwo,
+.mrc, .erg and FIT workout files, told apart by their content, not their name. Powers in watts
+(.erg, FIT) become fractions of FTP when imported: the .erg's own FTP if it gives one, else the
+profile's, so a later change of FTP scales them like any other workout. A workout can also be
 made or changed in the editor; its blocks are validated before they are stored (imported
 files aren't held to those rules). Blocks may sit in repeat groups and carry a cadence target,
 which the rider is shown and the trainer never gets. Selecting a workout

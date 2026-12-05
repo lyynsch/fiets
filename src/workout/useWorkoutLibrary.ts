@@ -57,6 +57,12 @@ const useLibraryMutation = <Variables, Result>(
   });
 };
 
+/** The workout files `import_workout` reads; it tells them apart by their content. */
+const WORKOUT_FILE_EXTENSIONS = ['zwo', 'mrc', 'erg', 'fit'].flatMap((ext) => [
+  ext,
+  ext.toUpperCase(),
+]);
+
 /** Adds a workout file, or finds the workout imported from it before. */
 export const useImportWorkout = () =>
   useLibraryMutation((file: string) => invoke<WorkoutSummary>('import_workout', { file }));
@@ -72,7 +78,8 @@ export const useImportWorkoutFile = (onImported: (workout: WorkoutSummary) => vo
     const file = await open({
       title: 'Import a workout',
       multiple: false,
-      filters: [{ name: 'Workout', extensions: ['zwo'] }],
+      // Upper case too: Linux file dialogs match case, and Garmin names its files .FIT.
+      filters: [{ name: 'Workout', extensions: WORKOUT_FILE_EXTENSIONS }],
     });
     if (file === null) {
       return;

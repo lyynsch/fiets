@@ -6,7 +6,7 @@ use fiets_ftms::{
     gatt::ServiceKind,
 };
 use fiets_store::error::StoreError;
-use fiets_workout::workout_parser::WorkoutParserError;
+use fiets_workout::workout_file::WorkoutFileError;
 
 use crate::{
     app::intervals::IntervalsServiceError,
@@ -47,7 +47,7 @@ pub enum AppError {
     #[error(transparent)]
     RideController(#[from] RideControllerError),
     #[error(transparent)]
-    WorkoutParser(#[from] WorkoutParserError),
+    WorkoutFile(#[from] WorkoutFileError),
     #[error(transparent)]
     Workout(WorkoutError),
     /** The database failed: unavailable, or a read or write that didn't go through */
@@ -75,7 +75,7 @@ impl AppError {
             AppError::Subscription(_) => "subscription",
             AppError::ControlPoint(_) => "controlPoint",
             AppError::RideController(_) => "rideController",
-            AppError::WorkoutParser(_) => "workoutParser",
+            AppError::WorkoutFile(_) => "workoutFile",
             AppError::Workout(_) => "workout",
             AppError::Storage(_) => "storage",
             AppError::Intervals(_) => "intervals",
@@ -181,7 +181,7 @@ mod tests {
             | AppError::Subscription(_)
             | AppError::ControlPoint(_)
             | AppError::RideController(_)
-            | AppError::WorkoutParser(_)
+            | AppError::WorkoutFile(_)
             | AppError::Workout(_)
             | AppError::Storage(_)
             | AppError::Intervals(_) => (),
@@ -198,7 +198,7 @@ mod tests {
             AppError::Subscription(SubscriptionError::NotifyPropMissing),
             AppError::ControlPoint(ControlPointError::Unknown("test".into())),
             AppError::RideController(RideControllerError::Timeout),
-            AppError::WorkoutParser(WorkoutParserError::MissingWorkoutRoot),
+            AppError::WorkoutFile(WorkoutFileError::UnknownFormat),
             AppError::Workout(WorkoutError::NotRunning),
             AppError::Storage(StoreError::WorkerGone),
             AppError::Intervals(IntervalsServiceError::NotConfigured),

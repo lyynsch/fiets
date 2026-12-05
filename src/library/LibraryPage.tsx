@@ -328,7 +328,7 @@ const EmptyLibrary = () => (
       </EmptyState.Indicator>
       <EmptyState.Title>No workouts yet</EmptyState.Title>
       <EmptyState.Description>
-        Make a workout with New workout, or import a workout file (.zwo).
+        Make a workout with New workout, or import a workout file (.zwo, .mrc, .erg or .fit).
       </EmptyState.Description>
     </EmptyState.Content>
   </EmptyState.Root>

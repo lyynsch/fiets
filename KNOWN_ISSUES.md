@@ -94,6 +94,22 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   nothing judged for 5 s after a target change) and whether the intensity follows taps quickly
   enough (`intensitySender`: sent after 400 ms without a tap, at least once a second).
 
+## Workout files
+
+- **.mrc, .erg and FIT workouts aren't tested against files from other apps.** The parsers
+  (`crates/fiets-workout/src/erg.rs`, `fit_workout.rs`) follow the formats as documented (the
+  FIT SDK profile's field numbers were checked against `fitparser`'s) and are tested with files
+  written in the tests, which `fitparser` reads back for FIT. No file exported by TrainerRoad,
+  Golden Cheetah, intervals.icu, Garmin Connect or TrainingPeaks has been imported yet.
+- **FIT steps Fiets can't run fail the import.** A power zone target (Fiets doesn't know the
+  rider's zones), a heart rate, speed, grade or resistance target, or a step that lasts until
+  the lap button, a distance or a heart rate makes the whole file fail with a message naming
+  the step. A power range is ridden at its middle. FIT has no ramps, so a ramp comes in as
+  several steps.
+- **An .erg without an FTP in its header is converted once.** Its watts become fractions of
+  the profile's FTP at the import. Importing the same file after changing FTP finds the earlier
+  import (same bytes) and keeps its fractions.
+
 ## Ride stats
 
 - **Not compared with another tool.** `RideStats` (`crates/fiets-workout/src/stats.rs`) follows
@@ -178,4 +194,7 @@ Why it is built this way, and what it protects against: the Database section of
   it any more. A ride already done for it stays.
 - **Plans from intervals.icu can't be saved to the library,** nor edited in the editor: their
   workout is the plan's own copy.
-
+- **`a_network_failure_tries_again_later_and_a_refusal_waits_for_the_rider` is flaky.** The
+  upload test in `src-tauri/src/app/intervals/uploads.rs` failed once in a full
+  `cargo test -p fiets` run (2026-12-05) and passed on every rerun, alone and in the suite.
+  The cause isn't known yet.

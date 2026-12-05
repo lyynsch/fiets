@@ -1,4 +1,6 @@
+pub mod erg;
 pub mod fit;
+pub mod fit_workout;
 pub mod intensity;
 pub mod plan;
 pub mod record;
@@ -9,5 +11,6 @@ pub mod target;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod validation;
+pub mod workout_file;
 pub mod workout_parser;
 pub mod zwo;
