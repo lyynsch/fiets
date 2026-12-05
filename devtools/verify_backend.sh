@@ -46,7 +46,7 @@ if grep -rnE '\btauri\b' crates/; then
 fi
 # fliets-intervals knows intervals.icu, nothing of the app's devices, workouts or database:
 # workouts cross as .zwo text, rides as FIT files.
-if grep -rnE '\bvelo[-_](ftms|store|workout)\b' crates/fliets-intervals; then
+if grep -rnE '\bfliets[-_](ftms|store|workout)\b' crates/fliets-intervals; then
     fail "crates/fliets-intervals must not use or depend on fliets-ftms, fliets-store or fliets-workout."
 fi
 # Only fliets-intervals and the app talk HTTP.
@@ -59,7 +59,7 @@ if grep -rnw rusqlite --include='*.rs' --include=Cargo.toml src-tauri crates \
         | grep -v '^crates/fliets-store/'; then
     fail "Only crates/fliets-store may use rusqlite."
 fi
-if grep -rnE '\bvelo[-_]ftms\b' crates/fliets-store; then
+if grep -rnE '\bfliets[-_]ftms\b' crates/fliets-store; then
     fail "crates/fliets-store must not use or depend on fliets-ftms."
 fi
 echo "ok"
