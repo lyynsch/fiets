@@ -7,6 +7,7 @@ mod commands;
 mod ipc;
 mod ride;
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -370,8 +371,37 @@ fn on_exit(handle: &AppHandle) {
         &*recovery,
     );
 
-    let result = tauri::async_runtime::block_on(tokio::time::timeout(EXIT_TIMEOUT, shutdown));
-    if result.is_err() {
+    if block_on_within(EXIT_TIMEOUT, shutdown).is_none() {
         log::warn!("Shutting the session down timed out");
+    }
+}
+
+/**
+ * Runs `future` on the async runtime from a thread outside it, giving up after `limit` (`None`).
+ * The timeout is made inside the runtime: tokio's timer panics when it is made outside one.
+ */
+fn block_on_within<T>(limit: Duration, future: impl Future<Output = T>) -> Option<T> {
+    tauri::async_runtime::block_on(async move { tokio::time::timeout(limit, future).await.ok() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_future_run_from_outside_the_runtime_finishes() {
+        let result = block_on_within(Duration::from_secs(5), async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            7
+        });
+
+        assert_eq!(result, Some(7));
+    }
+
+    #[test]
+    fn a_future_that_hangs_is_given_up_on() {
+        let result = block_on_within(Duration::from_millis(50), std::future::pending::<()>());
+
+        assert_eq!(result, None);
     }
 }
