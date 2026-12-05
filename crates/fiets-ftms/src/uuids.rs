@@ -82,3 +82,13 @@ pub const HEART_RATE_SERVICE_UUID: Uuid = uuid_from_u32(0x180d);
  *  - RR-Intervals (u16 each, 1/1024 s, optional)
  */
 pub const HRC_MEASUREMENT_UUID: Uuid = uuid_from_u32(0x2a37);
+
+////////////////////////////////////////////////////
+// GATT
+////////////////////////////////////////////////////
+
+/**
+ * Client Characteristic Configuration descriptor (CCCD): whether the server notifies (0x0001)
+ * or indicates (0x0002) a characteristic's changes to this client. Subscribing writes it.
+ */
+pub const CLIENT_CHARACTERISTIC_CONFIGURATION_UUID: Uuid = uuid_from_u32(0x2902);

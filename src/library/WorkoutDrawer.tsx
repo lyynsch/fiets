@@ -88,7 +88,7 @@ const Details = ({ id, onPlan, onClose }: { id: number } & Omit<WorkoutDrawerPro
       <Drawer.Body>
         <WorkoutContent workout={workout.data} />
       </Drawer.Body>
-      <Drawer.Footer justifyContent="space-between">
+      <Drawer.Footer justifyContent="space-between" flexWrap="wrap" rowGap={2}>
         <ConfirmDelete
           title={`Delete ${workout.data.name}?`}
           description="The workout leaves the library. Its plans and rides stay in the calendar, without its name."
@@ -97,7 +97,7 @@ const Details = ({ id, onPlan, onClose }: { id: number } & Omit<WorkoutDrawerPro
             <LuTrash2 /> Delete
           </Button>
         </ConfirmDelete>
-        <HStack gap={2}>
+        <HStack gap={2} wrap="wrap" justifyContent="flex-end">
           <Button variant="outline" onClick={() => navigate(`/library/${id}/edit`)}>
             <LuSquarePen /> Edit
           </Button>

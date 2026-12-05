@@ -26,9 +26,10 @@ use app::{
         RecordingChannel,
     },
     emitters::{spawn_emitters, spawn_intervals_emitter},
-    intervals::IntervalsService,
+    intervals::{vault::TokenVault, IntervalsService},
     reconnects::Reconnects,
     recovered_rides::RecoveredRides,
+    screen::{keep_screen_on_while_riding, ScreenAwake},
     session::{self, reconnect_last_devices, set_up_bluetooth, TrainerSlots},
     state::Slot,
 };
@@ -98,10 +99,32 @@ fn install_panic_hook() {
     }));
 }
 
+/**
+ * Runs Tauri's async work (commands, the emitters, every task they spawn) on a runtime whose
+ * threads are attached to the JVM, which btleplug needs on Android. Only the first `run` of the
+ * process sets it; without it Tauri makes its own, and Bluetooth calls fail.
+ */
+#[cfg(target_os = "android")]
+fn use_attached_runtime() {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    if RUNTIME.get().is_some() {
+        return;
+    }
+    match bluetooth::android::attached_runtime() {
+        Ok(runtime) => {
+            tauri::async_runtime::set(runtime.handle().clone());
+            let _ = RUNTIME.set(runtime);
+        }
+        Err(e) => log::error!("Could not create the runtime for Bluetooth: {e}"),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = fix_path_env::fix();
     install_panic_hook();
+    #[cfg(target_os = "android")]
+    use_attached_runtime();
 
     let builder = tauri::Builder::default();
     // First, so a second start never opens the database or Bluetooth: it only brings the
@@ -110,9 +133,16 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
         focus_main_window(app);
     }));
+    // Android's Bluetooth state and permissions (which btleplug doesn't handle there), the
+    // token vault and the screen.
+    #[cfg(target_os = "android")]
+    let builder = app::android::plugins()
+        .into_iter()
+        .fold(builder, |builder, plugin| builder.plugin(plugin));
     let result = builder
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
         .plugin(
             tauri_plugin_log::Builder::default()
                 .level(LevelFilter::Debug)
@@ -148,7 +178,10 @@ pub fn run() {
             app.manage(store.recovery.clone());
             app.manage(RecoveredRides::new());
             app.manage(store.last_devices.clone());
-            app.manage(IntervalsService::for_app(store.intervals.clone()));
+            app.manage(IntervalsService::for_app(
+                store.intervals.clone(),
+                token_vault(app),
+            ));
             app.manage(Recordings::new(RecorderSetup {
                 journal: Arc::new(store.journal.clone()),
                 measurements: app.state::<MeasurementChannel>().sender.clone(),
@@ -174,6 +207,11 @@ pub fn run() {
             spawn_intervals_emitter(app.handle(), &intervals);
             follow_workout_ends(&app.state::<WorkoutState>(), intervals.clone());
             tauri::async_runtime::spawn(intervals.run());
+
+            if let Some(screen) = screen_awake(app) {
+                let progress = app.state::<WorkoutState>().progress_changes();
+                tauri::async_runtime::spawn(keep_screen_on_while_riding(progress, screen));
+            }
 
             // Set up Bluetooth eagerly, which also starts following its status. While it fails,
             // the app keeps running and it is tried again, as is every Bluetooth command. Then
@@ -308,6 +346,39 @@ fn focus_main_window(app: &AppHandle) {
         .and_then(|()| window.set_focus());
     if let Err(e) = shown {
         log::warn!("Could not show the main window: {e}");
+    }
+}
+
+/**
+ * What keeps the screen on during a ride: the `keepawake` crate on desktop, the app's plugin on
+ * Android. Nothing on iOS yet.
+ */
+fn screen_awake(app: &App) -> Option<Arc<dyn ScreenAwake>> {
+    #[cfg(desktop)]
+    {
+        let _ = app;
+        Some(Arc::new(app::screen::DesktopScreen::default()))
+    }
+    #[cfg(target_os = "android")]
+    return app::android::screen(app);
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        None
+    }
+}
+
+/**
+ * Where the intervals.icu token is kept: the OS keychain, which the `keyring` crate reaches
+ * everywhere but on Android, where the app's plugin keeps it with a Keystore key.
+ */
+fn token_vault(app: &App) -> Arc<dyn TokenVault> {
+    #[cfg(target_os = "android")]
+    return app::android::token_vault(app);
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Arc::new(app::intervals::vault::KeyringVault)
     }
 }
 

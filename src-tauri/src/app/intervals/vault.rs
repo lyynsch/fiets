@@ -1,16 +1,26 @@
 //! Where the intervals.icu token is kept: the OS keychain (Keychain on macOS, Credential
-//! Manager on Windows, the Secret Service on Linux), never the database or a file.
+//! Manager on Windows, the Secret Service on Linux; on Android a Keystore key, through
+//! `app::android`), never the database or a file.
 
 use async_trait::async_trait;
 use thiserror::Error;
 use fiets_intervals::api::AccessToken;
 
+#[cfg(not(target_os = "android"))]
 const SERVICE: &str = "dev.fiets";
+#[cfg(not(target_os = "android"))]
 const ACCOUNT: &str = "intervals.icu";
 
 #[derive(Debug, Error)]
 #[error("The system keychain failed: {0}")]
 pub struct VaultError(String);
+
+#[cfg(target_os = "android")]
+impl VaultError {
+    pub fn new(message: impl Into<String>) -> VaultError {
+        VaultError(message.into())
+    }
+}
 
 /**
  * Keeps the one token Fiets has.
@@ -24,10 +34,13 @@ pub trait TokenVault: Send + Sync {
 }
 
 /**
- * The OS keychain. Its calls block, so they run on tokio's blocking threads.
+ * The OS keychain. Its calls block, so they run on tokio's blocking threads. The `keyring`
+ * crate has no Android backend.
  */
+#[cfg(not(target_os = "android"))]
 pub struct KeyringVault;
 
+#[cfg(not(target_os = "android"))]
 #[async_trait]
 impl TokenVault for KeyringVault {
     async fn load(&self) -> Result<Option<AccessToken>, VaultError> {
@@ -53,6 +66,7 @@ impl TokenVault for KeyringVault {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 async fn blocking<T: Send + 'static>(
     call: impl FnOnce(&keyring::Entry) -> keyring::Result<T> + Send + 'static,
 ) -> Result<T, VaultError> {

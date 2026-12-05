@@ -9,11 +9,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use btleplug::api::{
-    BDAddr, Central, CentralEvent, CentralState, Manager as _, Peripheral as ApiPeripheral,
-    ScanFilter, Service,
+    BDAddr, Central, CentralEvent, Manager as _, Peripheral as ApiPeripheral, ScanFilter,
+    Service,
 };
+#[cfg(not(target_os = "android"))]
+use btleplug::api::CentralState;
 use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
 use futures::channel::mpsc::{unbounded, UnboundedSender};
+use futures::stream::BoxStream;
 use futures::{Stream, StreamExt};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::Sender;
@@ -26,7 +29,9 @@ use fiets_ftms::connectivity::{ConnectionError, CONNECT_TIMEOUT};
 use fiets_ftms::gatt::{discover_services, GattPeripheral};
 use fiets_ftms::link_supervisor::LinkDrops;
 
-use super::adapter_state::{follow_adapter_state, status_of, BluetoothStatus};
+#[cfg(not(target_os = "android"))]
+use super::adapter_state::status_of;
+use super::adapter_state::{follow_adapter_state, BluetoothStatus};
 use super::error::BluetoothError;
 
 static CONTEXT_LOGGER_TARGET: &str = "DeviceContext";
@@ -64,6 +69,9 @@ type CentralEvents = Pin<Box<dyn Stream<Item = CentralEvent> + Send>>;
  */
 pub async fn try_create_context() -> Result<DeviceContext, BluetoothError> {
     log::debug!(target: &CONTEXT_LOGGER_TARGET, "Creating bluetooth context.");
+    // Android asks the rider for the permissions first, which takes as long as they take.
+    #[cfg(target_os = "android")]
+    super::android::ensure_access().await?;
 
     time::timeout(CREATE_TIMEOUT, create_context())
         .await
@@ -76,6 +84,9 @@ pub async fn try_create_context() -> Result<DeviceContext, BluetoothError> {
 }
 
 async fn create_context() -> Result<DeviceContext, BluetoothError> {
+    #[cfg(target_os = "android")]
+    super::android::btleplug_started()?;
+
     let manager = Manager::new().await.map_err(|e| {
         log::error!(target: &CONTEXT_LOGGER_TARGET, "Could not create bluetooth manager: {e}");
         BluetoothError::ManagerUnavailable(e.to_string())
@@ -231,16 +242,19 @@ impl DeviceContext {
      * scans until the last caller stopped (see `ScanState`).
      */
     pub async fn start_scan(&self) -> Result<(), BluetoothError> {
-        self.scan
-            .start(|| self.central.start_scan(ScanFilter::default()))
-            .await
+        // btleplug's scan throws on Android while it can't scan: say why instead.
+        #[cfg(target_os = "android")]
+        super::android::ensure_scannable().await?;
+        self.scan.start(|| self.start_adapter_scan()).await
     }
 
     /**
      * Ends one `start_scan`.
      */
     pub async fn stop_scan(&self) -> Result<(), BluetoothError> {
-        self.scan.stop(|| self.central.stop_scan()).await
+        self.scan
+            .stop(|| async { cleared(self.central.stop_scan().await) })
+            .await
     }
 
     /**
@@ -283,7 +297,7 @@ impl DeviceContext {
         &self,
         device_id: &str,
     ) -> Result<Peripheral, BluetoothError> {
-        let devices = self.central.peripherals().await.map_err(|e| {
+        let devices = cleared(self.central.peripherals().await).map_err(|e| {
             log::warn!(target: &CONTEXT_LOGGER_TARGET, "Getting peripherals failed: {e}");
             BluetoothError::GettingPeripheralsFailed
         })?;
@@ -295,7 +309,8 @@ impl DeviceContext {
         };
 
         // GattPeripheral has a connect too.
-        match time::timeout(CONNECT_TIMEOUT, ApiPeripheral::connect(&p)).await {
+        let connect = async { cleared(ApiPeripheral::connect(&p).await) };
+        match time::timeout(CONNECT_TIMEOUT, connect).await {
             Ok(Ok(_)) => {
                 log::info!(target: &CONTEXT_LOGGER_TARGET, "Connected to device {device_id}");
                 Ok(p)
@@ -430,19 +445,25 @@ impl DeviceContext {
 
     /**
      * Hands each event to whoever needs it, until the events end or `token` is cancelled: the
-     * state to `states`, a disconnect to `link_drops`, and a sighting, while discovery listens,
+     * state (on Android the platform's, which btleplug doesn't report there) to `states`, a
+     * disconnect to `link_drops`, and a sighting, while discovery listens,
      * to the listeners. Dropping `states` at the end tells the state's follower.
      */
     async fn dispatch(
         &self,
         mut events: CentralEvents,
-        states: UnboundedSender<CentralState>,
+        states: UnboundedSender<BluetoothStatus>,
         token: &CancellationToken,
     ) {
         let mut sightings = Sightings::default();
+        let mut platform_statuses = platform_status_changes();
         loop {
             let event = tokio::select! {
                 _ = token.cancelled() => return,
+                Some(status) = platform_statuses.next() => {
+                    let _ = states.unbounded_send(status);
+                    continue;
+                }
                 event = events.next() => event,
             };
             let Some(event) = event else {
@@ -450,9 +471,10 @@ impl DeviceContext {
                 return;
             };
             match event {
+                #[cfg(not(target_os = "android"))]
                 CentralEvent::StateUpdate(state) => {
                     // Only fails once the follower is gone, which ends this too.
-                    let _ = states.unbounded_send(state);
+                    let _ = states.unbounded_send(status_of(state));
                 }
                 CentralEvent::DeviceDisconnected(id) => {
                     log::debug!(target: &CONTEXT_LOGGER_TARGET, "{id} disconnected");
@@ -489,14 +511,16 @@ impl DeviceContext {
         }
     }
 
+    /** The adapter's scan, for `ScanState`. */
+    async fn start_adapter_scan(&self) -> Result<(), btleplug::Error> {
+        cleared(self.central.start_scan(ScanFilter::default()).await)
+    }
+
     /**
      * Starts the scan again if it has users, after Bluetooth came back on.
      */
     async fn scan_again(&self) {
-        let restarted = self
-            .scan
-            .restart(|| self.central.start_scan(ScanFilter::default()))
-            .await;
+        let restarted = self.scan.restart(|| self.start_adapter_scan()).await;
         if let Err(e) = restarted {
             log::warn!(target: &CONTEXT_LOGGER_TARGET, "Could not scan again after Bluetooth came on: {e}");
         }
@@ -507,6 +531,7 @@ impl DeviceContext {
      * BlueZ reports a failed query as off, so an off is checked with `adapter_info`, which
      * makes the same query but returns its error.
      */
+    #[cfg(not(target_os = "android"))]
     async fn current_status(&self) -> BluetoothStatus {
         let state = time::timeout(SCAN_TIMEOUT, async {
             let state = self.central.adapter_state().await?;
@@ -529,6 +554,50 @@ impl DeviceContext {
             }
         }
     }
+
+    /**
+     * Android's Bluetooth status now, which btleplug always reports as unknown there.
+     */
+    #[cfg(target_os = "android")]
+    async fn current_status(&self) -> BluetoothStatus {
+        match super::android::platform() {
+            Ok(platform) => platform.status().await,
+            Err(_) => BluetoothStatus::Unknown,
+        }
+    }
+}
+
+/**
+ * `result`, with nothing left behind by its failure. On Android btleplug calls Java and returns
+ * an exception it throws as an error, but leaves it pending on the thread, and the thread's next
+ * call into Java would end the app.
+ */
+fn cleared<T, E>(result: Result<T, E>) -> Result<T, E> {
+    #[cfg(target_os = "android")]
+    if result.is_err() {
+        super::android::clear_java_exception();
+    }
+    result
+}
+
+/**
+ * Android's Bluetooth status each time it changes, which btleplug doesn't report there. Never
+ * ends, and elsewhere sends nothing: btleplug's events carry the state.
+ */
+#[cfg(target_os = "android")]
+fn platform_status_changes() -> BoxStream<'static, BluetoothStatus> {
+    match super::android::platform() {
+        Ok(platform) => platform.changes().chain(futures::stream::pending()).boxed(),
+        Err(e) => {
+            log::warn!(target: &CONTEXT_LOGGER_TARGET, "Can't follow the adapter's state: {e}");
+            futures::stream::pending().boxed()
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn platform_status_changes() -> BoxStream<'static, BluetoothStatus> {
+    futures::stream::pending().boxed()
 }
 
 /**

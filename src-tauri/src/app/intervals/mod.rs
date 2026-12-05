@@ -154,11 +154,11 @@ impl IntervalsService {
         }
     }
 
-    /** The app's: the real client, the token in the OS keychain, the build's client id */
-    pub fn for_app(links: IntervalsLinks) -> IntervalsService {
+    /** The app's: the real client, the token in `vault` (the OS's), the build's client id */
+    pub fn for_app(links: IntervalsLinks, vault: Arc<dyn TokenVault>) -> IntervalsService {
         IntervalsService::new(
             links,
-            Arc::new(vault::KeyringVault),
+            vault,
             CLIENT_ID,
             Arc::new(|token| Ok(Arc::new(IntervalsClient::new(token)?) as Arc<dyn IntervalsApi>)),
         )

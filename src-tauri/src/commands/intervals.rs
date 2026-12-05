@@ -1,5 +1,5 @@
-use tauri::State;
 use fiets_store::workout_history::CompletedWorkoutId;
+use tauri::{AppHandle, State};
 
 use crate::{
     app::{error::AppResult, intervals::IntervalsService},
@@ -20,12 +20,31 @@ pub fn get_intervals_status(intervals: State<'_, IntervalsService>) -> Intervals
  */
 #[tauri::command(async)]
 pub async fn connect_intervals(
+    app: AppHandle,
     intervals: State<'_, IntervalsService>,
 ) -> AppResult<IntervalsStatusDto> {
-    let status = intervals
-        .connect(|url| open::that_detached(url).map_err(|e| e.to_string()))
-        .await?;
+    let status = intervals.connect(|url| open_in_browser(&app, url)).await?;
     Ok(IntervalsStatusDto::from(&status))
+}
+
+/**
+ * Opens `url` in the rider's browser. Android has no process to start for it: the shell
+ * plugin sends the intent from Kotlin there.
+ */
+// The shell plugin's `open` is deprecated in favour of tauri-plugin-opener, which Fiets doesn't
+// use yet.
+#[cfg_attr(target_os = "android", allow(deprecated))]
+fn open_in_browser(app: &AppHandle, url: &str) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_shell::ShellExt;
+        app.shell().open(url, None).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        open::that_detached(url).map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command(async)]

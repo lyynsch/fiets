@@ -1,30 +1,10 @@
-import { Box, Button, Flex, Heading, Icon, IconButton, useBreakpointValue } from '@chakra-ui/react';
-import { IconType } from 'react-icons';
-import {
-  LuBluetooth,
-  LuCalendarDays,
-  LuLibrary,
-  LuPanelLeftClose,
-  LuPanelLeftOpen,
-  LuUser,
-} from 'react-icons/lu';
+import { Box, Button, Flex, Heading, Icon, IconButton } from '@chakra-ui/react';
+import { LuPanelLeftClose, LuPanelLeftOpen } from 'react-icons/lu';
 import { NavLink } from 'react-router-dom';
 import { ColorModeButton } from '@/components/ui/color-mode';
 import { Tooltip } from '@/components/ui/tooltip';
 import { useStoredState } from '@/useStoredState';
-
-interface NavItem {
-  to: string;
-  label: string;
-  icon: IconType;
-}
-
-const NAV_ITEMS: NavItem[] = [
-  { to: '/calendar', label: 'Calendar', icon: LuCalendarDays },
-  { to: '/library', label: 'Library', icon: LuLibrary },
-  { to: '/device', label: 'Devices', icon: LuBluetooth },
-  { to: '/profile', label: 'Profile', icon: LuUser },
-];
+import { NAV_ITEMS, NavItem } from './navItems';
 
 const isBoolean = (value: string): value is 'true' | 'false' =>
   value === 'true' || value === 'false';
@@ -37,14 +17,11 @@ const useCollapsedPreference = () => {
 };
 
 /**
- * The app's navigation. Collapsed, it shows only the icons, each named in a tooltip. A narrow
- * window always shows it collapsed, leaving the room to the page. The workout page isn't in it:
- * Ride in the library or the calendar opens it, and while riding the sidebar is hidden.
+ * The app's navigation in a wide window (a narrow one has the BottomNav). Collapsed, it shows
+ * only the icons, each named in a tooltip. While riding it is hidden.
  */
 export const Sidebar = () => {
-  const [collapsedByUser, toggle] = useCollapsedPreference();
-  const isNarrow = useBreakpointValue({ base: true, md: false }) ?? false;
-  const collapsed = collapsedByUser || isNarrow;
+  const [collapsed, toggle] = useCollapsedPreference();
 
   return (
     <Flex
@@ -69,15 +46,13 @@ export const Sidebar = () => {
             Fiets
           </Heading>
         )}
-        {!isNarrow && (
-          <IconButton
-            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            variant="ghost"
-            size="sm"
-            onClick={toggle}>
-            {collapsed ? <LuPanelLeftOpen /> : <LuPanelLeftClose />}
-          </IconButton>
-        )}
+        <IconButton
+          aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          variant="ghost"
+          size="sm"
+          onClick={toggle}>
+          {collapsed ? <LuPanelLeftOpen /> : <LuPanelLeftClose />}
+        </IconButton>
       </Flex>
       {NAV_ITEMS.map((item) => (
         <SidebarLink key={item.to} item={item} collapsed={collapsed} />

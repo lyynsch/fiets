@@ -1,14 +1,12 @@
 //! The workouts: importing and selecting them, starting and stopping the running one.
 
-use std::path::Path;
-
 use fiets_ftms::gatt::GattPeripheral;
 use fiets_store::error::StoreError;
 use fiets_store::planned_workouts::{PlannedWorkoutId, PlannedWorkouts};
 use fiets_store::workout_library::{LibraryEntry, WorkoutId, WorkoutLibrary};
-use fiets_workout::recorder::RecordingJournal;
 use fiets_store::user_profiles::UserProfiles;
-use fiets_workout::workout_file::{read_workout_file, WorkoutFileError};
+use fiets_workout::recorder::RecordingJournal;
+use fiets_workout::workout_file::read_workout_file;
 use fiets_workout::workout_parser::Workout;
 
 use crate::{
@@ -41,28 +39,23 @@ pub async fn start_workout<P: GattPeripheral, J: RecordingJournal>(
 }
 
 /**
- * Adds a workout file (.zwo, .mrc, .erg or FIT) to the library, or finds it there from an
- * earlier import. The file is read once: the parser and the library get the same bytes, so the
- * library recognizes the file by exactly what was parsed. A file that doesn't parse isn't
- * stored. Without a name of its own the workout is named after the file. Powers in watts
- * become fractions of the profile's FTP, as it is at the import.
+ * Adds a workout file's `bytes` (.zwo, .mrc, .erg or FIT) to the library, or finds it there
+ * from an earlier import. The parser and the library get the same bytes, so the library
+ * recognizes the file by exactly what was parsed. A file that doesn't parse isn't stored.
+ * Without a name of its own the workout is named `file_name`. Powers in watts become fractions
+ * of the profile's FTP, as it is at the import.
  */
 pub async fn import_workout(
-    file: &Path,
+    bytes: &[u8],
+    file_name: &str,
     profiles: &UserProfiles,
     library: &WorkoutLibrary,
 ) -> AppResult<LibraryEntry> {
-    let bytes = tokio::fs::read(file)
-        .await
-        .map_err(WorkoutFileError::from)?;
-    let file_name = file
-        .file_stem()
-        .map_or_else(|| "Workout".into(), |stem| stem.to_string_lossy());
     let ftp = profiles.get().await?.and_then(|profile| profile.ftp_w);
-    let workout = read_workout_file(&bytes, &file_name, ftp)?;
+    let workout = read_workout_file(bytes, file_name, ftp)?;
 
-    let entry = library.import(&bytes, &workout).await?;
-    log::info!(target: &LOGGER_TARGET, "Imported {} as workout {}", file.display(), entry.id.0);
+    let entry = library.import(bytes, &workout).await?;
+    log::info!(target: &LOGGER_TARGET, "Imported {file_name} as workout {}", entry.id.0);
     Ok(entry)
 }
 
@@ -152,13 +145,13 @@ mod tests {
 
     #[tokio::test]
     async fn importing_a_file_adds_it_to_the_library_once() {
-        let (dir, store) = store();
-        let file = workout_file(&dir, "sweet-spot.zwo", SAMPLE);
+        let (_dir, store) = store();
+        let file = SAMPLE.as_bytes();
 
-        let first = import_workout(&file, &store.profiles, &store.library)
+        let first = import_workout(file, "sweet-spot", &store.profiles, &store.library)
             .await
             .unwrap();
-        let again = import_workout(&file, &store.profiles, &store.library)
+        let again = import_workout(file, "sweet-spot", &store.profiles, &store.library)
             .await
             .unwrap();
 
@@ -169,15 +162,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_erg_files_watts_are_a_fraction_of_the_profiles_ftp() {
-        let (dir, store) = store();
-        let file = workout_file(
-            &dir,
-            "threshold.erg",
-            "[COURSE HEADER]\nMINUTES WATTS\n[END COURSE HEADER]\n\
-             [COURSE DATA]\n0 250\n10 250\n[END COURSE DATA]\n",
-        );
+        let (_dir, store) = store();
+        let file = "[COURSE HEADER]\nMINUTES WATTS\n[END COURSE HEADER]\n\
+             [COURSE DATA]\n0 250\n10 250\n[END COURSE DATA]\n"
+            .as_bytes();
 
-        let error = import_workout(&file, &store.profiles, &store.library)
+        let error = import_workout(file, "threshold", &store.profiles, &store.library)
             .await
             .unwrap_err();
         assert_eq!(error.kind(), "workoutFile", "no FTP yet");
@@ -193,7 +183,7 @@ mod tests {
             })
             .await
             .unwrap();
-        let entry = import_workout(&file, &store.profiles, &store.library)
+        let entry = import_workout(file, "threshold", &store.profiles, &store.library)
             .await
             .unwrap();
 
@@ -210,10 +200,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_file_that_does_not_parse_is_not_stored() {
-        let (dir, store) = store();
-        let file = workout_file(&dir, "broken.zwo", "<workout_file><workout>");
+        let (_dir, store) = store();
+        let file = "<workout_file><workout>".as_bytes();
 
-        let error = import_workout(&file, &store.profiles, &store.library)
+        let error = import_workout(file, "broken", &store.profiles, &store.library)
             .await
             .unwrap_err();
 
@@ -222,31 +212,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_missing_file_is_a_read_error() {
-        let (dir, store) = store();
-
-        let gone = dir.path().join("gone.zwo");
-        let error = import_workout(&gone, &store.profiles, &store.library)
-            .await
-            .unwrap_err();
-
-        assert!(matches!(
-            error,
-            AppError::WorkoutFile(WorkoutFileError::ReadFailed(_))
-        ));
-    }
-
-    #[tokio::test]
     async fn a_selected_workout_is_the_one_the_next_start_runs() {
-        let (dir, store) = store();
+        let (_dir, store) = store();
         let library = &store.library;
-        let entry = import_workout(
-            &workout_file(&dir, "sample.zwo", SAMPLE),
-            &store.profiles,
-            library,
-        )
-        .await
-        .unwrap();
+        let entry = import_workout(SAMPLE.as_bytes(), "sample", &store.profiles, library)
+            .await
+            .unwrap();
         let workout_state = WorkoutState::default();
 
         let selected = select_workout(entry.id, library, &workout_state)

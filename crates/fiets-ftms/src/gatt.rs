@@ -64,7 +64,10 @@ impl GattPeripheral for Peripheral {
     }
 
     async fn subscribe(&self, characteristic: &Characteristic) -> btleplug::Result<()> {
-        btleplug::api::Peripheral::subscribe(self, characteristic).await
+        btleplug::api::Peripheral::subscribe(self, characteristic).await?;
+        #[cfg(target_os = "android")]
+        enable_indications(self, characteristic).await?;
+        Ok(())
     }
 
     async fn read(&self, characteristic: &Characteristic) -> btleplug::Result<Vec<u8>> {
@@ -83,6 +86,40 @@ impl GattPeripheral for Peripheral {
     async fn notifications(&self) -> btleplug::Result<NotificationStream> {
         btleplug::api::Peripheral::notifications(self).await
     }
+}
+
+/**
+ * Asks for indications of a characteristic that only indicates (the FTMS control point).
+ * btleplug's Android `subscribe` always writes the notification value to its CCCD, which such
+ * a characteristic ignores: the trainer would never answer a control point write. BlueZ and
+ * CoreBluetooth pick the right value themselves.
+ */
+#[cfg(target_os = "android")]
+async fn enable_indications(
+    peripheral: &Peripheral,
+    characteristic: &Characteristic,
+) -> btleplug::Result<()> {
+    use btleplug::api::CharPropFlags;
+
+    use crate::uuids::CLIENT_CHARACTERISTIC_CONFIGURATION_UUID;
+
+    /** The CCCD's value for indications, little-endian. */
+    const ENABLE_INDICATION: [u8; 2] = [0x02, 0x00];
+
+    let properties = characteristic.properties;
+    if !properties.contains(CharPropFlags::INDICATE) || properties.contains(CharPropFlags::NOTIFY) {
+        return Ok(());
+    }
+    let Some(cccd) = characteristic
+        .descriptors
+        .iter()
+        .find(|descriptor| descriptor.uuid == CLIENT_CHARACTERISTIC_CONFIGURATION_UUID)
+    else {
+        log::warn!(target: &LOGGER_TARGET, "{} has no CCCD to enable its indications", characteristic.uuid);
+        return Ok(());
+    };
+    log::debug!(target: &LOGGER_TARGET, "Enabling indications of {}", characteristic.uuid);
+    btleplug::api::Peripheral::write_descriptor(peripheral, cccd, &ENABLE_INDICATION).await
 }
 
 /**

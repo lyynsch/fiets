@@ -1,9 +1,13 @@
+use std::io;
 use std::path::Path;
 
-use tauri::State;
 use fiets_store::user_profiles::UserProfiles;
 use fiets_store::workout_library::{WorkoutId, WorkoutLabels, WorkoutLibrary};
+use fiets_workout::workout_file::WorkoutFileError;
 use fiets_workout::workout_parser::{Block, Workout};
+use percent_encoding::percent_decode_str;
+use tauri::{AppHandle, State};
+use tauri_plugin_fs::{FilePath, FsExt};
 
 use crate::{
     app::{error::AppResult, intervals::IntervalsService, session},
@@ -14,18 +18,28 @@ use crate::{
     ride::workout::WorkoutState,
 };
 
+/** A workout without a name of its own whose file's name can't be told. */
+const UNNAMED_WORKOUT: &str = "Workout";
+
 /**
- * Adds a workout file (.zwo, .mrc, .erg or FIT) to the library. A file imported before isn't
+ * Adds a workout file (.zwo, .mrc, .erg or FIT) to the library: a path, or the `content://`
+ * URI Android's file picker gives, which the fs plugin opens. A file imported before isn't
  * added again; the workout that is already there comes back. Powers in watts need the
  * profile's FTP.
  */
 #[tauri::command(async)]
 pub async fn import_workout(
-    file: &Path,
+    file: FilePath,
+    app: AppHandle,
     profiles: State<'_, UserProfiles>,
     library: State<'_, WorkoutLibrary>,
 ) -> AppResult<WorkoutSummary> {
-    let entry = session::import_workout(file, &profiles, &library).await?;
+    let file_name = workout_file_name(&file);
+    let bytes = tokio::task::spawn_blocking(move || app.fs().read(file))
+        .await
+        .unwrap_or_else(|e| Err(io::Error::other(e)))
+        .map_err(WorkoutFileError::from)?;
+    let entry = session::import_workout(&bytes, &file_name, &profiles, &library).await?;
     Ok(entry.into())
 }
 
@@ -143,5 +157,65 @@ fn workout(name: String, blocks: Vec<BlockDto>) -> Workout {
     Workout {
         name,
         blocks: blocks.into_iter().map(Block::from).collect(),
+    }
+}
+
+/**
+ * The name a workout without a name of its own gets: its file's, without the extension. A `content://`
+ * URI may end in the file's path (`primary:Download/sweet-spot.zwo`) or in an id
+ * (`msf:1234`); only a name with an extension is taken as the file's.
+ */
+fn workout_file_name(file: &FilePath) -> String {
+    let stem = |path: &Path| {
+        path.file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+    };
+    let name = match file {
+        FilePath::Path(path) => stem(path),
+        FilePath::Url(url) => match url.to_file_path() {
+            Ok(path) => stem(&path),
+            Err(()) => url
+                .path_segments()
+                .and_then(|mut segments| segments.next_back())
+                .map(|segment| percent_decode_str(segment).decode_utf8_lossy().into_owned())
+                .and_then(|segment| {
+                    let file = segment.rsplit('/').next().unwrap_or_default();
+                    let (stem, _extension) = file.rsplit_once('.')?;
+                    Some(stem.to_string())
+                }),
+        },
+    };
+    name.filter(|name| !name.is_empty())
+        .unwrap_or_else(|| UNNAMED_WORKOUT.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name_of(file: &str) -> String {
+        workout_file_name(&file.parse().unwrap())
+    }
+
+    #[test]
+    fn a_path_names_the_workout_after_the_file() {
+        assert_eq!(name_of("/home/rider/workouts/sweet-spot.zwo"), "sweet-spot");
+        assert_eq!(name_of("file:///home/rider/sweet%20spot.zwo"), "sweet spot");
+    }
+
+    #[test]
+    fn a_content_uri_names_it_after_the_file_it_ends_in() {
+        assert_eq!(
+            name_of("content://com.android.externalstorage.documents/document/primary%3ADownload%2Fsweet-spot.zwo"),
+            "sweet-spot"
+        );
+    }
+
+    #[test]
+    fn a_content_uri_without_a_file_name_names_it_workout() {
+        assert_eq!(
+            name_of("content://com.android.providers.downloads.documents/document/msf%3A1234"),
+            UNNAMED_WORKOUT
+        );
     }
 }
