@@ -1,14 +1,17 @@
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 
 use btleplug::platform::Peripheral;
+use fliets_ftms::{
+    connectivity::SubscriptionError,
+    gatt::GattPeripheral,
+    heart_rate::HeartRateMeasurement,
+    heart_rate_service::HeartRateService,
+    link_supervisor::{supervise_link, LinkDrops},
+};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use fliets_ftms::{
-    connectivity::SubscriptionError, gatt::GattPeripheral, heart_rate::HeartRateMeasurement,
-    heart_rate_service::HeartRateService, link_supervisor::supervise_link,
-};
 
 use super::{
     connected_devices::ConnectedDevice,
@@ -47,12 +50,14 @@ impl<P: GattPeripheral> HeartRateMonitor<P> {
     /**
      * Connects if needed, subscribes to the heart rate, publishes every measurement to
      * `measurements`,
-     * and starts reconnecting automatically whenever the link drops (until `shutdown`). If the
+     * and starts reconnecting automatically whenever the link drops, which a check finds or
+     * `drops` reports (until `shutdown`). If the
      * first connect or subscribe fails, the HRS is closed and the error returned.
      * Disconnecting is the caller's job then.
      */
     pub async fn setup(
         hrs: HeartRateService<P>,
+        drops: LinkDrops,
         measurements: Measurements,
     ) -> Result<HeartRateMonitor<P>, SubscriptionError> {
         // Taken before subscribing, so the first measurement isn't missed.
@@ -68,7 +73,7 @@ impl<P: GattPeripheral> HeartRateMonitor<P> {
         }
 
         let token = CancellationToken::new();
-        let supervisor = tokio::spawn(supervise_link(hrs.clone(), token.child_token()));
+        let supervisor = tokio::spawn(supervise_link(hrs.clone(), drops, token.child_token()));
         let forwarder = tokio::spawn(forward_measurements(
             received,
             measurements,
@@ -169,13 +174,14 @@ async fn forward_measurements(
 
 #[cfg(test)]
 mod tests {
+    use fliets_ftms::link_supervisor::no_link_drops;
     use std::time::Duration;
 
-    use tokio::time::{sleep, timeout};
     use fliets_ftms::connectivity::ConnectionError;
     use fliets_ftms::testing::{heart_rate_service, Call, ConnectBehaviour, FakePeripheral};
     use fliets_ftms::uuids::HRC_MEASUREMENT_UUID;
     use fliets_workout::record::Measurement;
+    use tokio::time::{sleep, timeout};
 
     use super::*;
 
@@ -273,7 +279,7 @@ mod tests {
         measurements: Measurements,
     ) -> Result<HeartRateMonitor<FakePeripheral>, SubscriptionError> {
         let hrs = HeartRateService::new(peripheral.clone(), heart_rate_service()).unwrap();
-        HeartRateMonitor::setup(hrs, measurements).await
+        HeartRateMonitor::setup(hrs, no_link_drops(), measurements).await
     }
 
     async fn until(condition: impl Fn() -> bool) {

@@ -2,16 +2,19 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use btleplug::platform::Peripheral;
+use fliets_ftms::{
+    control_point::ControlPointCommand,
+    fitness_machine_service::FitnessMachineService,
+    gatt::GattPeripheral,
+    link_supervisor::{supervise_link, LinkDrops},
+    machine_status::FitnessMachineStatus,
+};
+use fliets_workout::target::{Target, TargetSink as _};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
-use fliets_ftms::{
-    control_point::ControlPointCommand, fitness_machine_service::FitnessMachineService,
-    gatt::GattPeripheral, link_supervisor::supervise_link, machine_status::FitnessMachineStatus,
-};
-use fliets_workout::target::{Target, TargetSink as _};
 
 use super::{
     connected_devices::ConnectedDevice,
@@ -71,13 +74,14 @@ impl<P: GattPeripheral> Trainer<P> {
     /**
      * Creates the ride services for a fitness machine, requests control over it, publishes its
      * Indoor Bike Data to `measurements`, and starts reconnecting automatically whenever the
-     * link drops (until `shutdown`). `errors` receives the target writer's failures. If
+     * link drops, which a check finds or `drops` reports (until `shutdown`). `errors` receives the target writer's failures. If
      * requesting control fails, the FMS is closed, which ends the notification session the
      * connect started. Disconnecting is the caller's job. A trainer without Indoor Bike Data is
      * set up all the same.
      */
     pub async fn setup(
         fms: FitnessMachineService<P>,
+        drops: LinkDrops,
         measurements: Measurements,
         errors: ErrorSink,
     ) -> Result<Trainer<P>, RideControllerError> {
@@ -92,7 +96,7 @@ impl<P: GattPeripheral> Trainer<P> {
             return Err(e);
         }
 
-        let supervisor = tokio::spawn(supervise_link(fms.clone(), token.child_token()));
+        let supervisor = tokio::spawn(supervise_link(fms.clone(), drops, token.child_token()));
         let (targets, writer) = TargetWriter::start(
             ride_controller,
             fms.link_changes(),
@@ -276,14 +280,15 @@ async fn forward_events(
 
 #[cfg(test)]
 mod tests {
-    use tokio::task::AbortHandle;
-    use tokio::time::{sleep, timeout, Instant};
     use fliets_ftms::connectivity::ConnectionError;
     use fliets_ftms::control_point::{ControlPointError, StopOrPause};
+    use fliets_ftms::link_supervisor::no_link_drops;
     use fliets_ftms::testing::{fitness_machine_service, Call, FakePeripheral};
     use fliets_ftms::uuids::{FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID};
     use fliets_workout::record::{Measurement, TrainerMeasurement};
     use fliets_workout::target::{Target, TargetSink};
+    use tokio::task::AbortHandle;
+    use tokio::time::{sleep, timeout, Instant};
 
     use super::*;
     use crate::ride::ride_data_provider::RideDataProviderError;
@@ -360,7 +365,7 @@ mod tests {
             let fms =
                 FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
             let (measurements, mut received) = broadcast::channel(8);
-            let _trainer = Trainer::setup(fms, measurements, Arc::new(|_| {}))
+            let _trainer = Trainer::setup(fms, no_link_drops(), measurements, Arc::new(|_| {}))
                 .await
                 .unwrap();
 
@@ -392,7 +397,13 @@ mod tests {
                 .retain(|c| c.uuid != FMC_INDOOR_BIKE_DATA_UUID);
             let fms = FitnessMachineService::new(peripheral.clone(), service).unwrap();
 
-            let trainer = Trainer::setup(fms, broadcast::channel(8).0, Arc::new(|_| {})).await;
+            let trainer = Trainer::setup(
+                fms,
+                no_link_drops(),
+                broadcast::channel(8).0,
+                Arc::new(|_| {}),
+            )
+            .await;
 
             assert!(trainer.is_ok());
         })
@@ -408,7 +419,13 @@ mod tests {
                 FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
             let earlier_clone = fms.clone();
 
-            let result = Trainer::setup(fms, broadcast::channel(8).0, Arc::new(|_| {})).await;
+            let result = Trainer::setup(
+                fms,
+                no_link_drops(),
+                broadcast::channel(8).0,
+                Arc::new(|_| {}),
+            )
+            .await;
 
             assert!(result.is_err());
             assert_eq!(earlier_clone.connect().await, Err(ConnectionError::Closed));
@@ -590,9 +607,14 @@ mod tests {
         let peripheral = FakePeripheral::new().with_control_point_responder();
         let fms =
             FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
-        let trainer = Trainer::setup(fms, broadcast::channel(8).0, Arc::new(|_| {}))
-            .await
-            .unwrap();
+        let trainer = Trainer::setup(
+            fms,
+            no_link_drops(),
+            broadcast::channel(8).0,
+            Arc::new(|_| {}),
+        )
+        .await
+        .unwrap();
         (trainer, peripheral)
     }
 

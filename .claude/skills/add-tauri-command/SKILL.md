@@ -69,4 +69,4 @@ compile error.
 
 12. Run the `ipc-reviewer` agent on the change, or check its list manually.
 13. If BLE hardware is required, say the feature is untested at runtime and point at
-    `how-to-connect.md`.
+    `docs/HARDWARE_TEST.md`.

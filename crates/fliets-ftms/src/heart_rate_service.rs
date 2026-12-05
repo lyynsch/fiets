@@ -183,6 +183,10 @@ impl<P: gatt::GattPeripheral> Link for HeartRateService<P> {
     async fn on_disconnected(&self) {
         self.link.on_disconnected().await;
     }
+
+    async fn on_link_lost(&self) {
+        self.link.on_link_lost().await;
+    }
 }
 
 #[cfg(test)]
@@ -194,7 +198,7 @@ mod tests {
 
     use super::*;
     use crate::gatt::GattPeripheral as _;
-    use crate::link_supervisor::supervise_link;
+    use crate::link_supervisor::{no_link_drops, supervise_link};
     use crate::testing::{heart_rate_service, Call, ConnectBehaviour, FakePeripheral};
 
     /** Flags 0 (u8 heart rate), 72 bpm */
@@ -260,7 +264,7 @@ mod tests {
             let mut measurements = hrs.measurements();
             hrs.connect().await.unwrap();
             let token = CancellationToken::new();
-            tokio::spawn(supervise_link(hrs.clone(), token.clone()));
+            tokio::spawn(supervise_link(hrs.clone(), no_link_drops(), token.clone()));
             // After the supervisor's first check, which would reconnect right away.
             sleep(Duration::from_millis(10)).await;
 
@@ -283,13 +287,44 @@ mod tests {
             let (hrs, monitor) = service();
             hrs.connect().await.unwrap();
             let token = CancellationToken::new();
-            tokio::spawn(supervise_link(hrs.clone(), token.clone()));
+            tokio::spawn(supervise_link(hrs.clone(), no_link_drops(), token.clone()));
 
             monitor.end_streams();
 
             until(|| monitor.count(&Call::Subscribe(HRC_MEASUREMENT_UUID)) == 2).await;
             assert_eq!(monitor.count(&Call::Connect), 1);
             until(|| hrs.is_link_up()).await;
+            token.cancel();
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reported_drop_subscribes_again_on_a_link_that_came_back_between_checks() {
+        guard(async {
+            let (hrs, monitor) = service();
+            let mut measurements = hrs.measurements();
+            hrs.connect().await.unwrap();
+            let mut links = hrs.link.link_changes();
+            links.borrow_and_update();
+            let (drops, reports) = futures::channel::mpsc::unbounded();
+            let token = CancellationToken::new();
+            tokio::spawn(supervise_link(
+                hrs.clone(),
+                Box::pin(reports),
+                token.clone(),
+            ));
+            sleep(Duration::from_millis(10)).await;
+
+            monitor.blip_link();
+            drops.unbounded_send(()).unwrap();
+
+            until(|| monitor.count(&Call::Subscribe(HRC_MEASUREMENT_UUID)) == 2).await;
+            assert!(links.has_changed().unwrap(), "a new link");
+            assert_eq!(monitor.count(&Call::Connect), 1, "it was back already");
+            until(|| hrs.is_link_up()).await;
+            monitor.notify(HRC_MEASUREMENT_UUID, &HEART_RATE_72);
+            assert_eq!(measurements.recv().await.unwrap().heart_rate, 72);
             token.cancel();
         })
         .await;

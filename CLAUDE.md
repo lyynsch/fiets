@@ -37,7 +37,7 @@ can't connect).
 
 Verify a change with `cargo check` (Rust) or `npx tsc --noEmit` (TS) at minimum. BLE features
 can't be exercised without a real trainer. Say so rather than claiming they were tested; the
-manual flow is in `how-to-connect.md`.
+manual test script is `docs/HARDWARE_TEST.md`.
 
 ## Architecture
 
@@ -50,8 +50,11 @@ src-tauri/src/
                    the broadcast the trainer and the heart rate monitor publish their
                    Measurements to; RecordingChannel: the recorders' live updates),
                    emitters.rs (tasks that emit channel messages as events; the measurement
-                   one subscribes to the broadcast beside the recorders), device_list.rs
-                   (DeviceList: what DEVICES_UPDATED emits), session/ (the flows that span
+                   one subscribes to the broadcast beside the recorders; follow_devices:
+                   the device list from the DiscoveryEvents), device_list.rs
+                   (DeviceList: what DEVICES_UPDATED emits, a device unseen for MAX_UNSEEN of
+                   ScanClock time (which stands still while discovery is stopped) leaves it,
+                   the devices in use stay), session/ (the flows that span
                    services, by area: devices.rs (get_or_create_context/_discovery,
                    get_usable_context (fails fast while Bluetooth is off), connect_trainer,
                    replace_trainer, connect_heart_rate_monitor, replace_heart_rate_monitor,
@@ -73,7 +76,8 @@ src-tauri/src/
                    LocalDays: unix ms <-> the rider's day), uploads.rs (upload_due: queue, FIT,
                    retry with backoff); Tauri-free, tested against FakeIntervals),
                    pending_errors.rs (PendingAppErrors: the APP_ERRORs held until the
-                   frontend listens and takes them), reconnects.rs (Reconnects: the reconnect
+                   frontend listens and takes them), recovered_rides.rs (RecoveredRides: how
+                   many rides the startup's recovery brought back, taken once), reconnects.rs (Reconnects: the reconnect
                    at startup per kind, searching or gave up, a watch for RECONNECT_STATUS;
                    stop: the rider connected, disconnected or stopped it), error.rs (AppError, serialized as
                    { kind, message }), state.rs (Slot<T>;
@@ -85,7 +89,8 @@ src-tauri/src/
                    (import/create/update/list/get/rename/select/delete_workout), plan.rs (plan_workout,
                    list/reschedule/delete/select_planned_workout, set_planned_workout_note),
                    history.rs (list/get/find/delete_completed_workout; find: by a live
-                   recording's id, None until it is saved), profile.rs
+                   recording's id, None until it is saved; take_recovered_rides: waits for
+                   the recovery, the count once), profile.rs
                    (get/save_user_profile), intervals.rs (get_intervals_status,
                    connect/cancel_connect/disconnect_intervals, sync_intervals,
                    upload_completed_workout), device.rs (Bluetooth status, scan, connect, which also
@@ -109,11 +114,16 @@ src-tauri/src/
                    profile.rs (UserProfile with the weight in kg, the date format and the weight unit),
                    intervals.rs (IntervalsStatusDto); a ride's UploadDto in history.rs and a
                    plan's intervalsEventId in plan.rs
-  bluetooth/       BLE discovery/connection (DeviceContext), adapter_state.rs (BluetoothStatus
-                   on/off/unknown/unavailable/unauthorized, followed by a DeviceContext task
-                   that also restarts the scan when Bluetooth comes back on),
+  bluetooth/       BLE discovery/connection (DeviceContext: follow_events, the one task that
+                   reads the adapter's events for the app's life (asked for again when they
+                   end): the state to the status follower, sightings (each device looked up at
+                   most every SIGHTING_INTERVAL) to discovery while it listens, disconnects to
+                   link_drops), adapter_state.rs (BluetoothStatus
+                   on/off/unknown/unavailable/unauthorized, followed from that task, which
+                   also restarts the scan when Bluetooth comes back on),
                    discovery.rs (DeviceDiscovery of FTMS indoor bikes and heart rate
-                   monitors as DiscoveredDevice { kind: DeviceKind, info }, on top of a
+                   monitors: DiscoveryEvent::Seen(DiscoveredDevice { kind: DeviceKind, info })
+                   and Stopped, on top of a
                    DeviceEventSource: DeviceContext in the app), testing.rs
                    (FakeDeviceEvents, tests only)
   ride/            measurement.rs (Measurements: the broadcast both devices publish to;
@@ -144,7 +154,8 @@ crates/
                    feature, status, advertisement, UUIDs, FitnessMachineService (generic over
                    GattPeripheral), GattLink (gatt_link.rs: connect/disconnect, one notification
                    session per link handed to a SessionHandler, subscriptions, link up; the
-                   Link both services delegate to), link supervisor, connectivity errors, byte
+                   Link both services delegate to), link supervisor (checks every 2 s, and
+                   acts on LinkDrops at once: resets a link that's back already), connectivity errors, byte
                    helpers; the Heart Rate Service: heart_rate.rs (measurement parser),
                    HeartRateService (heart_rate_service.rs, on a GattLink like the FMS);
                    testing.rs fakes (feature `testing`)
@@ -175,8 +186,10 @@ crates/
                    workout_ms, WorkoutRecord, RecordBuilder: the same code during the ride
                    and on recovery), recorder.rs (RecordingJournal trait: begin/append/
                    finish, all repeatable, its JournalError says whether calling again soon
-                   may help; WorkoutRecorder task: stamps and collects, flushes
+                   may help and whether the recording is missing (its file set aside);
+                   WorkoutRecorder task: stamps and collects, flushes
                    every second and after pause/resume/intensity beside the collecting,
+                   keeps every event, files a missing recording again with all of them,
                    keeps everything while the journal fails and calls it less often (1 s
                    doubling to 60 s, 60 s at once when calling again soon can't help),
                    finishes the record; sends
@@ -282,7 +295,8 @@ src/
   history/         the completed workouts' data (useHistory hooks, for a time range;
                    useCompletedWorkoutOfRecording for the summary), RideStatsGrid (a ride's
                    numbers in cards by group (rideStats.models.ts), in the calendar and the
-                   summary). Ride again is
+                   summary), useRecoveredRidesNotice (App.tsx: a toast once at startup for
+                   the rides recovered, recoveredRidesNotice in history.models.ts). Ride again is
                    /workout?workout=<id>. A change to either reloads both
   intervals/       IntervalsConnection (the profile's card: connect, account, last sync, sync now,
                    disconnect), RideUpload (a ride's upload: open, upload, try again; in the

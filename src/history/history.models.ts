@@ -68,3 +68,26 @@ export interface CompletedWorkoutDetail extends CompletedWorkoutSummary {
   intensities: IntensityChangeDto[];
   series: Series;
 }
+
+/**
+ * What the rider is told at startup about the rides recovered from the last run
+ * (`take_recovered_rides`): those it was recording when it closed. Null for none.
+ */
+export const recoveredRidesNotice = (
+  count: number
+): { title: string; description: string } | null => {
+  if (count <= 0) {
+    return null;
+  }
+  return count === 1
+    ? {
+        title: 'Ride recovered',
+        description:
+          'Fliets closed while it was recording or saving this ride. It is in the calendar.',
+      }
+    : {
+        title: `${count} rides recovered`,
+        description:
+          'Fliets closed while it was recording or saving these rides. They are in the calendar.',
+      };
+};

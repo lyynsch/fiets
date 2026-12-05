@@ -1,10 +1,13 @@
+use std::time::Duration;
+
+use fliets_ftms::gatt::GattPeripheral;
 use tauri::{AppHandle, Emitter as _, Manager as _};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc::Receiver, watch};
-use fliets_ftms::gatt::GattPeripheral;
+use tokio::time::{interval, Instant, MissedTickBehavior};
 
 use crate::{
-    bluetooth::discovery::DiscoveredDevice,
+    bluetooth::discovery::{DiscoveredDevice, DiscoveryEvent},
     ipc::{
         device::{BluetoothDevice, BluetoothStatusDto, ReconnectStatusDto},
         intervals::IntervalsStatusDto,
@@ -20,7 +23,7 @@ use crate::{
 
 use super::{
     channels::Receivers,
-    device_list::DeviceList,
+    device_list::{DeviceList, ScanClock},
     events::{
         APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, INTERVALS_STATUS,
         RECONNECT_STATUS, RECORDING_UPDATE, RIDE_DATA, WORKOUT_STATUS,
@@ -46,6 +49,9 @@ pub fn spawn_intervals_emitter(handle: &AppHandle, intervals: &IntervalsService)
         }
     });
 }
+
+/** How often the device list looks for devices that went unseen for too long */
+const UNSEEN_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 /**
  * Starts one task per channel that emits what it receives to the frontend. They run until
@@ -161,48 +167,77 @@ pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
 
 /**
  * Keeps the list of discovered devices and passes it to `emit` whenever discovery reports a
- * device or something new about it, and whenever the trainer or the heart rate monitor is
- * replaced or its link goes up or down, even if no listed device changed: the device in use
- * may not be listed (`get_devices_in_use`). Runs until `discovered` closes.
+ * device or something new about it, whenever a device leaves it, unseen for `MAX_UNSEEN`
+ * while discovery ran (the devices in use stay), and whenever the trainer or the heart rate
+ * monitor is replaced or its link goes up or down, even if no listed device changed: the
+ * device in use may not be listed (`get_devices_in_use`). Runs until `discovered` closes.
  */
 async fn follow_devices<P: GattPeripheral>(
-    mut discovered: Receiver<DiscoveredDevice<P::Id>>,
+    mut discovered: Receiver<DiscoveryEvent<P::Id>>,
     trainers: &Slot<Trainer<P>>,
     monitors: &Slot<HeartRateMonitor<P>>,
     emit: impl Fn(Vec<BluetoothDevice>),
 ) {
     let mut devices = DeviceList::new();
+    let mut clock = ScanClock::default();
+    let mut unseen_checks = interval(UNSEEN_CHECK_INTERVAL);
+    unseen_checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut trainer = Followed::new(trainers).await;
     let mut monitor = Followed::new(monitors).await;
     loop {
-        let found = tokio::select! {
-            device = discovered.recv() => match device {
-                Some(device) => Some(device),
+        let change = tokio::select! {
+            event = discovered.recv() => match event {
+                Some(DiscoveryEvent::Seen(device)) => DeviceChange::Seen(device),
+                Some(DiscoveryEvent::Stopped) => {
+                    clock.stop(Instant::now());
+                    continue;
+                }
                 None => break,
             },
+            _ = unseen_checks.tick() => DeviceChange::Check,
             changed = trainer.changed() => match changed {
-                Ok(()) => None,
+                Ok(()) => DeviceChange::InUse,
                 Err(_) => break,
             },
             changed = monitor.changed() => match changed {
-                Ok(()) => None,
+                Ok(()) => DeviceChange::InUse,
                 Err(_) => break,
             },
         };
 
         let connected = connected_devices(trainers, monitors).await;
-        // A device in use changed.
-        let mut changed = found.is_none();
-        if let Some(found) = found {
-            let is_connected = connected.is_connected(found.kind, &found.info.id);
-            let device = BluetoothDevice::from_discovered(&found, is_connected);
-            changed |= devices.update(found.info.id, found.kind, device);
+        let mut changed = false;
+        match change {
+            DeviceChange::Seen(found) => {
+                let now = Instant::now();
+                clock.run(now);
+                let is_connected = connected.is_connected(found.kind, &found.info.id);
+                let device = BluetoothDevice::from_discovered(&found, is_connected);
+                changed |= devices.update(found.info.id, found.kind, device, clock.now(now));
+            }
+            DeviceChange::Check => {
+                changed |= devices.remove_unseen(clock.now(Instant::now()), |kind, id| {
+                    connected.is_connected(kind, id)
+                });
+            }
+            // A device in use changed.
+            DeviceChange::InUse => changed = true,
         }
         changed |= devices.set_connected(|kind, id| connected.is_connected(kind, id));
         if changed {
             emit(devices.devices());
         }
     }
+}
+
+/**
+ * What `follow_devices` woke up for.
+ */
+enum DeviceChange<Id> {
+    Seen(DiscoveredDevice<Id>),
+    /** Time to look for devices that went unseen */
+    Check,
+    InUse,
 }
 
 /**
@@ -271,15 +306,17 @@ mod tests {
     use std::time::Duration;
 
     use btleplug::api::BDAddr;
+    use fliets_ftms::fitness_machine_service::FitnessMachineService;
+    use fliets_ftms::heart_rate_service::HeartRateService;
+    use fliets_ftms::link_supervisor::no_link_drops;
+    use fliets_ftms::testing::{fitness_machine_service, heart_rate_service, FakePeripheral};
+    use fliets_ftms::uuids::{FITNESS_MACHINE_SERVICE_UUID, HEART_RATE_SERVICE_UUID};
     use tokio::sync::{broadcast, mpsc};
     use tokio::time::{sleep, timeout};
     use uuid::Uuid;
-    use fliets_ftms::fitness_machine_service::FitnessMachineService;
-    use fliets_ftms::heart_rate_service::HeartRateService;
-    use fliets_ftms::testing::{fitness_machine_service, heart_rate_service, FakePeripheral};
-    use fliets_ftms::uuids::{FITNESS_MACHINE_SERVICE_UUID, HEART_RATE_SERVICE_UUID};
 
     use super::*;
+    use crate::app::device_list::MAX_UNSEEN;
     use crate::bluetooth::device_context::DeviceInfo;
     use crate::ipc::device::DeviceKindDto;
 
@@ -377,6 +414,65 @@ mod tests {
         .await;
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_device_unseen_while_discovery_runs_leaves_the_list() {
+        guard(async {
+            let (infos, emitted) = follow(&Arc::default(), &Arc::default());
+            infos.send(advertising("kickr")).await.unwrap();
+            until(|| connected(&emitted) == Some(false)).await;
+
+            sleep(Duration::from_secs(40)).await;
+            infos.send(advertising("kickr")).await.unwrap();
+            sleep(Duration::from_secs(40)).await;
+            assert_eq!(
+                emitted.lock().unwrap().last().unwrap().len(),
+                1,
+                "seen again"
+            );
+
+            sleep(MAX_UNSEEN).await;
+            assert!(emitted.lock().unwrap().last().unwrap().is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_stays_while_discovery_is_stopped() {
+        guard(async {
+            let (infos, emitted) = follow(&Arc::default(), &Arc::default());
+            infos.send(advertising("kickr")).await.unwrap();
+            infos.send(DiscoveryEvent::Stopped).await.unwrap();
+
+            sleep(MAX_UNSEEN * 10).await;
+            assert_eq!(emitted.lock().unwrap().last().unwrap().len(), 1);
+
+            infos.send(advertising("other")).await.unwrap();
+            sleep(MAX_UNSEEN + UNSEEN_CHECK_INTERVAL * 2).await;
+            assert!(
+                emitted.lock().unwrap().last().unwrap().is_empty(),
+                "unseen since"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_trainer_in_use_stays_listed_unseen() {
+        guard(async {
+            let peripheral = FakePeripheral::new().with_control_point_responder();
+            let trainers = Arc::new(Slot::default());
+            trainers.replace(Some(trainer_on(&peripheral).await)).await;
+            let (infos, emitted) = follow(&trainers, &Arc::default());
+            infos.send(advertising(peripheral.id())).await.unwrap();
+            until(|| connected(&emitted) == Some(true)).await;
+
+            sleep(MAX_UNSEEN * 2).await;
+
+            assert_eq!(connected(&emitted), Some(true));
+        })
+        .await;
+    }
+
     /**
      * Runs `follow_devices` on `trainers`. Returns where to send device infos, and every list
      * it emitted.
@@ -384,7 +480,7 @@ mod tests {
     fn follow(
         trainers: &Arc<Slot<Trainer<FakePeripheral>>>,
         monitors: &Arc<Slot<HeartRateMonitor<FakePeripheral>>>,
-    ) -> (mpsc::Sender<DiscoveredDevice<&'static str>>, Emitted) {
+    ) -> (mpsc::Sender<DiscoveryEvent<&'static str>>, Emitted) {
         let (infos, infos_rx) = mpsc::channel(8);
         let emitted = Arc::new(Mutex::new(vec![]));
         let (trainers, monitors, sink) = (trainers.clone(), monitors.clone(), emitted.clone());
@@ -418,35 +514,41 @@ mod tests {
     /**
      * A trainer as discovery reports it: it advertises the FTMS UUID, without service data.
      */
-    fn advertising(id: &'static str) -> DiscoveredDevice<&'static str> {
+    fn advertising(id: &'static str) -> DiscoveryEvent<&'static str> {
         advertising_service(id, FITNESS_MACHINE_SERVICE_UUID)
     }
 
     /**
      * A device that advertises `service`, which discovery must pass on.
      */
-    fn advertising_service(id: &'static str, service: Uuid) -> DiscoveredDevice<&'static str> {
-        DiscoveredDevice::classify(DeviceInfo {
+    fn advertising_service(id: &'static str, service: Uuid) -> DiscoveryEvent<&'static str> {
+        let device = DiscoveredDevice::classify(DeviceInfo {
             id,
             name: Some(String::from("KICKR")),
             address: BDAddr::default(),
             services: vec![service],
             service_data: HashMap::new(),
         })
-        .unwrap()
+        .unwrap();
+        DiscoveryEvent::Seen(device)
     }
 
     async fn trainer_on(peripheral: &FakePeripheral) -> Trainer<FakePeripheral> {
         let fms =
             FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
-        Trainer::setup(fms, broadcast::channel(8).0, Arc::new(|_| {}))
-            .await
-            .unwrap()
+        Trainer::setup(
+            fms,
+            no_link_drops(),
+            broadcast::channel(8).0,
+            Arc::new(|_| {}),
+        )
+        .await
+        .unwrap()
     }
 
     async fn monitor_on(peripheral: &FakePeripheral) -> HeartRateMonitor<FakePeripheral> {
         let hrs = HeartRateService::new(peripheral.clone(), heart_rate_service()).unwrap();
-        HeartRateMonitor::setup(hrs, broadcast::channel(8).0)
+        HeartRateMonitor::setup(hrs, no_link_drops(), broadcast::channel(8).0)
             .await
             .unwrap()
     }
@@ -458,10 +560,10 @@ mod tests {
     }
 
     /**
-     * Fails a test that deadlocks instead of hanging the suite.
+     * Fails a test that deadlocks instead of hanging the suite (paused time jumps to it).
      */
     async fn guard(test: impl std::future::Future<Output = ()>) {
-        timeout(Duration::from_secs(60), test)
+        timeout(Duration::from_secs(3_600), test)
             .await
             .expect("deadlock or hang");
     }

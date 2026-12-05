@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use rusqlite::params;
 use fliets_workout::record::{StampedEvent, WorkoutRecord};
 use fliets_workout::recorder::{JournalError, JournalHeader, RecordingId, RecordingJournal};
+use rusqlite::params;
 
 use crate::codec::completed_workout::CompletedWorkoutCodec;
 use crate::codec::journal::JournalCodec;
@@ -128,6 +128,11 @@ impl JournalError for StoreError {
     /** What `Database::run` repeats, the recorder repeats soon too. */
     fn is_transient(&self) -> bool {
         StoreError::is_transient(self)
+    }
+
+    /** The row is gone with a database file set aside as damaged. */
+    fn is_recording_missing(&self) -> bool {
+        matches!(self, StoreError::RecordingNotFound(_))
     }
 }
 

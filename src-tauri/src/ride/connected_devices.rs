@@ -1,6 +1,6 @@
 use btleplug::platform::Peripheral;
-use tokio::sync::watch;
 use fliets_ftms::gatt::GattPeripheral;
+use tokio::sync::watch;
 
 use crate::bluetooth::discovery::DeviceKind;
 
@@ -62,12 +62,13 @@ fn is_connected_to<D: ConnectedDevice>(device: Option<&D>, id: &D::Id) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use fliets_ftms::link_supervisor::no_link_drops;
     use std::time::Duration;
 
-    use tokio::sync::broadcast;
-    use tokio::time::timeout;
     use fliets_ftms::heart_rate_service::HeartRateService;
     use fliets_ftms::testing::{heart_rate_service, FakePeripheral};
+    use tokio::sync::broadcast;
+    use tokio::time::timeout;
 
     use super::*;
 
@@ -76,7 +77,7 @@ mod tests {
         guard(async {
             let peripheral = FakePeripheral::new().with_id("fake-hrm");
             let hrs = HeartRateService::new(peripheral.clone(), heart_rate_service()).unwrap();
-            let monitor = HeartRateMonitor::setup(hrs, broadcast::channel(8).0)
+            let monitor = HeartRateMonitor::setup(hrs, no_link_drops(), broadcast::channel(8).0)
                 .await
                 .unwrap();
             let connected = ConnectedDevices {

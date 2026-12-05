@@ -582,6 +582,10 @@ impl<P: gatt::GattPeripheral> Link for FitnessMachineService<P> {
     async fn on_disconnected(&self) {
         self.link.on_disconnected().await;
     }
+
+    async fn on_link_lost(&self) {
+        self.link.on_link_lost().await;
+    }
 }
 
 #[cfg(test)]

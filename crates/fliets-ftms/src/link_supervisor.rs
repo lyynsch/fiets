@@ -1,6 +1,8 @@
+use std::pin::Pin;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures::{FutureExt, Stream, StreamExt};
 use tokio::time::{self, timeout, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
@@ -12,7 +14,8 @@ const LOGGER_TARGET: &str = "LinkSupervisor";
 
 /**
  * How often the supervisor checks the link. btleplug's notification stream doesn't end on every
- * platform when the link drops, so polling is the one signal that works everywhere.
+ * platform when the link drops, so polling is the one signal that works everywhere. The OS's
+ * disconnect events (`LinkDrops`) come sooner where they arrive.
  */
 const LINK_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 // Delay after the first failed reconnect attempt, doubled after each further failure.
@@ -31,22 +34,54 @@ pub trait Link: Send + Sync {
     async fn on_connected(&self);
     /** A check found the link down, before reconnecting. */
     async fn on_disconnected(&self);
+    /**
+     * The OS reported the link lost (`LinkDrops`). What was set up on it (the session, the
+     * subscriptions, control) is gone, even if the link is up again by now.
+     */
+    async fn on_link_lost(&self);
 }
 
 /**
- * Checks the link every `LINK_CHECK_INTERVAL` and reconnects with backoff when it is down,
- * until `token` is cancelled. Tells the link about every check, so it can adopt a link that
- * came back without `connect`. Cancel the token before disconnecting on purpose, or the
- * supervisor connects again.
+ * The OS's reports that the link was lost: the adapter's disconnect events for the peripheral
+ * (`DeviceContext::link_drops` in the app). They come sooner than a check, and they catch a
+ * link that dropped and came back between two checks, which a check takes for the old one.
  */
-pub async fn supervise_link(link: impl Link, token: CancellationToken) {
+pub type LinkDrops = Pin<Box<dyn Stream<Item = ()> + Send>>;
+
+/**
+ * No reports: the checks alone find a lost link.
+ */
+pub fn no_link_drops() -> LinkDrops {
+    Box::pin(futures::stream::pending())
+}
+
+/**
+ * Checks the link every `LINK_CHECK_INTERVAL`, and right away when `drops` reports it lost,
+ * and reconnects with backoff when it is down, until `token` is cancelled. Tells the link
+ * about every check, so it can adopt a link that came back without `connect`, and about every
+ * reported drop, so it forgets the old link first. Cancel the token before disconnecting on
+ * purpose, or the supervisor connects again.
+ */
+pub async fn supervise_link(link: impl Link, mut drops: LinkDrops, token: CancellationToken) {
     let mut check = time::interval(LINK_CHECK_INTERVAL);
     check.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut drops_open = true;
 
     'supervise: loop {
         tokio::select! {
             _ = token.cancelled() => break,
             _ = check.tick() => {}
+            dropped = drops.next(), if drops_open => {
+                if dropped.is_none() {
+                    drops_open = false;
+                    continue;
+                }
+                log::info!(target: &LOGGER_TARGET, "The link was reported lost");
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = link.on_link_lost() => {}
+                }
+            }
         }
         if link.is_connected().await {
             tokio::select! {
@@ -84,9 +119,24 @@ pub async fn supervise_link(link: impl Link, token: CancellationToken) {
             retry_delay = next_reconnect_delay(retry_delay);
         }
         log::info!(target: &LOGGER_TARGET, "Reconnected");
+        // Reported while reconnecting: about the old link, which is gone already.
+        drops_open &= drain(&mut drops);
         check.reset();
     }
     log::debug!(target: &LOGGER_TARGET, "Stopped supervising the link");
+}
+
+/**
+ * Takes the drops reported so far without waiting. False once the stream ended.
+ */
+fn drain(drops: &mut LinkDrops) -> bool {
+    loop {
+        match drops.next().now_or_never() {
+            Some(Some(())) => {}
+            Some(None) => return false,
+            None => return true,
+        }
+    }
 }
 
 fn next_reconnect_delay(delay: Duration) -> Duration {
@@ -98,6 +148,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
+    use futures::channel::mpsc;
     use tokio::sync::Mutex;
     use tokio::time::Instant;
 
@@ -107,7 +158,7 @@ mod tests {
     async fn reconnects_after_the_link_drops() {
         let link = FakeLink::connected();
         let token = CancellationToken::new();
-        let task = tokio::spawn(supervise_link(link.clone(), token.clone()));
+        let task = tokio::spawn(supervise_link(link.clone(), no_link_drops(), token.clone()));
 
         time::sleep(Duration::from_secs(5)).await;
         assert_eq!(link.attempts().await, 0);
@@ -125,7 +176,7 @@ mod tests {
     async fn tells_the_link_about_every_check() {
         let link = FakeLink::connected();
         let token = CancellationToken::new();
-        let task = tokio::spawn(supervise_link(link.clone(), token.clone()));
+        let task = tokio::spawn(supervise_link(link.clone(), no_link_drops(), token.clone()));
 
         // The first tick is immediate, then one every interval.
         time::sleep(LINK_CHECK_INTERVAL * 2 + Duration::from_millis(1)).await;
@@ -147,7 +198,7 @@ mod tests {
         link.drop_link();
         link.fail_next(5);
         let token = CancellationToken::new();
-        let task = tokio::spawn(supervise_link(link.clone(), token.clone()));
+        let task = tokio::spawn(supervise_link(link.clone(), no_link_drops(), token.clone()));
 
         time::sleep(Duration::from_secs(120)).await;
         token.cancel();
@@ -169,7 +220,7 @@ mod tests {
         link.drop_link();
         link.hang.store(true, Ordering::SeqCst);
         let token = CancellationToken::new();
-        let task = tokio::spawn(supervise_link(link.clone(), token.clone()));
+        let task = tokio::spawn(supervise_link(link.clone(), no_link_drops(), token.clone()));
 
         time::sleep(CONNECT_TIMEOUT * 3).await;
         token.cancel();
@@ -182,7 +233,7 @@ mod tests {
     async fn does_not_reconnect_after_cancel() {
         let link = FakeLink::connected();
         let token = CancellationToken::new();
-        let task = tokio::spawn(supervise_link(link.clone(), token.clone()));
+        let task = tokio::spawn(supervise_link(link.clone(), no_link_drops(), token.clone()));
 
         token.cancel();
         task.await.unwrap();
@@ -191,6 +242,100 @@ mod tests {
 
         assert_eq!(link.attempts().await, 0);
         assert!(!link.is_connected().await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reported_drop_resets_a_link_that_is_back_already() {
+        let link = FakeLink::connected();
+        let (drops, reports) = mpsc::unbounded();
+        let token = CancellationToken::new();
+        let task = tokio::spawn(supervise_link(
+            link.clone(),
+            Box::pin(reports),
+            token.clone(),
+        ));
+        time::sleep(Duration::from_millis(10)).await;
+        let ups = link.ups.load(Ordering::SeqCst);
+
+        // Dropped and back between two checks: only the report tells.
+        drops.unbounded_send(()).unwrap();
+        time::sleep(Duration::from_millis(10)).await;
+
+        assert_eq!(link.losts.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            link.ups.load(Ordering::SeqCst),
+            ups + 1,
+            "the new link is adopted right away"
+        );
+        assert_eq!(link.attempts().await, 0);
+        token.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reported_drop_reconnects_without_waiting_for_the_check() {
+        let link = FakeLink::connected();
+        let (drops, reports) = mpsc::unbounded();
+        let token = CancellationToken::new();
+        let task = tokio::spawn(supervise_link(
+            link.clone(),
+            Box::pin(reports),
+            token.clone(),
+        ));
+        time::sleep(Duration::from_millis(10)).await;
+
+        link.drop_link();
+        drops.unbounded_send(()).unwrap();
+        time::sleep(Duration::from_millis(10)).await;
+
+        assert_eq!(link.attempts().await, 1);
+        assert!(link.is_connected().await);
+        token.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drops_reported_while_reconnecting_are_about_the_old_link() {
+        let link = FakeLink::connected();
+        link.drop_link();
+        link.fail_next(2);
+        let (drops, reports) = mpsc::unbounded();
+        let token = CancellationToken::new();
+        let task = tokio::spawn(supervise_link(
+            link.clone(),
+            Box::pin(reports),
+            token.clone(),
+        ));
+        time::sleep(Duration::from_millis(10)).await;
+
+        drops.unbounded_send(()).unwrap();
+        drops.unbounded_send(()).unwrap();
+        time::sleep(Duration::from_secs(10)).await;
+
+        assert!(link.is_connected().await);
+        assert_eq!(link.attempts().await, 3);
+        assert_eq!(link.losts.load(Ordering::SeqCst), 0);
+        token.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ended_reports_leave_the_checks() {
+        let link = FakeLink::connected();
+        let token = CancellationToken::new();
+        let task = tokio::spawn(supervise_link(
+            link.clone(),
+            Box::pin(futures::stream::empty()),
+            token.clone(),
+        ));
+        time::sleep(Duration::from_millis(10)).await;
+
+        link.drop_link();
+        time::sleep(LINK_CHECK_INTERVAL).await;
+
+        assert_eq!(link.attempts().await, 1);
+        token.cancel();
+        task.await.unwrap();
     }
 
     #[test]
@@ -215,6 +360,8 @@ mod tests {
         // Checks that found the link up and down.
         ups: AtomicUsize,
         downs: AtomicUsize,
+        // Reported drops it was told about.
+        losts: AtomicUsize,
     }
 
     impl FakeLink {
@@ -269,6 +416,10 @@ mod tests {
 
         async fn on_disconnected(&self) {
             self.downs.fetch_add(1, Ordering::SeqCst);
+        }
+
+        async fn on_link_lost(&self) {
+            self.losts.fetch_add(1, Ordering::SeqCst);
         }
     }
 }

@@ -27,6 +27,7 @@ use app::{
     emitters::{spawn_emitters, spawn_intervals_emitter},
     intervals::IntervalsService,
     reconnects::Reconnects,
+    recovered_rides::RecoveredRides,
     session::{self, reconnect_last_devices, set_up_bluetooth, TrainerSlots},
     state::Slot,
 };
@@ -44,7 +45,7 @@ use commands::{
     },
     history::{
         delete_completed_workout, find_completed_workout, get_completed_workout,
-        list_completed_workouts,
+        list_completed_workouts, take_recovered_rides,
     },
     library::{
         create_workout, delete_workout, get_workout, import_workout, list_workouts, rename_workout,
@@ -144,6 +145,7 @@ pub fn run() {
             app.manage(store.plans.clone());
             app.manage(store.history.clone());
             app.manage(store.recovery.clone());
+            app.manage(RecoveredRides::new());
             app.manage(store.last_devices.clone());
             app.manage(IntervalsService::for_app(store.intervals.clone()));
             app.manage(Recordings::new(RecorderSetup {
@@ -153,8 +155,11 @@ pub fn run() {
                 live_updates: app.state::<RecordingChannel>().sender.clone(),
             }));
             let store_errors = app.state::<AppErrorChannel>().sender.clone();
+            let recovery_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                for e in check_and_recover(&store).await {
+                let (recovered, errors) = check_and_recover(&store).await;
+                recovery_handle.state::<RecoveredRides>().set(recovered);
+                for e in errors {
                     log::error!("{e}");
                     if store_errors.send(e.into()).await.is_err() {
                         log::warn!("Could not report the error, error channel closed");
@@ -241,6 +246,7 @@ pub fn run() {
             get_completed_workout,
             find_completed_workout,
             delete_completed_workout,
+            take_recovered_rides,
             get_intervals_status,
             connect_intervals,
             cancel_connect_intervals,
@@ -323,21 +329,21 @@ fn open_store(app: &App) -> Store {
 
 /**
  * Opens the database and recovers the workouts an earlier run was recording when it ended.
- * Returns what went wrong.
+ * Returns how many it recovered, and what went wrong.
  */
-async fn check_and_recover(store: &Store) -> Vec<StoreError> {
+async fn check_and_recover(store: &Store) -> (usize, Vec<StoreError>) {
     match store.schema_version().await {
         Ok(version) => log::info!("Opened the database, schema version {version}"),
-        Err(e) => return vec![e],
+        Err(e) => return (0, vec![e]),
     }
     match store.recovery.recover().await {
         Ok(recovery) => {
             if !recovery.recovered.is_empty() {
                 log::info!("Recovered {} workouts", recovery.recovered.len());
             }
-            recovery.failed
+            (recovery.recovered.len(), recovery.failed)
         }
-        Err(e) => vec![e],
+        Err(e) => (0, vec![e]),
     }
 }
 

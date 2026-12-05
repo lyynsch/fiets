@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
+use fliets_store::error::ErrorSink as StoreErrorSink;
+use fliets_workout::{record::Measurement, recorder::LiveUpdate};
 use tauri::{App, Manager};
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::sync::{broadcast, watch};
-use fliets_store::error::ErrorSink as StoreErrorSink;
-use fliets_workout::{record::Measurement, recorder::LiveUpdate};
 
 use crate::{
-    bluetooth::{adapter_state::BluetoothStatus, discovery::DiscoveredDevice},
+    bluetooth::{adapter_state::BluetoothStatus, discovery::DiscoveryEvent},
     ride::{measurement::Measurements, target::ErrorSink},
 };
 
@@ -34,8 +34,11 @@ pub struct RecordingChannel {
     pub sender: Sender<LiveUpdate>,
 }
 
+/**
+ * What discovery reports, which the device list's emitter follows (DEVICES_UPDATED).
+ */
 pub struct DiscoveredDeviceChannel {
-    pub sender: Sender<DiscoveredDevice>,
+    pub sender: Sender<DiscoveryEvent>,
 }
 
 /**
@@ -60,7 +63,7 @@ pub struct BluetoothStatusChannel {
  */
 pub struct Receivers {
     pub measurements: broadcast::Receiver<Measurement>,
-    pub discovered: Receiver<DiscoveredDevice>,
+    pub discovered: Receiver<DiscoveryEvent>,
     pub app_errors: Receiver<AppError>,
     pub bluetooth_status: watch::Receiver<BluetoothStatus>,
     pub reconnect_status: watch::Receiver<ReconnectStatus>,
@@ -98,7 +101,7 @@ impl AppErrorChannel {
  * ends for the emitters.
  */
 pub fn manage_channels(app: &App) -> Receivers {
-    let (discovered_sender, discovered) = channel::<DiscoveredDevice>(32);
+    let (discovered_sender, discovered) = channel::<DiscoveryEvent>(32);
     let (app_error_sender, app_errors) = channel::<AppError>(32);
     let (bluetooth_status_sender, bluetooth_status) = watch::channel(BluetoothStatus::Unknown);
     // About two measurements a second: room for half a minute behind.

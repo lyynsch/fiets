@@ -204,9 +204,13 @@ At startup, setup creates the channels and the emitter tasks, opens the store (w
 once; the file is opened on first use), and starts two one-shot tasks: one that opens (and
 if new, creates) the database and recovers recordings an earlier run didn't finish, and one that sets
 up Bluetooth, trying again periodically while that fails. Their failures become error events;
-neither holds up the window. Once set up, the Bluetooth status follows the adapter's events
-and is read again periodically, for changes that send none, and the trainer and the heart rate
-monitor of the last run are connected again (see below).
+neither holds up the window. Once set up, one task reads the adapter's events for the life of
+the app: the Bluetooth status follows them (and is read again periodically, for changes that
+send none), discovery gets the devices seen while it runs, and the link supervisors get the
+disconnects. If the events end, the task asks for them again a little later. Then the trainer
+and the heart rate monitor of the last run are connected again (see below). When the recovery
+brought rides back, the frontend asks once how many and tells the rider; the command waits for
+the recovery, which may still run while the window loads.
 
 On exit, the exit hook waits a bounded time for an orderly shutdown: close the device slots to
 new connects (waiting briefly for one in progress, which then shuts its device down instead of
@@ -216,9 +220,12 @@ fallback file), and stop discovery.
 
 ### Discovering and connecting devices
 
-Discovery listens to the adapter's events, keeps only fitness machines (indoor bikes) and heart
-rate monitors, and passes them on with their kind. An emitter keeps the list and sends it when
-it changes, or when a known device connects or disconnects. Commands that need Bluetooth fail
+Discovery takes the devices the adapter sees while it scans (each looked up at most every
+couple of seconds, however often it advertises), keeps only fitness machines (indoor bikes)
+and heart rate monitors, and passes them on with their kind, and says when it stops. An
+emitter keeps the list and sends it when it changes, or when a known device connects or
+disconnects. A device not seen for a minute of scanning leaves the list, unless it is in use
+(a connected device stops advertising); while discovery is stopped, nothing ages. Commands that need Bluetooth fail
 right away while it is off or not allowed, instead of running into a timeout; when it comes
 back on, scanning resumes by itself.
 
@@ -244,8 +251,11 @@ so recording doesn't depend on the UI or the wire format.
 
 ### Reconnecting
 
-A supervisor per device checks the link periodically. When it drops, the supervisor reconnects
-with backoff; when a link comes back without a session, it adopts it. Every new link is
+A supervisor per device checks the link periodically, and acts at once on the adapter's
+report that the device disconnected. When it drops, the supervisor reconnects with backoff;
+when a link comes back without a session, it adopts it. A reported drop resets the link even
+if it is back already, so a link that dropped and came back between two checks isn't taken for
+the old one. Every new link is
 announced, and the parts that depend on it (subscriptions, the current target) set themselves
 up again.
 
@@ -340,12 +350,13 @@ What survives a failure:
 | What happens | What survives |
 |---|---|
 | The database fails during the ride | Everything, kept in memory and written later |
+| The file is set aside during the ride | Everything: the recorder keeps every event and files the recording again in the new database |
 | A database job panics | Everything: rolled back and repeated (needs `panic = "unwind"`) |
 | A crash or SIGKILL | The journal up to the last flush (about 1 s lost), recovered on the next start |
 | A power cut | Everything up to the last commit |
 | A damaged file, found when opening or by any later call | Set aside (never deleted) and reported; a new database takes its place |
 | A database from a newer Fliets, or another program's file | Left alone; the store is unavailable |
-| The database still down at exit | The record, in a fallback file imported on the next start |
+| The database still down at exit | The record, in a fallback file imported on the next start, which tells the rider |
 
 ## Error handling
 

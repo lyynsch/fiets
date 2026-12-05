@@ -5,6 +5,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use fliets_ftms::gatt::{GattPeripheral, GattService};
+use fliets_ftms::link_supervisor::LinkDrops;
 
 use crate::{
     app::{
@@ -47,7 +48,7 @@ pub async fn get_or_create_context(
     slot.get_or_try_init(|| async {
         match try_create_context().await {
             Ok(context) => {
-                context.watch_adapter_state(status.sender.clone()).await;
+                context.follow_events(status.sender.clone()).await;
                 Ok(context)
             }
             Err(e) => {
@@ -275,9 +276,10 @@ async fn connect_trainer_as<C: DeviceConnector>(
         }
     }
 
-    let new_trainer = connect_and_set_up(device_id, connector, |fms| {
+    let new_trainer = connect_and_set_up(device_id, connector, |fms, drops| {
         Trainer::setup(
             fms,
+            drops,
             measurements.sender.clone(),
             app_errors.trainer_errors(),
         )
@@ -407,8 +409,8 @@ async fn connect_heart_rate_monitor_as<C: DeviceConnector>(
         }
     }
 
-    let new_monitor = connect_and_set_up(device_id, connector, |hrs| {
-        HeartRateMonitor::setup(hrs, measurements.sender.clone())
+    let new_monitor = connect_and_set_up(device_id, connector, |hrs, drops| {
+        HeartRateMonitor::setup(hrs, drops, measurements.sender.clone())
     })
     .await?;
     if change.is_closed() {
@@ -448,7 +450,9 @@ fn refuse_in_use(
 }
 
 /**
- * Connects to the device `device_id`, finds its service `S` and sets it up with `set_up`. A
+ * Connects to the device `device_id`, finds its service `S` and sets it up with `set_up`,
+ * which also gets the adapter's reports that the device disconnected, taken before the setup
+ * so none is missed. A
  * device without a usable `S`, one whose services can't be read, or one whose setup fails, is
  * disconnected again: only a slot records a connection, and the caller fills it with what this
  * returns.
@@ -456,7 +460,7 @@ fn refuse_in_use(
 async fn connect_and_set_up<C, S, T, E, Fut>(
     device_id: &str,
     connector: &C,
-    set_up: impl FnOnce(S) -> Fut,
+    set_up: impl FnOnce(S, LinkDrops) -> Fut,
 ) -> AppResult<T>
 where
     C: DeviceConnector,
@@ -466,6 +470,7 @@ where
 {
     let peripheral = connector.connect(device_id).await?;
     log::info!(target: &LOGGER_TARGET, "Connected to {device_id}.");
+    let drops = connector.link_drops(&peripheral);
 
     let set_up_device = async {
         let services = connector.discover_services(&peripheral).await?;
@@ -473,7 +478,7 @@ where
             log::debug!(target: &LOGGER_TARGET, "{device_id} has no {}", S::KIND);
             return Err(AppError::UnsupportedDevice(S::KIND));
         };
-        Ok(set_up(service).await?)
+        Ok(set_up(service, drops).await?)
     };
     let result = set_up_device.await;
     if result.is_err() {

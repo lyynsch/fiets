@@ -409,6 +409,16 @@ impl<P: GattPeripheral, H: SessionHandler> GattLink<P, H> {
         }
     }
 
+    /**
+     * The OS reported the link lost. Resets the link state even if the link is up again by
+     * now: the session and the subscriptions were the old link's, so the next check adopts the
+     * new one (a new session, subscribed again).
+     */
+    async fn on_reported_loss(&self) {
+        let _connecting = self.connecting.lock().await;
+        self.reset_link_state();
+    }
+
     fn reset_link_state(&self) {
         let mut state = self.state();
         self.reset(&mut state);
@@ -493,5 +503,9 @@ impl<P: GattPeripheral, H: SessionHandler> Link for GattLink<P, H> {
 
     async fn on_disconnected(&self) {
         self.on_link_down().await;
+    }
+
+    async fn on_link_lost(&self) {
+        self.on_reported_loss().await;
     }
 }
