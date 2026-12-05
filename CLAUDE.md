@@ -43,6 +43,10 @@ can't connect).
 | E2E tests (Playwright: the UI in Chromium against the real backend) | `npm run test:e2e` |
 | Android APK (needs a JDK 21, the SDK and NDK: `ANDROID_HOME`, `NDK_HOME`) | `npm run tauri android build -- --debug --apk --target aarch64` |
 
+CI (`.github/workflows/ci.yml`, on every pull request and push to main) runs the frontend's lint,
+unit tests and build, `devtools/verify_backend.sh` and the e2e tests on Ubuntu; keep it and the
+script in step rather than repeating the script's steps in the workflow.
+
 Verify a change with `cargo check` (Rust) or `npx tsc --noEmit` (TS) at minimum. BLE features
 can't be exercised without a real trainer. Say so rather than claiming they were tested; the
 manual test script is `docs/HARDWARE_TEST.md`.
