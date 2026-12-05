@@ -156,11 +156,21 @@ impl IntervalsService {
 
     /** The app's: the real client, the token in `vault` (the OS's), the build's client id */
     pub fn for_app(links: IntervalsLinks, vault: Arc<dyn TokenVault>) -> IntervalsService {
+        IntervalsService::new(links, vault, CLIENT_ID, real_clients())
+    }
+
+    /**
+     * The e2e server's: no client id, whatever the build has, and the token in memory, so it
+     * can't connect and never reads the rider's keychain. It shows as a build that can't
+     * connect.
+     */
+    #[cfg(feature = "e2e")]
+    pub fn unconfigured(links: IntervalsLinks) -> IntervalsService {
         IntervalsService::new(
             links,
-            vault,
-            CLIENT_ID,
-            Arc::new(|token| Ok(Arc::new(IntervalsClient::new(token)?) as Arc<dyn IntervalsApi>)),
+            Arc::new(vault::MemoryVault::default()),
+            None,
+            real_clients(),
         )
     }
 
@@ -413,6 +423,11 @@ impl IntervalsService {
     fn update(&self, change: impl FnOnce(&mut IntervalsStatus)) {
         self.inner.status.send_modify(change);
     }
+}
+
+/** `IntervalsClient` over HTTPS for each token */
+fn real_clients() -> ClientFactory {
+    Arc::new(|token| Ok(Arc::new(IntervalsClient::new(token)?) as Arc<dyn IntervalsApi>))
 }
 
 #[cfg(test)]

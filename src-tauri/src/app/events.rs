@@ -33,3 +33,17 @@ pub const RECONNECT_STATUS: &str = "reconnect_status";
  * changed the plans or the rides' uploads (a new `revision`). Payload: `IntervalsStatus`.
  */
 pub const INTERVALS_STATUS: &str = "intervals_status";
+
+/** Every event, for what forwards them all (the e2e server, `e2e.rs`) */
+#[cfg(feature = "e2e")]
+pub const ALL: [&str; 9] = [
+    RIDE_DATA,
+    HEART_RATE,
+    DEVICES_UPDATED,
+    WORKOUT_STATUS,
+    APP_ERROR,
+    RECORDING_UPDATE,
+    BLUETOOTH_STATUS,
+    RECONNECT_STATUS,
+    INTERVALS_STATUS,
+];

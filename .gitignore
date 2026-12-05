@@ -53,3 +53,8 @@ skills-lock.json
 
 # Local Playwright screenshots and their mock-backend scripts
 devtools/screenshots/
+
+# Playwright e2e output (npm run test:e2e)
+/test-results/
+/playwright-report/
+/blob-report/

@@ -80,15 +80,15 @@ async fn blocking<T: Send + 'static>(
 }
 
 /**
- * A vault in memory, for tests.
+ * A vault in memory, for tests and the e2e server.
  */
-#[cfg(test)]
+#[cfg(any(test, feature = "e2e"))]
 #[derive(Default)]
 pub struct MemoryVault {
     token: std::sync::Mutex<Option<AccessToken>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "e2e"))]
 #[async_trait]
 impl TokenVault for MemoryVault {
     async fn load(&self) -> Result<Option<AccessToken>, VaultError> {

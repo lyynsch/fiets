@@ -42,6 +42,9 @@ fiets-ftms = { path = "../crates/fiets-ftms" }
 fiets-intervals = { path = "../crates/fiets-intervals" }
 fiets-store = { path = "../crates/fiets-store" }
 fiets-workout = { path = "../crates/fiets-workout" }
+# The e2e server (feature `e2e`): the backend over HTTP for the Playwright tests, and its log.
+tiny_http = { version = "0.12.0", optional = true }
+env_logger = { version = "0.11.8", optional = true }
 
 # btleplug reports a denied Bluetooth permission as an unknown state, so the app asks
 # CoreBluetooth itself (bluetooth/adapter_state.rs). The version btleplug uses.
@@ -81,6 +84,18 @@ fiets-workout = { path = "../crates/fiets-workout", features = ["testing"] }
 # this feature is used for production builds or when `devPath` points to the filesystem
 # DO NOT REMOVE!!
 custom-protocol = ["tauri/custom-protocol"]
+# The e2e server (`fiets-e2e`, src/e2e.rs): the real commands and database behind HTTP, run
+# by the Playwright tests in e2e/. Never in a release build.
+e2e = ["tauri/test", "dep:tiny_http", "dep:env_logger"]
+
+[[bin]]
+name = "fiets"
+path = "src/main.rs"
+
+[[bin]]
+name = "fiets-e2e"
+path = "src/bin/fiets-e2e.rs"
+required-features = ["e2e"]
 
 [lib]
 name = "fiets_lib"

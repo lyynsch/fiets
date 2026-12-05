@@ -4,20 +4,23 @@
 mod app;
 mod bluetooth;
 mod commands;
+#[cfg(feature = "e2e")]
+pub mod e2e;
 mod ipc;
 mod ride;
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use log::LevelFilter;
-use tauri::{App, AppHandle, Manager, RunEvent};
+use tauri::{App, AppHandle, Builder, Context, Manager, RunEvent, Runtime};
 use tauri_plugin_log::{self, Target, TargetKind};
 use fiets_workout::runner::Phase;
 use fiets_store::{
-    error::StoreError, last_devices::LastDevices, recording_journal::WorkoutJournal,
-    recovery::Recovery, Store,
+    error::StoreError, intervals::IntervalsLinks, last_devices::LastDevices,
+    recording_journal::WorkoutJournal, recovery::Recovery, Store,
 };
 
 use app::{
@@ -139,7 +142,7 @@ pub fn run() {
     let builder = app::android::plugins()
         .into_iter()
         .fold(builder, |builder, plugin| builder.plugin(plugin));
-    let result = builder
+    let builder = builder
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -152,96 +155,75 @@ pub fn run() {
                     Target::new(TargetKind::Stdout),
                 ])
                 .build(),
-        )
-        .setup(|app| {
-            log::debug!("Initializing app state.");
-            app.manage(WorkoutState::default());
-            let receivers = manage_channels(app);
+        );
+    let result = build_app(builder, Setup::for_app(), tauri::generate_context!());
 
-            // Services that can be missing (no Bluetooth adapter, no trainer yet) or replaced
-            // live in slots, so commands return an AppError instead of panicking.
-            app.manage(Slot::<DeviceContext>::default());
-            app.manage(Slot::<DeviceDiscovery>::default());
-            app.manage(Slot::<Trainer>::default());
-            app.manage(Slot::<HeartRateMonitor>::default());
+    let app = match result {
+        Ok(app) => app,
+        Err(e) => {
+            log::error!("Error while running tauri application: {e}");
+            std::process::exit(1);
+        }
+    };
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            on_exit(handle);
+        }
+    });
+}
 
-            spawn_emitters(app.handle(), receivers);
+/**
+ * How the app is set up: its own way, or the e2e server's (`e2e.rs`), which keeps its database
+ * where the tests say, never talks to intervals.icu and leaves Bluetooth alone until a command
+ * asks for it.
+ */
+pub(crate) struct Setup {
+    database: DatabaseFile,
+    intervals: IntervalsSetup,
+    /** Set Bluetooth up at once and connect the last run's devices again */
+    bluetooth: bool,
+}
 
-            // Opening the database happens on its worker thread and never fails setup. Ask for
-            // its schema version once, so a problem with it is reported right away, then
-            // recover the recordings an earlier run left behind.
-            let store = open_store(app);
-            app.manage(store.library.clone());
-            app.manage(store.profiles.clone());
-            app.manage(store.plans.clone());
-            app.manage(store.history.clone());
-            app.manage(store.recovery.clone());
-            app.manage(RecoveredRides::new());
-            app.manage(store.last_devices.clone());
-            app.manage(IntervalsService::for_app(
-                store.intervals.clone(),
-                token_vault(app),
-            ));
-            app.manage(Recordings::new(RecorderSetup {
-                journal: Arc::new(store.journal.clone()),
-                measurements: app.state::<MeasurementChannel>().sender.clone(),
-                errors: app.state::<AppErrorChannel>().store_errors(),
-                live_updates: app.state::<RecordingChannel>().sender.clone(),
-            }));
-            let store_errors = app.state::<AppErrorChannel>().sender.clone();
-            let recovery_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let (recovered, errors) = check_and_recover(&store).await;
-                recovery_handle.state::<RecoveredRides>().set(recovered);
-                for e in errors {
-                    log::error!("{e}");
-                    if store_errors.send(e.into()).await.is_err() {
-                        log::warn!("Could not report the error, error channel closed");
-                    }
-                }
-            });
+/** Where the database file is */
+pub(crate) enum DatabaseFile {
+    /** `DATABASE_FILE` in the app data folder */
+    AppData,
+    #[cfg_attr(not(feature = "e2e"), allow(dead_code))]
+    At(PathBuf),
+}
 
-            // Uploads the rides and keeps the plans in step with intervals.icu, once connected.
-            // A ride that ends is saved within a few seconds, then uploaded.
-            let intervals = app.state::<IntervalsService>().inner().clone();
-            spawn_intervals_emitter(app.handle(), &intervals);
-            follow_workout_ends(&app.state::<WorkoutState>(), intervals.clone());
-            tauri::async_runtime::spawn(intervals.run());
+/** Which intervals.icu service the app has */
+#[derive(Clone, Copy)]
+pub(crate) enum IntervalsSetup {
+    /** `IntervalsService::for_app`, the token in the OS's vault */
+    App,
+    /** `IntervalsService::unconfigured`: can't connect, the token in memory */
+    #[cfg(feature = "e2e")]
+    Unconfigured,
+}
 
-            if let Some(screen) = screen_awake(app) {
-                let progress = app.state::<WorkoutState>().progress_changes();
-                tauri::async_runtime::spawn(keep_screen_on_while_riding(progress, screen));
-            }
+impl Setup {
+    fn for_app() -> Setup {
+        Setup {
+            database: DatabaseFile::AppData,
+            intervals: IntervalsSetup::App,
+            bluetooth: true,
+        }
+    }
+}
 
-            // Set up Bluetooth eagerly, which also starts following its status. While it fails,
-            // the app keeps running and it is tried again, as is every Bluetooth command. Then
-            // connect the devices of the last run again.
-            let bluetooth_handle = app.handle().clone();
-            let bluetooth_errors = app.state::<AppErrorChannel>().sender.clone();
-            tauri::async_runtime::spawn(async move {
-                let device_context = bluetooth_handle.state::<Slot<DeviceContext>>();
-                let status = bluetooth_handle.state::<BluetoothStatusChannel>();
-                set_up_bluetooth(&device_context, &status, |e| {
-                    if bluetooth_errors.try_send(e).is_err() {
-                        log::warn!("Could not report the error, error channel full or closed");
-                    }
-                })
-                .await;
-                reconnect_last_devices(
-                    &bluetooth_handle.state::<LastDevices>(),
-                    &bluetooth_handle.state::<Reconnects>(),
-                    &device_context,
-                    &status,
-                    TrainerSlots {
-                        trainer: &bluetooth_handle.state::<Slot<Trainer>>(),
-                        heart_rate_monitor: &bluetooth_handle.state::<Slot<HeartRateMonitor>>(),
-                        workout_state: &bluetooth_handle.state::<WorkoutState>(),
-                    },
-                    &bluetooth_handle.state::<MeasurementChannel>(),
-                    &bluetooth_handle.state::<AppErrorChannel>(),
-                )
-                .await;
-            });
+/**
+ * Builds the app from `builder` (with its plugins): its state, its background tasks and its
+ * commands, set up as `setup` says.
+ */
+pub(crate) fn build_app<R: Runtime>(
+    builder: Builder<R>,
+    setup: Setup,
+    context: Context<R>,
+) -> tauri::Result<App<R>> {
+    builder
+        .setup(move |app| {
+            set_up(app, &setup);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -294,20 +276,100 @@ pub fn run() {
             upload_completed_workout,
             take_pending_app_errors
         ])
-        .build(tauri::generate_context!());
+        .build(context)
+}
 
-    let app = match result {
-        Ok(app) => app,
-        Err(e) => {
-            log::error!("Error while running tauri application: {e}");
-            std::process::exit(1);
-        }
-    };
-    app.run(|handle, event| {
-        if let RunEvent::Exit = event {
-            on_exit(handle);
+/**
+ * Manages the app's state and starts its background tasks.
+ */
+fn set_up<R: Runtime>(app: &mut App<R>, setup: &Setup) {
+    log::debug!("Initializing app state.");
+    app.manage(WorkoutState::default());
+    let receivers = manage_channels(app);
+
+    // Services that can be missing (no Bluetooth adapter, no trainer yet) or replaced
+    // live in slots, so commands return an AppError instead of panicking.
+    app.manage(Slot::<DeviceContext>::default());
+    app.manage(Slot::<DeviceDiscovery>::default());
+    app.manage(Slot::<Trainer>::default());
+    app.manage(Slot::<HeartRateMonitor>::default());
+
+    spawn_emitters(app.handle(), receivers);
+
+    // Opening the database happens on its worker thread and never fails setup. Ask for
+    // its schema version once, so a problem with it is reported right away, then
+    // recover the recordings an earlier run left behind.
+    let store = open_store(app, &setup.database);
+    app.manage(store.library.clone());
+    app.manage(store.profiles.clone());
+    app.manage(store.plans.clone());
+    app.manage(store.history.clone());
+    app.manage(store.recovery.clone());
+    app.manage(RecoveredRides::new());
+    app.manage(store.last_devices.clone());
+    app.manage(intervals_service(app, setup.intervals, store.intervals.clone()));
+    app.manage(Recordings::new(RecorderSetup {
+        journal: Arc::new(store.journal.clone()),
+        measurements: app.state::<MeasurementChannel>().sender.clone(),
+        errors: app.state::<AppErrorChannel>().store_errors(),
+        live_updates: app.state::<RecordingChannel>().sender.clone(),
+    }));
+    let store_errors = app.state::<AppErrorChannel>().sender.clone();
+    let recovery_handle = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        let (recovered, errors) = check_and_recover(&store).await;
+        recovery_handle.state::<RecoveredRides>().set(recovered);
+        for e in errors {
+            log::error!("{e}");
+            if store_errors.send(e.into()).await.is_err() {
+                log::warn!("Could not report the error, error channel closed");
+            }
         }
     });
+
+    // Uploads the rides and keeps the plans in step with intervals.icu, once connected.
+    // A ride that ends is saved within a few seconds, then uploaded.
+    let intervals = app.state::<IntervalsService>().inner().clone();
+    spawn_intervals_emitter(app.handle(), &intervals);
+    follow_workout_ends(&app.state::<WorkoutState>(), intervals.clone());
+    tauri::async_runtime::spawn(intervals.run());
+
+    if let Some(screen) = screen_awake(app) {
+        let progress = app.state::<WorkoutState>().progress_changes();
+        tauri::async_runtime::spawn(keep_screen_on_while_riding(progress, screen));
+    }
+
+        // Set up Bluetooth eagerly, which also starts following its status. While it fails,
+        // the app keeps running and it is tried again, as is every Bluetooth command. Then
+        // connect the devices of the last run again.
+    if setup.bluetooth {
+        let bluetooth_handle = app.handle().clone();
+        let bluetooth_errors = app.state::<AppErrorChannel>().sender.clone();
+        tauri::async_runtime::spawn(async move {
+            let device_context = bluetooth_handle.state::<Slot<DeviceContext>>();
+            let status = bluetooth_handle.state::<BluetoothStatusChannel>();
+            set_up_bluetooth(&device_context, &status, |e| {
+                if bluetooth_errors.try_send(e).is_err() {
+                    log::warn!("Could not report the error, error channel full or closed");
+                }
+            })
+            .await;
+            reconnect_last_devices(
+                &bluetooth_handle.state::<LastDevices>(),
+                &bluetooth_handle.state::<Reconnects>(),
+                &device_context,
+                &status,
+                TrainerSlots {
+                    trainer: &bluetooth_handle.state::<Slot<Trainer>>(),
+                    heart_rate_monitor: &bluetooth_handle.state::<Slot<HeartRateMonitor>>(),
+                    workout_state: &bluetooth_handle.state::<WorkoutState>(),
+                },
+                &bluetooth_handle.state::<MeasurementChannel>(),
+                &bluetooth_handle.state::<AppErrorChannel>(),
+            )
+            .await;
+        });
+    }
 }
 
 /**
@@ -353,7 +415,7 @@ fn focus_main_window(app: &AppHandle) {
  * What keeps the screen on during a ride: the `keepawake` crate on desktop, the app's plugin on
  * Android. Nothing on iOS yet.
  */
-fn screen_awake(app: &App) -> Option<Arc<dyn ScreenAwake>> {
+fn screen_awake<R: Runtime>(app: &App<R>) -> Option<Arc<dyn ScreenAwake>> {
     #[cfg(desktop)]
     {
         let _ = app;
@@ -372,7 +434,7 @@ fn screen_awake(app: &App) -> Option<Arc<dyn ScreenAwake>> {
  * Where the intervals.icu token is kept: the OS keychain, which the `keyring` crate reaches
  * everywhere but on Android, where the app's plugin keeps it with a Keystore key.
  */
-fn token_vault(app: &App) -> Arc<dyn TokenVault> {
+fn token_vault<R: Runtime>(app: &App<R>) -> Arc<dyn TokenVault> {
     #[cfg(target_os = "android")]
     return app::android::token_vault(app);
     #[cfg(not(target_os = "android"))]
@@ -382,16 +444,30 @@ fn token_vault(app: &App) -> Arc<dyn TokenVault> {
     }
 }
 
+/** The intervals.icu service `setup` asks for, over the store's `links` */
+fn intervals_service<R: Runtime>(
+    app: &App<R>,
+    setup: IntervalsSetup,
+    links: IntervalsLinks,
+) -> IntervalsService {
+    match setup {
+        IntervalsSetup::App => IntervalsService::for_app(links, token_vault(app)),
+        #[cfg(feature = "e2e")]
+        IntervalsSetup::Unconfigured => IntervalsService::unconfigured(links),
+    }
+}
+
 /**
- * The store at `DATABASE_FILE` in the app data folder. Without that folder it is unavailable:
- * every call fails, saying why, and the rest of the app works as before.
+ * The store in `database`. Without the app data folder it is unavailable: every call fails,
+ * saying why, and the rest of the app works as before.
  */
-fn open_store(app: &App) -> Store {
+fn open_store<R: Runtime>(app: &App<R>, database: &DatabaseFile) -> Store {
+    let errors = app.state::<AppErrorChannel>().store_errors();
+    if let DatabaseFile::At(file) = database {
+        return Store::open(file.clone(), errors);
+    }
     match app.path().app_data_dir() {
-        Ok(folder) => Store::open(
-            folder.join(DATABASE_FILE),
-            app.state::<AppErrorChannel>().store_errors(),
-        ),
+        Ok(folder) => Store::open(folder.join(DATABASE_FILE), errors),
         Err(e) => {
             log::error!("No app data folder for the database: {e}");
             Store::unavailable(e.to_string())

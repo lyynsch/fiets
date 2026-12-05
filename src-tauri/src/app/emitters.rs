@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use fiets_ftms::gatt::GattPeripheral;
-use tauri::{AppHandle, Emitter as _, Manager as _};
+use tauri::{AppHandle, Emitter as _, Manager as _, Runtime};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc::Receiver, watch};
 use tokio::time::{interval, Instant, MissedTickBehavior};
@@ -37,7 +37,7 @@ use super::{
 /**
  * Emits the intervals.icu connection's status whenever it changes, until the app exits.
  */
-pub fn spawn_intervals_emitter(handle: &AppHandle, intervals: &IntervalsService) {
+pub fn spawn_intervals_emitter<R: Runtime>(handle: &AppHandle<R>, intervals: &IntervalsService) {
     let mut status = intervals.subscribe();
     let handle = handle.clone();
     tauri::async_runtime::spawn(async move {
@@ -58,7 +58,7 @@ const UNSEEN_CHECK_INTERVAL: Duration = Duration::from_secs(5);
  * the app exits. Called from `setup`, which has no runtime context, hence
  * `tauri::async_runtime::spawn`.
  */
-pub fn spawn_emitters(handle: &AppHandle, receivers: Receivers) {
+pub fn spawn_emitters<R: Runtime>(handle: &AppHandle<R>, receivers: Receivers) {
     let Receivers {
         mut measurements,
         discovered,

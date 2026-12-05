@@ -382,5 +382,11 @@ What survives a failure:
   real time.
 - The journal fake and the database journal pass the same test suite, so the fake behaves like
   the real thing.
+- The e2e tests (`e2e/`) run the UI in a browser against the real backend. `build_app` builds
+  the app on any Tauri runtime, so a test server (`src-tauri/src/e2e.rs`, feature `e2e`) builds
+  it on Tauri's mock runtime, without a window, with its own database, intervals.icu
+  unconfigured and no Bluetooth at startup, and runs each command through Tauri's own IPC. A
+  shim in the page sends `invoke` to it over HTTP and polls its events. Only the OS's file
+  dialog and browser are stood in for, by the test.
 
 Adding a command end to end: `.claude/skills/add-tauri-command/SKILL.md`.

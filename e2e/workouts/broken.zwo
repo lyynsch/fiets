@@ -1,0 +1,4 @@
+<workout_file>
+    <name>Cut short</name>
+    <workout>
+        <SteadyState Duration="300" Power="0.6"/>

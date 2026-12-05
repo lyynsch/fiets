@@ -1,5 +1,5 @@
 use fiets_store::workout_history::CompletedWorkoutId;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Runtime, State};
 
 use crate::{
     app::{error::AppResult, intervals::IntervalsService},
@@ -19,8 +19,8 @@ pub fn get_intervals_status(intervals: State<'_, IntervalsService>) -> Intervals
  * Fiets, then syncs. `cancel_connect_intervals` stops the wait.
  */
 #[tauri::command(async)]
-pub async fn connect_intervals(
-    app: AppHandle,
+pub async fn connect_intervals<R: Runtime>(
+    app: AppHandle<R>,
     intervals: State<'_, IntervalsService>,
 ) -> AppResult<IntervalsStatusDto> {
     let status = intervals.connect(|url| open_in_browser(&app, url)).await?;
@@ -34,7 +34,7 @@ pub async fn connect_intervals(
 // The shell plugin's `open` is deprecated in favour of tauri-plugin-opener, which Fiets doesn't
 // use yet.
 #[cfg_attr(target_os = "android", allow(deprecated))]
-fn open_in_browser(app: &AppHandle, url: &str) -> Result<(), String> {
+fn open_in_browser<R: Runtime>(app: &AppHandle<R>, url: &str) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
         use tauri_plugin_shell::ShellExt;
