@@ -1,22 +1,26 @@
 # Fiets
 
-Fiets is a desktop app for indoor cycling on a smart bike trainer. It connects to the trainer
+Fiets is an app for indoor cycling on a smart bike trainer. It connects to the trainer
 and a heart rate monitor over Bluetooth, runs structured workouts by setting the trainer's
 target power block by block (ERG mode), records every ride, and keeps your plans and rides in
 step with [intervals.icu](https://intervals.icu).
 
-It runs entirely on your computer: no account, no server, no tracking.
+It runs entirely on your computer or phone: no account, no server, no tracking.
 
 > **Status: early and unreleased.** Fiets is under active development and there are no
 > releases or installers yet. The Bluetooth code follows the specifications and is tested
-> against simulated devices, but it has not been verified on a real trainer or heart rate
-> strap yet. Expect rough edges, and see [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
+> against simulated devices. It has connected to a real trainer and heart rate strap (on
+> Android), but a whole ride on real hardware hasn't been checked yet. Expect rough edges,
+> and see [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
 
 ## Features
 
 - **Trainer control** over the standard Bluetooth **Fitness Machine Service (FTMS)**: power,
   cadence and speed from the trainer, target power sent to it, kept and re-applied when the
   connection drops and comes back. Pausing or resuming on the trainer pauses the workout.
+  Control is **ERG mode only**: the trainer must accept power targets. Between targets (free
+  ride, pause) it is set to a flat road; there is no slope simulation, resistance-level
+  workout or virtual shifting yet.
 - **Heart rate** from any monitor that uses the standard Bluetooth **Heart Rate Service**,
   connected independently of the trainer.
 - **Reconnects at startup** to the trainer and heart rate monitor you used last time.
@@ -41,10 +45,11 @@ It runs entirely on your computer: no account, no server, no tracking.
 
 - A smart trainer that supports **FTMS** (most current trainers do; older ANT+-only or
   proprietary-Bluetooth trainers don't) and, optionally, a Bluetooth heart rate monitor.
-- A computer with Bluetooth Low Energy.
+- A computer or an Android phone (Android 7.0 or newer) with Bluetooth Low Energy.
 - Fiets is developed on **Linux**. It is built on cross-platform libraries and should run on
-  macOS and Windows, but neither has been tested yet. Android is in progress (its Rust half
-  builds, but it hasn't run on a phone yet); iOS is planned.
+  macOS and Windows, but neither has been tested yet. **Android** is in progress: it has run
+  on a Pixel 9a, where it finds and connects a trainer and a heart rate monitor; build the
+  APK as described in [Debugging on Android](#debugging-on-android). iOS is planned.
 
 ## Building from source
 
@@ -128,6 +133,7 @@ Everything is stored locally in a SQLite database in the app's data folder:
 | Linux | `~/.local/share/dev.fiets/` |
 | macOS | `~/Library/Application Support/dev.fiets/` |
 | Windows | `%APPDATA%\dev.fiets\` |
+| Android | the app's private storage, removed with the app |
 
 The intervals.icu access token is kept in the operating system's keychain, never in a file. On
 Android, which has no keychain, it is encrypted with a key in Android's Keystore and kept in
