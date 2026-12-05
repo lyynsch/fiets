@@ -6,7 +6,7 @@ use fiets_store::workout_library::{WorkoutId, WorkoutLabels, WorkoutLibrary};
 use fiets_workout::workout_file::WorkoutFileError;
 use fiets_workout::workout_parser::{Block, Workout};
 use percent_encoding::percent_decode_str;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_fs::{FilePath, FsExt};
 
 use crate::{
@@ -28,9 +28,9 @@ const UNNAMED_WORKOUT: &str = "Workout";
  * profile's FTP.
  */
 #[tauri::command(async)]
-pub async fn import_workout(
+pub async fn import_workout<R: Runtime>(
     file: FilePath,
-    app: AppHandle,
+    app: AppHandle<R>,
     profiles: State<'_, UserProfiles>,
     library: State<'_, WorkoutLibrary>,
 ) -> AppResult<WorkoutSummary> {

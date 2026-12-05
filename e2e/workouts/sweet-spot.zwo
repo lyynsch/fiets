@@ -1,0 +1,11 @@
+<workout_file>
+    <author>Fiets e2e</author>
+    <name>Sweet spot 2×10</name>
+    <description>A warm-up, two sweet spot intervals and a cool-down.</description>
+    <sportType>bike</sportType>
+    <workout>
+        <Warmup Duration="600" PowerLow="0.40" PowerHigh="0.75"/>
+        <IntervalsT Repeat="2" OnDuration="600" OffDuration="300" OnPower="0.90" OffPower="0.50"/>
+        <Cooldown Duration="300" PowerLow="0.60" PowerHigh="0.30"/>
+    </workout>
+</workout_file>

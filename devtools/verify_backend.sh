@@ -71,6 +71,8 @@ cargo check --all-targets --locked
 # don't.
 step "cargo clippy"
 cargo clippy --all-targets --locked
+# The e2e server (src-tauri/src/e2e.rs) is built only with its feature, so lint it with it.
+cargo clippy -p fiets --bins --features e2e --locked
 
 step "cargo test"
 cargo test --locked

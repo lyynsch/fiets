@@ -40,6 +40,7 @@ can't connect).
 | Lint Rust | `cargo clippy` |
 | Rust tests | `cargo test` |
 | Frontend tests (Vitest, pure `*.models.ts` logic) | `npm test` |
+| E2E tests (Playwright: the UI in Chromium against the real backend) | `npm run test:e2e` |
 | Android APK (needs a JDK 21, the SDK and NDK: `ANDROID_HOME`, `NDK_HOME`) | `npm run tauri android build -- --debug --apk --target aarch64` |
 
 Verify a change with `cargo check` (Rust) or `npx tsc --noEmit` (TS) at minimum. BLE features
@@ -50,8 +51,14 @@ manual test script is `docs/HARDWARE_TEST.md`.
 
 ```
 src-tauri/src/
-  lib.rs           composition root: plugins (single-instance first, on desktop), manage(), spawn_emitters, opens the Store
-                   (app data folder, fiets-dev.db in debug builds), generate_handler! list, exit hook (RunEvent::Exit -> session::shutdown, 3 s limit)
+  lib.rs           composition root: plugins (single-instance first, on desktop), then build_app (generic over the
+                   runtime: set_up (manage(), spawn_emitters, opens the Store) and the generate_handler! list) as a Setup
+                   says: the app's (app data folder, fiets-dev.db in debug builds, the real intervals.icu, Bluetooth at
+                   once) or the e2e server's; exit hook (RunEvent::Exit -> session::shutdown, 3 s limit)
+  e2e.rs           (feature `e2e`) the e2e server: build_app on tauri::test's mock runtime with the database the
+                   tests give, intervals.icu unconfigured (IntervalsService::unconfigured, MemoryVault), no
+                   Bluetooth at startup; POST /invoke runs a command through Tauri's IPC (get_ipc_response),
+                   GET /events?after=<seq> the events emitted since; bin/fiets-e2e.rs <port> <database file>
   app/             the app layer, with commands/ the only code that uses Tauri:
                    channels.rs (mpsc channel structs managed as state, and MeasurementChannel:
                    the broadcast the trainer and the heart rate monitor publish their
@@ -329,6 +336,12 @@ src/
   profile/         ProfilePage: read-only rows, one field edited at a time and saved alone (name,
                    weight, FTP, date format, weight unit), the intervals.icu card, useUserProfile; useDateFormat +
                    formatDate/formatDateTime (profile.models.ts): how every date is written
+e2e/               Playwright tests (*.e2e.ts, playwright.config.ts at the root): library, plans and the calendar,
+                   profile. support/: backend.ts (Backend: a fiets-e2e per test with its own database; invoke
+                   for setting up and checking), tauriShim.ts (window.__TAURI_INTERNALS__ over HTTP to it, events
+                   by polling; the file dialog and opening links go to the test), fixtures.ts (test with
+                   backend, fileDialog.willPick(file), openedUrls), globalSetup.ts (cargo build of the server);
+                   workouts/: the files imported, through the real parser
   theme.ts         the Chakra system the provider uses: our color scales (each built around one
                    picked main color; orange and teal take black text) and the font, Plus
                    Jakarta Sans, bundled from @fontsource-variable (imported in main.tsx);
@@ -389,6 +402,14 @@ other crates and is the only one that uses `reqwest`.
   into `AppError` with `?`. The frontend reads `errorMessage(e)` from `src/errors.ts`.
   Background tasks report errors as the `APP_ERROR` event. `cargo clippy` denies
   `unwrap`/`expect`/`panic!` outside tests.
+- **E2E tests** (`e2e/`, `npm run test:e2e`) run the frontend from Vite (port 1430, not
+  `tauri dev`'s 1420) in Chromium against the real backend: every command, the database and the
+  parsers are the app's, in a `fiets-e2e` process per test (`src-tauri/src/e2e.rs`). Only the OS
+  is stood in for: the file dialog (`fileDialog.willPick`) and opening links. Playwright can't
+  drive the Tauri window itself (WebKitGTK on Linux). Bluetooth isn't set up at startup, so the
+  device page and riding with a trainer aren't covered. Set data up and check it through
+  `backend.invoke` (the real commands), not by reaching into the database. Use roles and
+  labels for locators; a text like "250 W" is often on a chart too.
 - Unit tests cover error, state, workout parser, workout validation, workout plan, ride data, the workout runner
   (and its events), the recording (`RecordBuilder` with property tests, `workout_ms`), the
   ride stats (`RideStats`, with a property test), the

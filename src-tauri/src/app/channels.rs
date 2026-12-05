@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use fiets_store::error::ErrorSink as StoreErrorSink;
 use fiets_workout::{record::Measurement, recorder::LiveUpdate};
-use tauri::{App, Manager};
+use tauri::{App, Manager, Runtime};
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::sync::{broadcast, watch};
 
@@ -100,7 +100,7 @@ impl AppErrorChannel {
  * Creates the channels, manages their sending ends as app state and returns the receiving
  * ends for the emitters.
  */
-pub fn manage_channels(app: &App) -> Receivers {
+pub fn manage_channels<R: Runtime>(app: &App<R>) -> Receivers {
     let (discovered_sender, discovered) = channel::<DiscoveryEvent>(32);
     let (app_error_sender, app_errors) = channel::<AppError>(32);
     let (bluetooth_status_sender, bluetooth_status) = watch::channel(BluetoothStatus::Unknown);
