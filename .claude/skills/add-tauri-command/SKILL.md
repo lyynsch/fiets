@@ -47,7 +47,8 @@ compile error.
    use a `watch` and add a `get_...` command too: the frontend reads the current value on
    mount and follows the event after that, since an event sent before it listens is lost.
 6. **Plugin APIs** (fs, dialog, shell) used from JS need a permission in
-   `src-tauri/capabilities/migrated.json`. Plain custom commands don't.
+   `src-tauri/capabilities/main.json`, as narrow as the call (`dialog:allow-open`, not
+   `dialog:default`). Plain custom commands don't.
 7. `cargo check && cargo clippy`
 
 ## TypeScript
