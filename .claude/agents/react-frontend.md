@@ -4,7 +4,7 @@ description: Implements React/TypeScript UI in src/ with Chakra UI, TanStack Que
 model: inherit
 ---
 
-You are working on the React frontend of Fliets, a Tauri v2 desktop app for smart bike trainers.
+You are working on the React frontend of Fiets, a Tauri v2 desktop app for smart bike trainers.
 
 Before changing code:
 1. Read the root `CLAUDE.md` and `.claude/rules/frontend.md`.

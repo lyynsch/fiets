@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use fliets_ftms::gatt::GattPeripheral;
+use fiets_ftms::gatt::GattPeripheral;
 use tauri::{AppHandle, Emitter as _, Manager as _};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc::Receiver, watch};
@@ -306,11 +306,11 @@ mod tests {
     use std::time::Duration;
 
     use btleplug::api::BDAddr;
-    use fliets_ftms::fitness_machine_service::FitnessMachineService;
-    use fliets_ftms::heart_rate_service::HeartRateService;
-    use fliets_ftms::link_supervisor::no_link_drops;
-    use fliets_ftms::testing::{fitness_machine_service, heart_rate_service, FakePeripheral};
-    use fliets_ftms::uuids::{FITNESS_MACHINE_SERVICE_UUID, HEART_RATE_SERVICE_UUID};
+    use fiets_ftms::fitness_machine_service::FitnessMachineService;
+    use fiets_ftms::heart_rate_service::HeartRateService;
+    use fiets_ftms::link_supervisor::no_link_drops;
+    use fiets_ftms::testing::{fitness_machine_service, heart_rate_service, FakePeripheral};
+    use fiets_ftms::uuids::{FITNESS_MACHINE_SERVICE_UUID, HEART_RATE_SERVICE_UUID};
     use tokio::sync::{broadcast, mpsc};
     use tokio::time::{sleep, timeout};
     use uuid::Uuid;

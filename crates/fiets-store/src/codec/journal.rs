@@ -1,0 +1,393 @@
+use fiets_workout::{
+    record::{Measurement, RecordingEvent, RecordingStart, TrainerMeasurement},
+    runner::{Phase, WorkoutEvent},
+    target::Target,
+};
+
+use crate::error::CodecError;
+
+use super::{intensity, workout, Codec};
+
+/**
+ * One recording event with its time, as a `recording_journal.event` holds it. The `seq` is
+ * the row's key, not part of the JSON.
+ */
+pub(crate) struct JournalCodec;
+
+/** ms since the start, and the event */
+pub(crate) type TimedEvent = (u64, RecordingEvent);
+
+impl Codec for JournalCodec {
+    type Model = TimedEvent;
+    const CURRENT: u32 = 1;
+
+    fn encode((t_ms, event): &TimedEvent) -> Result<String, CodecError> {
+        let entry = v1::Entry {
+            t_ms: *t_ms,
+            event: v1::Event::try_from(event)?,
+        };
+        Ok(serde_json::to_string(&entry)?)
+    }
+
+    fn decode(version: u32, json: &str) -> Result<TimedEvent, CodecError> {
+        match version {
+            1 => {
+                let entry: v1::Entry = serde_json::from_str(json)?;
+                Ok((entry.t_ms, entry.event.into()))
+            }
+            unknown => Err(CodecError::UnknownVersion(unknown)),
+        }
+    }
+}
+
+/**
+ * Frozen from the first release on. Every name is spelled out, and
+ * `tests/fixtures/journal.v1.json` must keep decoding. A change is a `v2`.
+ */
+pub(crate) mod v1 {
+    use serde::{Deserialize, Serialize};
+
+    use super::{intensity, workout};
+
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct Entry {
+        #[serde(rename = "t_ms")]
+        pub t_ms: u64,
+        #[serde(rename = "event")]
+        pub event: Event,
+    }
+
+    /** A missing value is written as null. */
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(tag = "type", deny_unknown_fields)]
+    pub(crate) enum Event {
+        #[serde(rename = "started")]
+        Started {
+            #[serde(rename = "workout")]
+            workout: workout::v1::Workout,
+            #[serde(rename = "ftp_w")]
+            ftp_w: u16,
+            #[serde(rename = "started_at")]
+            started_at: i64,
+        },
+        #[serde(rename = "trainer")]
+        Trainer {
+            #[serde(rename = "power_w")]
+            power_w: Option<i16>,
+            #[serde(rename = "cadence_rpm")]
+            cadence_rpm: Option<f32>,
+            #[serde(rename = "speed_kmh")]
+            speed_kmh: Option<f32>,
+            #[serde(rename = "distance_m")]
+            distance_m: Option<u32>,
+        },
+        #[serde(rename = "heart_rate")]
+        HeartRate {
+            #[serde(rename = "bpm")]
+            bpm: Option<u16>,
+        },
+        // Struct variants, not unit ones: serde ignores unknown fields next to the tag of a
+        // unit variant, even with deny_unknown_fields.
+        #[serde(rename = "paused")]
+        Paused {},
+        #[serde(rename = "resumed")]
+        Resumed {},
+        #[serde(rename = "intensity_changed")]
+        IntensityChanged {
+            #[serde(rename = "intensity")]
+            intensity: intensity::v1::Intensity,
+        },
+        /** null while the target is free */
+        #[serde(rename = "target_changed")]
+        TargetChanged {
+            #[serde(rename = "power_w")]
+            power_w: Option<u16>,
+        },
+        #[serde(rename = "ended")]
+        Ended {
+            #[serde(rename = "phase")]
+            phase: Phase,
+        },
+    }
+
+    #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+    pub(crate) enum Phase {
+        #[serde(rename = "running")]
+        Running,
+        #[serde(rename = "paused")]
+        Paused,
+        #[serde(rename = "finished")]
+        Finished,
+        #[serde(rename = "stopped")]
+        Stopped,
+    }
+}
+
+impl TryFrom<&RecordingEvent> for v1::Event {
+    type Error = CodecError;
+
+    fn try_from(event: &RecordingEvent) -> Result<v1::Event, CodecError> {
+        Ok(match event {
+            RecordingEvent::Started(start) => v1::Event::Started {
+                workout: workout::v1::Workout::try_from(&start.workout)?,
+                ftp_w: start.ftp_w,
+                started_at: start.started_at,
+            },
+            RecordingEvent::Measurement(Measurement::Trainer(trainer)) => v1::Event::Trainer {
+                power_w: trainer.power_w,
+                cadence_rpm: finite("cadence", trainer.cadence_rpm)?,
+                speed_kmh: finite("speed", trainer.speed_kmh)?,
+                distance_m: trainer.distance_m,
+            },
+            RecordingEvent::Measurement(Measurement::HeartRate(bpm)) => {
+                v1::Event::HeartRate { bpm: *bpm }
+            }
+            RecordingEvent::Workout(event) => match *event {
+                WorkoutEvent::Paused => v1::Event::Paused {},
+                WorkoutEvent::Resumed => v1::Event::Resumed {},
+                WorkoutEvent::IntensityChanged(intensity) => v1::Event::IntensityChanged {
+                    intensity: intensity.into(),
+                },
+                WorkoutEvent::TargetChanged(target) => v1::Event::TargetChanged {
+                    power_w: match target {
+                        Target::Power(watts) => Some(watts),
+                        Target::Free => None,
+                    },
+                },
+                WorkoutEvent::Ended(phase) => v1::Event::Ended {
+                    phase: phase.into(),
+                },
+            },
+        })
+    }
+}
+
+impl From<v1::Event> for RecordingEvent {
+    fn from(event: v1::Event) -> RecordingEvent {
+        match event {
+            v1::Event::Started {
+                workout,
+                ftp_w,
+                started_at,
+            } => RecordingEvent::Started(RecordingStart {
+                workout: workout.into(),
+                ftp_w,
+                started_at,
+            }),
+            v1::Event::Trainer {
+                power_w,
+                cadence_rpm,
+                speed_kmh,
+                distance_m,
+            } => RecordingEvent::Measurement(Measurement::Trainer(TrainerMeasurement {
+                power_w,
+                cadence_rpm,
+                speed_kmh,
+                distance_m,
+            })),
+            v1::Event::HeartRate { bpm } => {
+                RecordingEvent::Measurement(Measurement::HeartRate(bpm))
+            }
+            v1::Event::Paused {} => RecordingEvent::Workout(WorkoutEvent::Paused),
+            v1::Event::Resumed {} => RecordingEvent::Workout(WorkoutEvent::Resumed),
+            v1::Event::IntensityChanged { intensity } => {
+                RecordingEvent::Workout(WorkoutEvent::IntensityChanged(intensity.into()))
+            }
+            v1::Event::TargetChanged { power_w } => {
+                let target = power_w.map_or(Target::Free, Target::Power);
+                RecordingEvent::Workout(WorkoutEvent::TargetChanged(target))
+            }
+            v1::Event::Ended { phase } => {
+                RecordingEvent::Workout(WorkoutEvent::Ended(phase.into()))
+            }
+        }
+    }
+}
+
+impl From<Phase> for v1::Phase {
+    fn from(phase: Phase) -> v1::Phase {
+        match phase {
+            Phase::Running => v1::Phase::Running,
+            Phase::Paused => v1::Phase::Paused,
+            Phase::Finished => v1::Phase::Finished,
+            Phase::Stopped => v1::Phase::Stopped,
+        }
+    }
+}
+
+impl From<v1::Phase> for Phase {
+    fn from(phase: v1::Phase) -> Phase {
+        match phase {
+            v1::Phase::Running => Phase::Running,
+            v1::Phase::Paused => Phase::Paused,
+            v1::Phase::Finished => Phase::Finished,
+            v1::Phase::Stopped => Phase::Stopped,
+        }
+    }
+}
+
+/** A measured value that JSON can hold */
+pub(crate) fn finite(what: &'static str, value: Option<f32>) -> Result<Option<f32>, CodecError> {
+    match value {
+        Some(value) if !value.is_finite() => Err(CodecError::NotFinite(what)),
+        value => Ok(value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use fiets_workout::{intensity::Intensity, workout_parser::Block, workout_parser::Workout};
+
+    use super::*;
+
+    const GOLDEN_V1: &str = include_str!("../../tests/fixtures/journal.v1.json");
+
+    #[test]
+    fn the_v1_golden_file_decodes() {
+        let decoded: Vec<TimedEvent> = golden_entries()
+            .iter()
+            .map(|entry| JournalCodec::decode(1, &entry.to_string()).unwrap())
+            .collect();
+
+        assert_eq!(decoded, golden_events());
+    }
+
+    #[test]
+    fn encodes_as_the_golden_file() {
+        assert_eq!(
+            JournalCodec::CURRENT,
+            1,
+            "compare with the current version's golden file"
+        );
+        for (event, golden) in golden_events().iter().zip(golden_entries()) {
+            let encoded = JournalCodec::encode(event).unwrap();
+
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&encoded).unwrap(),
+                golden
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_version_or_field_is_refused() {
+        let paused = r#"{ "t_ms": 1, "event": { "type": "paused" } }"#;
+        let extra = r#"{ "t_ms": 1, "event": { "type": "paused", "why": "coffee" } }"#;
+
+        assert!(matches!(
+            JournalCodec::decode(2, paused),
+            Err(CodecError::UnknownVersion(2))
+        ));
+        assert!(matches!(
+            JournalCodec::decode(1, extra),
+            Err(CodecError::Json(_))
+        ));
+    }
+
+    #[test]
+    fn a_value_that_is_not_finite_is_not_stored() {
+        let event = RecordingEvent::Measurement(Measurement::Trainer(TrainerMeasurement {
+            cadence_rpm: Some(f32::NAN),
+            ..TrainerMeasurement::default()
+        }));
+
+        assert!(matches!(
+            JournalCodec::encode(&(0, event)),
+            Err(CodecError::NotFinite("cadence"))
+        ));
+    }
+
+    proptest! {
+        #[test]
+        fn every_measurement_survives_encode_and_decode(
+            t_ms in any::<u64>(),
+            power_w in any::<Option<i16>>(),
+            cadence_rpm in proptest::option::of(finite_f32()),
+            speed_kmh in proptest::option::of(finite_f32()),
+            distance_m in any::<Option<u32>>(),
+            bpm in any::<Option<u16>>(),
+        ) {
+            let trainer = RecordingEvent::Measurement(Measurement::Trainer(TrainerMeasurement {
+                power_w,
+                cadence_rpm,
+                speed_kmh,
+                distance_m,
+            }));
+            let heart_rate = RecordingEvent::Measurement(Measurement::HeartRate(bpm));
+
+            for event in [trainer, heart_rate] {
+                let encoded = JournalCodec::encode(&(t_ms, event.clone())).unwrap();
+                prop_assert_eq!(JournalCodec::decode(1, &encoded).unwrap(), (t_ms, event));
+            }
+        }
+
+        #[test]
+        fn decoding_arbitrary_text_never_panics(json in ".*") {
+            let _ = JournalCodec::decode(1, &json);
+        }
+    }
+
+    fn finite_f32() -> impl Strategy<Value = f32> {
+        any::<f32>().prop_filter("finite", |value| value.is_finite())
+    }
+
+    fn golden_entries() -> Vec<serde_json::Value> {
+        serde_json::from_str(GOLDEN_V1).unwrap()
+    }
+
+    fn golden_events() -> Vec<TimedEvent> {
+        let workout = |event| RecordingEvent::Workout(event);
+        vec![
+            (
+                0,
+                RecordingEvent::Started(RecordingStart {
+                    workout: Workout {
+                        name: "Sweet spot".into(),
+                        blocks: vec![Block::FreeRide {
+                            duration_ms: 600_000,
+                            cadence: None,
+                        }],
+                    },
+                    ftp_w: 250,
+                    started_at: 1_761_475_200_000,
+                }),
+            ),
+            (
+                980,
+                RecordingEvent::Measurement(Measurement::Trainer(TrainerMeasurement {
+                    power_w: Some(201),
+                    cadence_rpm: Some(88.5),
+                    speed_kmh: None,
+                    distance_m: Some(7),
+                })),
+            ),
+            (
+                1_010,
+                RecordingEvent::Measurement(Measurement::HeartRate(Some(142))),
+            ),
+            (
+                1_990,
+                RecordingEvent::Measurement(Measurement::HeartRate(None)),
+            ),
+            (61_000, workout(WorkoutEvent::Paused)),
+            (95_000, workout(WorkoutEvent::Resumed)),
+            (
+                100_000,
+                workout(WorkoutEvent::IntensityChanged(Intensity::Offset(-10))),
+            ),
+            (
+                100_000,
+                workout(WorkoutEvent::IntensityChanged(Intensity::Percent(105))),
+            ),
+            (
+                120_000,
+                workout(WorkoutEvent::TargetChanged(Target::Power(262))),
+            ),
+            (130_000, workout(WorkoutEvent::TargetChanged(Target::Free))),
+            (140_000, workout(WorkoutEvent::Ended(Phase::Finished))),
+            (140_000, workout(WorkoutEvent::Ended(Phase::Stopped))),
+        ]
+    }
+}

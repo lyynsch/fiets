@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 
 use btleplug::platform::Peripheral;
-use fliets_ftms::{
+use fiets_ftms::{
     connectivity::SubscriptionError,
     gatt::GattPeripheral,
     heart_rate::HeartRateMeasurement,
@@ -174,13 +174,13 @@ async fn forward_measurements(
 
 #[cfg(test)]
 mod tests {
-    use fliets_ftms::link_supervisor::no_link_drops;
+    use fiets_ftms::link_supervisor::no_link_drops;
     use std::time::Duration;
 
-    use fliets_ftms::connectivity::ConnectionError;
-    use fliets_ftms::testing::{heart_rate_service, Call, ConnectBehaviour, FakePeripheral};
-    use fliets_ftms::uuids::HRC_MEASUREMENT_UUID;
-    use fliets_workout::record::Measurement;
+    use fiets_ftms::connectivity::ConnectionError;
+    use fiets_ftms::testing::{heart_rate_service, Call, ConnectBehaviour, FakePeripheral};
+    use fiets_ftms::uuids::HRC_MEASUREMENT_UUID;
+    use fiets_workout::record::Measurement;
     use tokio::time::{sleep, timeout};
 
     use super::*;

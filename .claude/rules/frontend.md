@@ -46,7 +46,7 @@ paths:
   (`src/profile/`) in the profile's format, and entered with `DateField`. Only month and
   weekday names on their own (the calendar's headings) come from `toLocaleDateString`.
 - UI state that should survive a restart (a chosen view) uses `useStoredState`
-  (`src/useStoredState.ts`), with a `fliets.` key.
+  (`src/useStoredState.ts`), with a `fiets.` key.
 
 ## React
 

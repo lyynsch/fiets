@@ -65,9 +65,9 @@ const CARD_COLUMNS = `repeat(auto-fill, minmax(${CARD_MIN_WIDTH}, 1fr))`;
  */
 export const LibraryPage = () => {
   const workouts = useWorkouts();
-  const [view, setView] = useStoredState<View>('fliets.library.view', 'grid', isView);
+  const [view, setView] = useStoredState<View>('fiets.library.view', 'grid', isView);
   const [grouping, setGrouping] = useStoredState<Grouping>(
-    'fliets.library.grouping',
+    'fiets.library.grouping',
     'none',
     isGrouping
   );

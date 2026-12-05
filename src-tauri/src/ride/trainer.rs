@@ -2,14 +2,14 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use btleplug::platform::Peripheral;
-use fliets_ftms::{
+use fiets_ftms::{
     control_point::ControlPointCommand,
     fitness_machine_service::FitnessMachineService,
     gatt::GattPeripheral,
     link_supervisor::{supervise_link, LinkDrops},
     machine_status::FitnessMachineStatus,
 };
-use fliets_workout::target::{Target, TargetSink as _};
+use fiets_workout::target::{Target, TargetSink as _};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -191,9 +191,9 @@ impl<P: GattPeripheral> Trainer<P> {
     }
 
     /**
-     * Sends Reset, the only place Fliets does (on exit, a disconnect, or a switch to another
+     * Sends Reset, the only place Fiets does (on exit, a disconnect, or a switch to another
      * trainer). It takes the trainer out of ERG and gives up
-     * control, so another app can take over. Skipped without control: then no target of Fliets's
+     * control, so another app can take over. Skipped without control: then no target of Fiets's
      * is active, and requesting control just to reset could take it from another app. Waits at
      * most `RESET_TIMEOUT`.
      */
@@ -236,7 +236,7 @@ impl TrainerTasks {
 impl TrainerEvent {
     /**
      * Stopped or Paused by the User (`0x02`, either parameter) and Stopped by Safety Key
-     * (`0x03`) pause, Started or Resumed by the User (`0x04`) resumes. Fliets's own control point
+     * (`0x03`) pause, Started or Resumed by the User (`0x04`) resumes. Fiets's own control point
      * writes aren't notified back to it (§4.17.1), so this can't loop.
      */
     fn from_status(status: FitnessMachineStatus) -> Option<TrainerEvent> {
@@ -280,13 +280,13 @@ async fn forward_events(
 
 #[cfg(test)]
 mod tests {
-    use fliets_ftms::connectivity::ConnectionError;
-    use fliets_ftms::control_point::{ControlPointError, StopOrPause};
-    use fliets_ftms::link_supervisor::no_link_drops;
-    use fliets_ftms::testing::{fitness_machine_service, Call, FakePeripheral};
-    use fliets_ftms::uuids::{FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID};
-    use fliets_workout::record::{Measurement, TrainerMeasurement};
-    use fliets_workout::target::{Target, TargetSink};
+    use fiets_ftms::connectivity::ConnectionError;
+    use fiets_ftms::control_point::{ControlPointError, StopOrPause};
+    use fiets_ftms::link_supervisor::no_link_drops;
+    use fiets_ftms::testing::{fitness_machine_service, Call, FakePeripheral};
+    use fiets_ftms::uuids::{FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID};
+    use fiets_workout::record::{Measurement, TrainerMeasurement};
+    use fiets_workout::target::{Target, TargetSink};
     use tokio::task::AbortHandle;
     use tokio::time::{sleep, timeout, Instant};
 

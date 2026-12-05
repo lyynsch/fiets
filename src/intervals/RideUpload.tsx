@@ -8,7 +8,7 @@ import { useIntervalsStatus, useUploadRide } from './useIntervals';
 
 /**
  * Where a ride's upload to intervals.icu stands, with what the rider can do about it: open
- * the activity, upload it, or try again. Nothing for a ride that isn't going there while Fliets
+ * the activity, upload it, or try again. Nothing for a ride that isn't going there while Fiets
  * isn't connected.
  */
 export const RideUpload = ({ ride }: { ride: CompletedWorkoutSummary }) => {

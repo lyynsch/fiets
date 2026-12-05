@@ -1,6 +1,6 @@
 # Hardware test script
 
-Fliets's Bluetooth, recording and ride code is tested against simulated devices only. This is
+Fiets's Bluetooth, recording and ride code is tested against simulated devices only. This is
 the script for a session with real ones. Each section says what to do, what you should see, and
 which `KNOWN_ISSUES.md` entry it settles. Tick the boxes as you go and note anything odd in the
 results table at the end: the timestamp makes it easy to find in the log.
@@ -18,17 +18,17 @@ You need:
 Before you start:
 
 1. Build with the intervals.icu client id if you have it (section 9), else without.
-2. Start Fliets with its log saved to a file:
+2. Start Fiets with its log saved to a file:
    ```sh
-   npm run tauri dev 2>&1 | tee ~/fliets-hw-$(date +%F).log
+   npm run tauri dev 2>&1 | tee ~/fiets-hw-$(date +%F).log
    ```
    The log is at debug level. To find a step later, search for its time or for the quoted
    log lines below.
 3. In a second terminal, record the raw Bluetooth traffic, for byte-level questions:
    ```sh
-   sudo btmon -w ~/fliets-hw-$(date +%F).btsnoop
+   sudo btmon -w ~/fiets-hw-$(date +%F).btsnoop
    ```
-4. A debug build uses its own database, `~/.local/share/dev.fliets/fliets-dev.db`, so your
+4. A debug build uses its own database, `~/.local/share/dev.fiets/fiets-dev.db`, so your
    real rides are safe. Copy that file aside first if you want to keep what's in it.
 5. Set your FTP and weight under **Profile**.
 
@@ -81,7 +81,7 @@ Settles: *Not verified on a trainer* (FTMS).
        percent.
 3. [ ] If the trainer reports a resistance level, note one value from the log, and find the
        same Indoor Bike Data notification in the btmon capture (`btmon -r
-       ~/fliets-hw-*.btsnoop`, handle of `0x2AD2`). The resistance level field is read as a
+       ~/fiets-hw-*.btsnoop`, handle of `0x2AD2`). The resistance level field is read as a
        signed 16-bit number: check that the value matches.
 4. [ ] **Disconnect**: the trainer is released (Reset) and leaves ERG. Connect again.
 
@@ -144,19 +144,19 @@ Settles: *Reconnecting at startup is not verified on any device*, *A connect tha
 than the exit waits can leave its link up*, *Recording is not verified with a trainer* (the
 recovery part).
 
-1. [ ] Quit with both devices connected (no workout). The trainer leaves ERG. Start Fliets
+1. [ ] Quit with both devices connected (no workout). The trainer leaves ERG. Start Fiets
        again with both on: **Devices** shows each as **Looking for it**, then connects it.
-2. [ ] Quit, switch the trainer off, start Fliets. It looks for 2 minutes, then says the
+2. [ ] Quit, switch the trainer off, start Fiets. It looks for 2 minutes, then says the
        trainer wasn't found. Switch it on before the 2 minutes are up in a second try: it
        connects.
 3. [ ] Quit while a workout runs. The trainer is released, and the ride is saved: it's in the
        calendar after the next start, with no toast.
-4. [ ] Kill Fliets during a workout: `pkill -9 -x fliets`. The trainer may stay in ERG until
-       you switch it off; that is expected. Start Fliets again: a toast says **Ride
+4. [ ] Kill Fiets during a workout: `pkill -9 -x fiets`. The trainer may stay in ERG until
+       you switch it off; that is expected. Start Fiets again: a toast says **Ride
        recovered**, **Open calendar** shows it, marked **Recovered**. At most about the last
        second is missing.
 5. [ ] Click Connect on a trainer that is switched off, and quit while it is still trying.
-       Fliets closes within about 3 s. Note whether the trainer shows as connected to
+       Fiets closes within about 3 s. Note whether the trainer shows as connected to
        something afterwards (`bluetoothctl info <address>`).
 
 ## 8. Ride numbers
@@ -173,10 +173,10 @@ Settles: *Ride stats: Not compared with another tool*.
 
 Needs the OAuth client id. Settles: *Not verified against intervals.icu*.
 
-1. [ ] **Profile** → connect. The browser opens, you allow Fliets, the card shows your account.
-2. [ ] Plan a workout in Fliets for tomorrow. Within a minute it's on the intervals.icu calendar,
+1. [ ] **Profile** → connect. The browser opens, you allow Fiets, the card shows your account.
+2. [ ] Plan a workout in Fiets for tomorrow. Within a minute it's on the intervals.icu calendar,
        with its blocks.
-3. [ ] Move it in intervals.icu. After **Sync now** it has moved in Fliets.
+3. [ ] Move it in intervals.icu. After **Sync now** it has moved in Fiets.
 4. [ ] Ride it (a short one) and finish. The ride is uploaded within a few minutes, and the plan
        shows as done on intervals.icu.
 5. [ ] Change only the name of an event in intervals.icu, sync, and check that nothing else on

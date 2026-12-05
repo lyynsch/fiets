@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use tauri::State;
-use fliets_store::workout_library::{WorkoutId, WorkoutLabels, WorkoutLibrary};
-use fliets_workout::workout_parser::{Block, Workout};
+use fiets_store::workout_library::{WorkoutId, WorkoutLabels, WorkoutLibrary};
+use fiets_workout::workout_parser::{Block, Workout};
 
 use crate::{
     app::{error::AppResult, intervals::IntervalsService, session},

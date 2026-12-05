@@ -1,5 +1,5 @@
-use fliets_store::workout_history::{CompletedWorkoutId, WorkoutHistory};
-use fliets_workout::recorder::RecordingId;
+use fiets_store::workout_history::{CompletedWorkoutId, WorkoutHistory};
+use fiets_workout::recorder::RecordingId;
 use tauri::State;
 
 use crate::{

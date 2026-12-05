@@ -3,17 +3,17 @@ resolver="2"
 
 members = [
     "src-tauri",
-    "crates/fliets-ftms",
-    "crates/fliets-intervals",
-    "crates/fliets-store",
-    "crates/fliets-workout",
+    "crates/fiets-ftms",
+    "crates/fiets-intervals",
+    "crates/fiets-store",
+    "crates/fiets-workout",
 ]
 
 # Shared by every crate ([package] ... .workspace = true)
 [workspace.package]
 authors = ["Lyn"]
 license = "MIT"
-repository = "https://github.com/lyynsch/fliets"
+repository = "https://github.com/lyynsch/fiets"
 
 # The app must not crash on errors: commands and background tasks return or report errors
 # instead of panicking (see .claude/rules/rust.md). Tests may unwrap (clippy.toml).
@@ -24,7 +24,7 @@ panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 
-# Keep panic = "unwind" (the default) in every profile. fliets-store's worker catches a panicking
+# Keep panic = "unwind" (the default) in every profile. fiets-store's worker catches a panicking
 # database job with catch_unwind and keeps going, and a spawned task ends alone instead of
 # taking the app down. With "abort" any panic would end the app.
 [profile.dev]

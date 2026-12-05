@@ -1,0 +1,533 @@
+use std::path::Path;
+
+use rusqlite::{Connection, TransactionBehavior};
+
+use crate::error::StoreError;
+
+const LOGGER_TARGET: &str = "Schema";
+
+/** "FETS", in the file header: a file without it is never changed */
+pub(crate) const APPLICATION_ID: i32 = 0x4645_5453;
+
+/**
+ * The schema version `SCHEMA` creates, in `user_version` in the file header. Fiets isn't
+ * released yet, so `SCHEMA` is edited in place. From the first release on it is frozen, and a
+ * change is a migration from this version to the next.
+ */
+pub(crate) const SCHEMA_VERSION: u32 = 1;
+
+/**
+ * Fails unless the file is a Fiets database or a new, empty one. Changes nothing.
+ */
+pub(crate) fn check_ownership(connection: &Connection, path: &Path) -> Result<(), StoreError> {
+    let application_id: i32 =
+        connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    if application_id == APPLICATION_ID {
+        return Ok(());
+    }
+    let objects: i64 =
+        connection.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
+    if application_id == 0 && objects == 0 && user_version(connection)? == 0 {
+        return Ok(());
+    }
+    Err(StoreError::ForeignFile {
+        path: path.to_path_buf(),
+        application_id,
+    })
+}
+
+/**
+ * Fails if the database has a schema version this Fiets doesn't know. Changes nothing.
+ */
+pub(crate) fn check_version(connection: &Connection) -> Result<(), StoreError> {
+    let found = user_version(connection)?;
+    if found > SCHEMA_VERSION {
+        return Err(StoreError::NewerSchema {
+            found,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    Ok(())
+}
+
+/**
+ * Creates the tables in a new database, in one transaction with the application id and the
+ * schema version, so a database has all of them or none. A database that has them is left as
+ * it is.
+ */
+pub(crate) fn create_if_new(connection: &mut Connection) -> Result<(), StoreError> {
+    if user_version(connection)? != 0 {
+        return Ok(());
+    }
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.execute_batch(SCHEMA)?;
+    transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
+    transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    transaction.commit()?;
+    log::info!(target: LOGGER_TARGET, "Created the database at schema version {SCHEMA_VERSION}");
+    Ok(())
+}
+
+pub(crate) fn user_version(connection: &Connection) -> Result<u32, StoreError> {
+    Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
+/** Edited in place until the first release, frozen from then on. */
+const SCHEMA: &str = "
+CREATE TABLE user_profile (
+  id INTEGER PRIMARY KEY CHECK (id = 1),               -- one rider for now
+  name TEXT NOT NULL,
+  weight_g INTEGER CHECK (weight_g IS NULL OR weight_g > 0),
+  ftp_w INTEGER CHECK (ftp_w IS NULL OR ftp_w > 0),
+  date_format TEXT NOT NULL CHECK (date_format IN ('system','day_month_year_dots','day_month_year_slashes','month_day_year','year_month_day')),
+  weight_unit TEXT NOT NULL CHECK (weight_unit IN ('kg','lb')),  -- how it is shown: weight_g is always grams
+  updated_at INTEGER NOT NULL                          -- unix ms
+);
+
+CREATE TABLE workouts (                                -- available workouts
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,                                  -- can be renamed
+  source_hash TEXT UNIQUE,                             -- SHA-256 of the imported file: importing it again does nothing
+  created_key TEXT UNIQUE,                             -- or, made or changed in the editor, a UUID made before the write: a retry can't duplicate
+  format_version INTEGER NOT NULL,
+  blocks TEXT NOT NULL,                                -- versioned JSON: Vec<Block>, changed by the editor
+  duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0), -- the blocks' total: the list never decodes JSON
+  imported_at INTEGER NOT NULL,                        -- unix ms, when it came into the library
+  category TEXT CHECK (category IN ('recovery','endurance','tempo','sweet_spot','threshold','vo2_max','anaerobic','sprint')), -- NULL: none set
+  plan_only INTEGER NOT NULL DEFAULT 0 CHECK (plan_only IN (0, 1)), -- 1: came with a plan from intervals.icu, not in the library
+  CHECK ((source_hash IS NULL) <> (created_key IS NULL))
+);
+
+CREATE TABLE workout_tags (                            -- the rider's own labels on a workout
+  workout_id INTEGER NOT NULL REFERENCES workouts(id) ON DELETE CASCADE,
+  tag TEXT NOT NULL COLLATE NOCASE,
+  PRIMARY KEY (workout_id, tag)
+) WITHOUT ROWID;
+
+CREATE TABLE planned_workouts (                        -- when the rider means to ride which workout
+  id INTEGER PRIMARY KEY,
+  plan_key TEXT NOT NULL UNIQUE,                       -- UUID made before the insert: a retried insert can't duplicate
+  planned_for INTEGER NOT NULL,                        -- unix ms
+  workout_id INTEGER REFERENCES workouts(id) ON DELETE SET NULL,
+  note TEXT,
+  created_at INTEGER NOT NULL,                         -- unix ms
+  intervals_event_id INTEGER UNIQUE,                   -- the planned workout on intervals.icu it is kept in step with
+  synced_planned_for INTEGER,                          -- when they last agreed: planned_for,
+  synced_content TEXT,                                 -- the fingerprint of the workout's name and .zwo
+  synced_updated TEXT                                  -- and the event's `updated`, as intervals.icu wrote it
+);
+CREATE INDEX planned_workouts_by_time ON planned_workouts(planned_for);
+
+CREATE TABLE completed_workouts (
+  id INTEGER PRIMARY KEY,
+  recording_id TEXT NOT NULL UNIQUE,                   -- UUID from the recorder: a retried begin can't duplicate
+  run_id TEXT NOT NULL,                                -- which app run recorded it, for recovery
+  workout_id INTEGER REFERENCES workouts(id) ON DELETE SET NULL, -- its name is the workout's
+  planned_workout_id INTEGER REFERENCES planned_workouts(id) ON DELETE SET NULL,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  status TEXT NOT NULL CHECK (status IN ('recording','finished','stopped','recovered')),
+  elapsed_ms INTEGER, paused_ms INTEGER,               -- summary columns: the list never decodes JSON
+  format_version INTEGER,
+  data TEXT,                                           -- versioned JSON: WorkoutRecord, NULL while recording
+  CHECK ((status = 'recording') = (data IS NULL))
+);
+CREATE INDEX completed_workouts_by_plan ON completed_workouts(planned_workout_id);
+
+CREATE TABLE recording_journal (                       -- append-only while a workout records
+  completed_workout_id INTEGER NOT NULL REFERENCES completed_workouts(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  format_version INTEGER NOT NULL,
+  event TEXT NOT NULL,                                 -- versioned JSON: RecordingEvent
+  PRIMARY KEY (completed_workout_id, seq)
+) WITHOUT ROWID;
+
+CREATE TABLE intervals_account (                      -- the intervals.icu account; its token is in the OS keychain
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  athlete_id TEXT NOT NULL,                            -- whose the plans' links are, kept while disconnected
+  athlete_name TEXT,
+  connected INTEGER NOT NULL CHECK (connected IN (0, 1)),
+  connected_at INTEGER NOT NULL,                       -- unix ms: rides started since are uploaded
+  last_sync_at INTEGER                                 -- unix ms
+);
+
+CREATE TABLE intervals_deleted_events (                -- plans deleted in Fiets whose events are still on intervals.icu
+  event_id INTEGER PRIMARY KEY
+);
+
+CREATE TABLE intervals_uploads (                       -- completed workouts for intervals.icu's activities
+  completed_workout_id INTEGER PRIMARY KEY REFERENCES completed_workouts(id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK (status IN ('pending','uploaded','failed')),
+  activity_id TEXT,                                    -- once uploaded, if intervals.icu said
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER NOT NULL,                    -- unix ms, while pending
+  error TEXT,                                          -- the last attempt's
+  updated_at INTEGER NOT NULL                          -- unix ms
+);
+
+CREATE TABLE last_devices (                            -- reconnected when the app starts
+  role TEXT PRIMARY KEY CHECK (role IN ('trainer','heart_rate_monitor')),
+  device_id TEXT NOT NULL,                             -- the platform's peripheral id
+  connected_at INTEGER NOT NULL                        -- unix ms
+);
+";
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn creates_a_new_database_at_the_schema_version() {
+        let (_dir, _path, mut connection) = new_database();
+
+        create_if_new(&mut connection).unwrap();
+
+        assert_eq!(user_version(&connection).unwrap(), SCHEMA_VERSION);
+        let application_id: i32 = connection
+            .pragma_query_value(None, "application_id", |row| row.get(0))
+            .unwrap();
+        assert_eq!(application_id, APPLICATION_ID);
+        assert_eq!(
+            tables(&connection),
+            [
+                "completed_workouts",
+                "intervals_account",
+                "intervals_deleted_events",
+                "intervals_uploads",
+                "last_devices",
+                "planned_workouts",
+                "recording_journal",
+                "user_profile",
+                "workout_tags",
+                "workouts"
+            ]
+        );
+    }
+
+    #[test]
+    fn creating_again_changes_nothing() {
+        let (_dir, _path, mut connection) = new_database();
+        create_if_new(&mut connection).unwrap();
+        insert_profile(&connection);
+
+        create_if_new(&mut connection).unwrap();
+
+        assert_eq!(user_version(&connection).unwrap(), SCHEMA_VERSION);
+        let profiles: i64 = connection
+            .query_row("SELECT count(*) FROM user_profile", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(profiles, 1);
+    }
+
+    #[test]
+    fn a_newer_schema_is_refused() {
+        let (_dir, _path, mut connection) = new_database();
+        create_if_new(&mut connection).unwrap();
+        connection.pragma_update(None, "user_version", 2).unwrap();
+
+        let error = check_version(&connection).unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                StoreError::NewerSchema {
+                    found: 2,
+                    supported: SCHEMA_VERSION
+                }
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_new_database_and_a_fiets_database_are_ours() {
+        let (_dir, path, mut connection) = new_database();
+        check_ownership(&connection, &path).unwrap();
+        check_version(&connection).unwrap();
+
+        create_if_new(&mut connection).unwrap();
+
+        check_ownership(&connection, &path).unwrap();
+        check_version(&connection).unwrap();
+    }
+
+    #[test]
+    fn another_application_id_is_foreign() {
+        let (_dir, path, connection) = new_database();
+        connection
+            .pragma_update(None, "application_id", 0x1234)
+            .unwrap();
+
+        let error = check_ownership(&connection, &path).unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                StoreError::ForeignFile {
+                    application_id: 0x1234,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_database_with_tables_but_no_application_id_is_foreign() {
+        let (_dir, path, connection) = new_database();
+        connection
+            .execute_batch("CREATE TABLE notes (text TEXT);")
+            .unwrap();
+
+        let error = check_ownership(&connection, &path).unwrap_err();
+
+        assert!(matches!(
+            error,
+            StoreError::ForeignFile {
+                application_id: 0,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn the_schema_allows_one_rider() {
+        let connection = created();
+        insert_profile(&connection);
+
+        let second = connection.execute(
+            "INSERT INTO user_profile (id, name, date_format, weight_unit, updated_at)
+             VALUES (2, 'Other', 'system', 'kg', 0)",
+            [],
+        );
+
+        assert_eq!(
+            constraint_code(second),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        );
+    }
+
+    #[test]
+    fn a_date_format_and_a_weight_unit_are_known_ones() {
+        let connection = created();
+        let insert = |date_format: &str, weight_unit: &str| {
+            connection.execute(
+                "INSERT INTO user_profile (id, name, date_format, weight_unit, updated_at)
+                 VALUES (1, 'Lyn', ?1, ?2, 0)",
+                [date_format, weight_unit],
+            )
+        };
+
+        assert!(constraint_code(insert("dd-mm", "kg")).is_some());
+        assert!(constraint_code(insert("system", "stone")).is_some());
+        insert("year_month_day", "lb").unwrap();
+    }
+
+    #[test]
+    fn a_last_device_is_a_trainer_or_a_heart_rate_monitor_once_each() {
+        let connection = created();
+        let insert = |role: &str| {
+            connection.execute(
+                "INSERT INTO last_devices (role, device_id, connected_at) VALUES (?1, 'id', 0)",
+                [role],
+            )
+        };
+
+        insert("trainer").unwrap();
+        insert("heart_rate_monitor").unwrap();
+        assert!(constraint_code(insert("trainer")).is_some());
+        assert!(constraint_code(insert("power_meter")).is_some());
+    }
+
+    #[test]
+    fn a_workout_is_either_imported_or_made_in_the_editor() {
+        let connection = created();
+        let insert = |source_hash: Option<&str>, created_key: Option<&str>| {
+            connection.execute(
+                "INSERT INTO workouts
+                   (name, source_hash, created_key, format_version, blocks, duration_ms, imported_at)
+                 VALUES ('W', ?1, ?2, 1, '[]', 0, 0)",
+                rusqlite::params![source_hash, created_key],
+            )
+        };
+
+        insert(Some("hash"), None).unwrap();
+        insert(None, Some("key")).unwrap();
+        assert!(constraint_code(insert(None, None)).is_some());
+        assert!(constraint_code(insert(Some("other"), Some("other"))).is_some());
+        assert!(
+            constraint_code(insert(None, Some("key"))).is_some(),
+            "the key is unique"
+        );
+    }
+
+    #[test]
+    fn a_workouts_category_is_a_known_one_or_none() {
+        let connection = created();
+        let insert = |key: &str, category: Option<&str>| {
+            connection.execute(
+                "INSERT INTO workouts
+                   (name, created_key, format_version, blocks, duration_ms, imported_at, category)
+                 VALUES ('W', ?1, 1, '[]', 0, 0, ?2)",
+                rusqlite::params![key, category],
+            )
+        };
+
+        insert("a", None).unwrap();
+        insert("b", Some("sweet_spot")).unwrap();
+        assert!(constraint_code(insert("c", Some("easy"))).is_some());
+    }
+
+    #[test]
+    fn deleting_a_workout_deletes_its_tags() {
+        let connection = created();
+        connection
+            .execute_batch(
+                "INSERT INTO workouts
+                   (id, name, source_hash, format_version, blocks, duration_ms, imported_at)
+                 VALUES (1, 'Sweet spot', 'hash', 1, '[]', 0, 0);
+                 INSERT INTO workout_tags VALUES (1, 'indoor'), (1, 'base');
+                 DELETE FROM workouts WHERE id = 1;",
+            )
+            .unwrap();
+
+        assert_eq!(count(&connection, "workout_tags"), 0);
+    }
+
+    #[test]
+    fn a_completed_workout_has_data_exactly_when_it_is_no_longer_recording() {
+        let connection = created();
+        let insert = |status: &str, data: Option<&str>| {
+            connection.execute(
+                "INSERT INTO completed_workouts (recording_id, run_id, started_at, status, data)
+                 VALUES (?1, 'run', 0, ?2, ?3)",
+                rusqlite::params![format!("{status}-{data:?}"), status, data],
+            )
+        };
+
+        insert("recording", None).unwrap();
+        insert("finished", Some("{}")).unwrap();
+        assert!(constraint_code(insert("recording", Some("{}"))).is_some());
+        assert!(constraint_code(insert("finished", None)).is_some());
+        assert!(constraint_code(insert("paused", Some("{}"))).is_some());
+    }
+
+    #[test]
+    fn deleting_a_completed_workout_deletes_its_journal() {
+        let connection = created();
+        connection
+            .execute_batch(
+                "INSERT INTO completed_workouts (id, recording_id, run_id, started_at, status)
+                 VALUES (1, 'r1', 'run', 0, 'recording');
+                 INSERT INTO recording_journal VALUES (1, 0, 1, '{}'), (1, 1, 1, '{}');
+                 DELETE FROM completed_workouts WHERE id = 1;",
+            )
+            .unwrap();
+
+        assert_eq!(count(&connection, "recording_journal"), 0);
+    }
+
+    #[test]
+    fn deleting_a_workout_unlinks_its_plans_and_completed_workouts() {
+        let connection = created();
+        connection
+            .execute_batch(
+                "INSERT INTO workouts
+                   (id, name, source_hash, format_version, blocks, duration_ms, imported_at)
+                 VALUES (1, 'Sweet spot', 'hash', 1, '[]', 0, 0);
+                 INSERT INTO planned_workouts (id, plan_key, planned_for, workout_id, created_at)
+                 VALUES (1, 'p1', 0, 1, 0);
+                 INSERT INTO completed_workouts
+                   (recording_id, run_id, workout_id, planned_workout_id, started_at, status)
+                 VALUES ('r1', 'run', 1, 1, 0, 'recording');
+                 DELETE FROM workouts WHERE id = 1;",
+            )
+            .unwrap();
+
+        let links: (Option<i64>, Option<i64>, i64) = connection
+            .query_row(
+                "SELECT (SELECT workout_id FROM planned_workouts),
+                   workout_id, planned_workout_id FROM completed_workouts",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(links, (None, None, 1), "both kept, the plan still linked");
+    }
+
+    #[test]
+    fn deleting_a_plan_keeps_its_completed_workouts() {
+        let connection = created();
+        connection
+            .execute_batch(
+                "INSERT INTO planned_workouts (id, plan_key, planned_for, created_at)
+                 VALUES (1, 'p1', 0, 0);
+                 INSERT INTO completed_workouts
+                   (recording_id, run_id, planned_workout_id, started_at, status)
+                 VALUES ('r1', 'run', 1, 0, 'recording');
+                 DELETE FROM planned_workouts WHERE id = 1;",
+            )
+            .unwrap();
+
+        let plan: Option<i64> = connection
+            .query_row(
+                "SELECT planned_workout_id FROM completed_workouts",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(plan, None);
+        assert_eq!(count(&connection, "completed_workouts"), 1);
+    }
+
+    fn new_database() -> (TempDir, PathBuf, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fiets.db");
+        let connection = Connection::open(&path).unwrap();
+        (dir, path, connection)
+    }
+
+    /** An in-memory database with the schema, foreign keys on as the app runs it */
+    fn created() -> Connection {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .unwrap();
+        create_if_new(&mut connection).unwrap();
+        connection
+    }
+
+    fn insert_profile(connection: &Connection) {
+        connection
+            .execute(
+                "INSERT INTO user_profile (id, name, date_format, weight_unit, updated_at)
+                 VALUES (1, 'Lyn', 'system', 'kg', 0)",
+                [],
+            )
+            .unwrap();
+    }
+
+    fn count(connection: &Connection, table: &str) -> i64 {
+        connection
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    }
+
+    fn tables(connection: &Connection) -> Vec<String> {
+        let mut statement = connection
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+            .unwrap();
+        let names = statement.query_map([], |row| row.get(0)).unwrap();
+        names.collect::<Result<_, _>>().unwrap()
+    }
+
+    fn constraint_code(result: rusqlite::Result<usize>) -> Option<rusqlite::ErrorCode> {
+        result.err().and_then(|error| error.sqlite_error_code())
+    }
+}

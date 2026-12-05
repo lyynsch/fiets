@@ -15,10 +15,10 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 `.claude/rules/bluetooth.md`.
 
 - **Not verified on a trainer.** The control point, status and Indoor Bike Data code follows the
-  spec and is tested against byte fixtures and `fliets_ftms::testing::SimulatedTrainer`, but not
+  spec and is tested against byte fixtures and `fiets_ftms::testing::SimulatedTrainer`, but not
   against real hardware yet. Resistance Level is read as s16 per GSS. Check it against captured
   bytes from a trainer that sends it.
-- **The speed, incline and cadence commands are never checked.** Fliets sends only power targets
+- **The speed, incline and cadence commands are never checked.** Fiets sends only power targets
   (checked against Feature `0x2ACC` and clamped to the Supported Power Range) and, to release
   a target, a flat road in simulation mode or the lowest level of the Supported Resistance
   Level Range (`0x2AD6`). `ControlPointCommand` can also build Set Target Speed, Incline and
@@ -96,15 +96,15 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## Ride stats
 
-- **Not compared with another tool.** `RideStats` (`crates/fliets-workout/src/stats.rs`) follows
+- **Not compared with another tool.** `RideStats` (`crates/fiets-workout/src/stats.rs`) follows
   the usual definitions (normalized power: the fourth-power mean of the 30 s rolling average of
   1 s power; TSS: seconds × NP × IF / (FTP × 3600) × 100) and is unit-tested, but no ride was
   checked against what TrainingPeaks, intervals.icu or Golden Cheetah report for the same file.
-  Those differ in how they fill gaps and treat zeros. Fliets holds a value for 3 s, bridges a gap
+  Those differ in how they fill gaps and treat zeros. Fiets holds a value for 3 s, bridges a gap
   of up to 30 s with a straight line (as intervals.icu does; Golden Cheetah bridges up to 90 s
   and fills longer gaps with zeros), leaves a longer gap out, and counts 0 W and 0 rpm in the
   averages, as TrainingPeaks and Golden Cheetah do. A long gap shortens the time TSS counts,
-  so Fliets's TSS can be a little lower than a tool that zero-fills or bridges it.
+  so Fiets's TSS can be a little lower than a tool that zero-fills or bridges it.
 
 ## Database
 
@@ -112,7 +112,7 @@ Why it is built this way, and what it protects against: the Database section of
 `docs/ARCHITECTURE.md`.
 
 - **Recording is not verified with a trainer.** The recorder, `WorkoutJournal`, `Recovery` and
-  the SIGKILL test (`crates/fliets-store/tests/kill.rs`) run against real SQLite, and the session
+  the SIGKILL test (`crates/fiets-store/tests/kill.rs`) run against real SQLite, and the session
   tests against `FakePeripheral`, but no workout has been recorded from a real trainer and
   heart rate monitor yet. Check that the power, cadence, speed, distance and heart rate series
   fill as expected, and that a workout ended by closing the app is recovered on the next
@@ -124,7 +124,7 @@ Why it is built this way, and what it protects against: the Database section of
   measurements" and those are lost.
 - **The exit's fallback file isn't tried with the real app.** When the database doesn't take a
   record within 2 s of exiting, `session::shutdown` writes it beside the database
-  (`fliets.db.unsaved/`); the next start imports it and tells the rider (a toast,
+  (`fiets.db.unsaved/`); the next start imports it and tells the rider (a toast,
   `take_recovered_rides`). If even that write fails (the folder isn't writable, the disk is
   full), only the journal up to the last flush is left, which the next start recovers and
   tells the same way. The exit path is tested against `MemoryJournal` and the files against a
@@ -154,7 +154,7 @@ Why it is built this way, and what it protects against: the Database section of
 
 ## intervals.icu
 
-- **Not verified against intervals.icu.** The client (`crates/fliets-intervals/src/client.rs`)
+- **Not verified against intervals.icu.** The client (`crates/fiets-intervals/src/client.rs`)
   follows the OpenAPI spec at `https://intervals.icu/api/v1/docs` and the forum's API and OAuth
   threads, and is tested against JSON samples and `FakeIntervals`, but no call has reached the
   real service. Check, with a real account: the token exchange (`/api/oauth/token` with
@@ -162,19 +162,19 @@ Why it is built this way, and what it protects against: the Database section of
   `workout_file_base64` (on the event or in its `workout`; else each workout is downloaded on
   its own, one call each), the upload response's activity id, that `paired_event_id` marks the
   plan done, and that `PUT` of an event changes only the fields sent.
-- **Fliets has no OAuth client id yet.** Apply at `https://intervals.icu/oauth/apply` with the
+- **Fiets has no OAuth client id yet.** Apply at `https://intervals.icu/oauth/apply` with the
   redirect URI `http://127.0.0.1/intervals/callback` (the forum says the port of a 127.0.0.1
   redirect is ignored, so the listener takes any free one; not verified), and build with
-  `FLIETS_INTERVALS_CLIENT_ID`. Until intervals.icu approves the app, signing in fails. An app
+  `FIETS_INTERVALS_CLIENT_ID`. Until intervals.icu approves the app, signing in fails. An app
   starts at 100 API calls a day per rider: a sync is one call, plus one per change.
 - **The keychain isn't there everywhere.** On Linux the token needs a Secret Service (GNOME
   Keyring, KWallet); without one, connecting fails with the keychain's error. The `keyring`
   crate has no Android backend, which the mobile work has to add.
-- **A plan's workout changed in Fliets outside the synced days isn't pushed.** The sync looks at
+- **A plan's workout changed in Fiets outside the synced days isn't pushed.** The sync looks at
   plans from two weeks back to half a year ahead, plus those linked to listed events or moved.
   A library edit of a workout planned further away reaches intervals.icu once the plan comes
   into that range.
-- **An event changed from a ride to another sport deletes its plan in Fliets,** as Fliets can't run
+- **An event changed from a ride to another sport deletes its plan in Fiets,** as Fiets can't run
   it any more. A ride already done for it stays.
 - **Plans from intervals.icu can't be saved to the library,** nor edited in the editor: their
   workout is the plan's own copy.

@@ -1392,7 +1392,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "fliets"
+name = "fiets"
 version = "0.0.0"
 dependencies = [
  "async-trait",
@@ -1401,10 +1401,10 @@ dependencies = [
  "enum-iterator",
  "enum-map",
  "fix-path-env",
- "fliets-ftms",
- "fliets-intervals",
- "fliets-store",
- "fliets-workout",
+ "fiets-ftms",
+ "fiets-intervals",
+ "fiets-store",
+ "fiets-workout",
  "futures",
  "keyring",
  "log",
@@ -1427,7 +1427,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "fliets-ftms"
+name = "fiets-ftms"
 version = "0.0.0"
 dependencies = [
  "async-trait",
@@ -1443,7 +1443,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "fliets-intervals"
+name = "fiets-intervals"
 version = "0.0.0"
 dependencies = [
  "async-trait",
@@ -1460,10 +1460,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "fliets-store"
+name = "fiets-store"
 version = "0.0.0"
 dependencies = [
- "fliets-workout",
+ "fiets-workout",
  "log",
  "proptest",
  "rusqlite",
@@ -1477,7 +1477,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "fliets-workout"
+name = "fiets-workout"
 version = "0.0.0"
 dependencies = [
  "fitparser",

@@ -13,8 +13,8 @@ use std::time::Duration;
 use log::LevelFilter;
 use tauri::{App, AppHandle, Manager, RunEvent};
 use tauri_plugin_log::{self, Target, TargetKind};
-use fliets_workout::runner::Phase;
-use fliets_store::{
+use fiets_workout::runner::Phase;
+use fiets_store::{
     error::StoreError, last_devices::LastDevices, recording_journal::WorkoutJournal,
     recovery::Recovery, Store,
 };
@@ -80,9 +80,9 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
  * touches the real one.
  */
 const DATABASE_FILE: &str = if cfg!(debug_assertions) {
-    "fliets-dev.db"
+    "fiets-dev.db"
 } else {
-    "fliets.db"
+    "fiets.db"
 };
 
 /**
@@ -296,7 +296,7 @@ fn follow_workout_ends(workout_state: &WorkoutState, intervals: IntervalsService
  */
 #[cfg(desktop)]
 fn focus_main_window(app: &AppHandle) {
-    log::info!("Fliets was started again; showing the running one instead.");
+    log::info!("Fiets was started again; showing the running one instead.");
     let Some(window) = app.get_webview_window("main") else {
         log::warn!("There is no main window to show");
         return;

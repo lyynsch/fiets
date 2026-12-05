@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
-use fliets_intervals::api::{ActivityUpload, EventId, IntervalsApi};
-use fliets_intervals::error::IntervalsError;
-use fliets_store::intervals::IntervalsLinks;
-use fliets_workout::fit::encode_activity;
+use fiets_intervals::api::{ActivityUpload, EventId, IntervalsApi};
+use fiets_intervals::error::IntervalsError;
+use fiets_store::intervals::IntervalsLinks;
+use fiets_workout::fit::encode_activity;
 
 use super::SyncError;
 
@@ -16,10 +16,10 @@ const BATCH: u32 = 5;
 const FIRST_RETRY: Duration = Duration::from_secs(60);
 const LAST_RETRY: Duration = Duration::from_secs(6 * 60 * 60);
 /** The name of a ride whose workout was deleted */
-const UNNAMED_RIDE: &str = "Fliets ride";
+const UNNAMED_RIDE: &str = "Fiets ride";
 
 /**
- * Queues the rides since Fliets was connected and uploads those due at `now` (unix ms). A ride
+ * Queues the rides since Fiets was connected and uploads those due at `now` (unix ms). A ride
  * intervals.icu refuses is marked failed until the rider asks again; one that fails for now
  * waits longer each time (1 min, doubling up to 6 h). Stops at the first error that would
  * fail the others too (the network, a rate limit, access) and returns it. Returns whether a
@@ -90,12 +90,12 @@ fn retry_delay(attempts: u32, error: &IntervalsError) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use fliets_intervals::testing::FakeIntervals;
-    use fliets_store::workout_history::UploadStatus;
-    use fliets_store::Store;
-    use fliets_workout::record::{RecordBuilder, RecordEnd, RecordingStart};
-    use fliets_workout::recorder::{JournalHeader, RecordingId, RecordingJournal as _};
-    use fliets_workout::workout_parser::Workout;
+    use fiets_intervals::testing::FakeIntervals;
+    use fiets_store::workout_history::UploadStatus;
+    use fiets_store::Store;
+    use fiets_workout::record::{RecordBuilder, RecordEnd, RecordingStart};
+    use fiets_workout::recorder::{JournalHeader, RecordingId, RecordingJournal as _};
+    use fiets_workout::workout_parser::Workout;
 
     use super::*;
 
@@ -157,7 +157,7 @@ mod tests {
 
     fn setup() -> (tempfile::TempDir, Store, FakeIntervals) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path().join("fliets.db"), std::sync::Arc::new(|_| {}));
+        let store = Store::open(dir.path().join("fiets.db"), std::sync::Arc::new(|_| {}));
         (dir, store, FakeIntervals::default())
     }
 

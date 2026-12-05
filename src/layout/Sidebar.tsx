@@ -31,7 +31,7 @@ const isBoolean = (value: string): value is 'true' | 'false' =>
 
 /** The user's choice, kept across restarts. */
 const useCollapsedPreference = () => {
-  const [collapsed, setCollapsed] = useStoredState('fliets.sidebar.collapsed', 'false', isBoolean);
+  const [collapsed, setCollapsed] = useStoredState('fiets.sidebar.collapsed', 'false', isBoolean);
   const toggle = () => setCollapsed(collapsed === 'true' ? 'false' : 'true');
   return [collapsed === 'true', toggle] as const;
 };
@@ -66,7 +66,7 @@ export const Sidebar = () => {
         marginBottom={4}>
         {!collapsed && (
           <Heading size="lg" paddingStart={2}>
-            Fliets
+            Fiets
           </Heading>
         )}
         {!isNarrow && (

@@ -6,14 +6,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use btleplug::api::Service;
-use fliets_ftms::connectivity::ConnectionError;
-use fliets_ftms::fitness_machine_service::FitnessMachineService;
-use fliets_ftms::gatt::GattPeripheral as _;
-use fliets_ftms::link_supervisor::{no_link_drops, LinkDrops};
-use fliets_ftms::testing::{fitness_machine_service, heart_rate_service, Call, FakePeripheral};
-use fliets_ftms::uuids::FMC_CONTROL_POINT_UUID;
-use fliets_store::workout_library::WorkoutLibrary;
-use fliets_workout::{
+use fiets_ftms::connectivity::ConnectionError;
+use fiets_ftms::fitness_machine_service::FitnessMachineService;
+use fiets_ftms::gatt::GattPeripheral as _;
+use fiets_ftms::link_supervisor::{no_link_drops, LinkDrops};
+use fiets_ftms::testing::{fitness_machine_service, heart_rate_service, Call, FakePeripheral};
+use fiets_ftms::uuids::FMC_CONTROL_POINT_UUID;
+use fiets_store::workout_library::WorkoutLibrary;
+use fiets_workout::{
     plan::WorkoutPlan,
     record::Measurement,
     runner::{WorkoutHandle, WorkoutStatus},
@@ -251,9 +251,9 @@ pub(crate) fn library() -> (tempfile::TempDir, WorkoutLibrary) {
     (dir, store.library)
 }
 
-pub(crate) fn store() -> (tempfile::TempDir, fliets_store::Store) {
+pub(crate) fn store() -> (tempfile::TempDir, fiets_store::Store) {
     let dir = tempfile::tempdir().unwrap();
-    let store = fliets_store::Store::open(dir.path().join("fliets.db"), Arc::new(|_| {}));
+    let store = fiets_store::Store::open(dir.path().join("fiets.db"), Arc::new(|_| {}));
     (dir, store)
 }
 

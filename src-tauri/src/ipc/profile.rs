@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use fliets_store::user_profiles::{self, DateFormat, WeightUnit};
+use fiets_store::user_profiles::{self, DateFormat, WeightUnit};
 
 /**
  * The rider's profile as the frontend shows and edits it. `UserProfile` in

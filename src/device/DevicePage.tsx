@@ -113,15 +113,15 @@ const ScanControl = ({ state, onStart, onStop }: ScanControlProps) =>
 const STATUS_TEXT: Record<Exclude<BluetoothStatus, 'on' | 'unknown'>, [string, string]> = {
   off: [
     'Turn on Bluetooth first',
-    'Bluetooth is off. Switch it on in the system settings so Fliets can find and connect your trainer and heart rate monitor.',
+    'Bluetooth is off. Switch it on in the system settings so Fiets can find and connect your trainer and heart rate monitor.',
   ],
   unavailable: [
     'Bluetooth is not available',
-    'No Bluetooth adapter was found. Fliets keeps checking for one.',
+    'No Bluetooth adapter was found. Fiets keeps checking for one.',
   ],
   unauthorized: [
-    'Fliets may not use Bluetooth',
-    'Allow Fliets to use Bluetooth in the system settings.',
+    'Fiets may not use Bluetooth',
+    'Allow Fiets to use Bluetooth in the system settings.',
   ],
 };
 

@@ -1,5 +1,5 @@
 use serde::Serialize;
-use fliets_workout::{
+use fiets_workout::{
     record::{Measurement, Recording, RecordingEvent, TimeSeries},
     recorder::{LiveUpdate, RecordingSnapshot},
     runner::WorkoutEvent,
@@ -244,7 +244,7 @@ fn points<T: Clone>(recording: &Recording, series: &TimeSeries<T>) -> PointsDto<
 
 #[cfg(test)]
 mod tests {
-    use fliets_workout::{
+    use fiets_workout::{
         record::{RecordBuilder, RecordingStart, TrainerMeasurement},
         recorder::RecordingId,
         runner::Phase,

@@ -2,12 +2,12 @@
 
 use std::path::Path;
 
-use fliets_ftms::gatt::GattPeripheral;
-use fliets_store::error::StoreError;
-use fliets_store::planned_workouts::{PlannedWorkoutId, PlannedWorkouts};
-use fliets_store::workout_library::{LibraryEntry, WorkoutId, WorkoutLibrary};
-use fliets_workout::recorder::RecordingJournal;
-use fliets_workout::workout_parser::{Workout, WorkoutParser, WorkoutParserError};
+use fiets_ftms::gatt::GattPeripheral;
+use fiets_store::error::StoreError;
+use fiets_store::planned_workouts::{PlannedWorkoutId, PlannedWorkouts};
+use fiets_store::workout_library::{LibraryEntry, WorkoutId, WorkoutLibrary};
+use fiets_workout::recorder::RecordingJournal;
+use fiets_workout::workout_parser::{Workout, WorkoutParser, WorkoutParserError};
 
 use crate::{
     app::{error::AppResult, state::Slot},
@@ -125,9 +125,9 @@ mod tests {
 
     use tokio::sync::{broadcast, mpsc};
     use tokio::time::sleep;
-    use fliets_ftms::testing::FakePeripheral;
-    use fliets_ftms::uuids::FMC_INDOOR_BIKE_DATA_UUID;
-    use fliets_workout::{
+    use fiets_ftms::testing::FakePeripheral;
+    use fiets_ftms::uuids::FMC_INDOOR_BIKE_DATA_UUID;
+    use fiets_workout::{
         runner::Phase,
         testing::{MemoryJournal, RecordingSink},
     };
@@ -225,7 +225,7 @@ mod tests {
     #[tokio::test]
     async fn a_planned_workout_is_ridden_for_its_plan() {
         guard(async {
-            // The store in real time (see fliets-store), the trainer in paused time.
+            // The store in real time (see fiets-store), the trainer in paused time.
             let (_dir, store) = store();
             let entry = sample_in(&store).await;
             let plan = store.plans.plan(entry.id, 0, None).await.unwrap();
@@ -387,7 +387,7 @@ mod tests {
         .await;
     }
 
-    async fn sample_in(store: &fliets_store::Store) -> LibraryEntry {
+    async fn sample_in(store: &fiets_store::Store) -> LibraryEntry {
         let workout = WorkoutParser::new().parse(SAMPLE, "sample").unwrap();
         store
             .library

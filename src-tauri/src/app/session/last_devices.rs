@@ -5,7 +5,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use tokio::time::Instant;
-use fliets_store::last_devices::{DeviceRole, LastDevices, RememberedDevices};
+use fiets_store::last_devices::{DeviceRole, LastDevices, RememberedDevices};
 
 use crate::{
     app::{
@@ -227,9 +227,9 @@ fn role(kind: DeviceKind) -> DeviceRole {
 mod tests {
     use tokio::sync::{broadcast, mpsc};
     use tokio::time::timeout;
-    use fliets_ftms::gatt::GattPeripheral as _;
-    use fliets_ftms::testing::{Call, ConnectBehaviour, FakePeripheral};
-    use fliets_ftms::uuids::FITNESS_MACHINE_SERVICE_UUID;
+    use fiets_ftms::gatt::GattPeripheral as _;
+    use fiets_ftms::testing::{Call, ConnectBehaviour, FakePeripheral};
+    use fiets_ftms::uuids::FITNESS_MACHINE_SERVICE_UUID;
 
     use super::*;
     use crate::app::reconnects::{ReconnectState, ReconnectStatus};

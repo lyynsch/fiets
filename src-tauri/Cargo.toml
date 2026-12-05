@@ -1,5 +1,5 @@
 [package]
-name = "fliets"
+name = "fiets"
 version = "0.0.0"
 description = "Controls smart bike trainers over Bluetooth and runs structured workouts"
 authors.workspace = true
@@ -35,10 +35,10 @@ tauri-plugin-shell = "2"
 tokio = { version = "1.35.0", features = ["full"] }
 tokio-util = "0.7.10"
 uuid = "1.6.1"
-fliets-ftms = { path = "../crates/fliets-ftms" }
-fliets-intervals = { path = "../crates/fliets-intervals" }
-fliets-store = { path = "../crates/fliets-store" }
-fliets-workout = { path = "../crates/fliets-workout" }
+fiets-ftms = { path = "../crates/fiets-ftms" }
+fiets-intervals = { path = "../crates/fiets-intervals" }
+fiets-store = { path = "../crates/fiets-store" }
+fiets-workout = { path = "../crates/fiets-workout" }
 
 # btleplug reports a denied Bluetooth permission as an unknown state, so the app asks
 # CoreBluetooth itself (bluetooth/adapter_state.rs). The version btleplug uses.
@@ -54,9 +54,9 @@ tauri-plugin-single-instance = "~2.2"
 tempfile = "3.19.1"
 # Paused time (`#[tokio::test(start_paused = true)]`) for the workout ticker tests.
 tokio = { version = "1.35.0", features = ["test-util"] }
-fliets-ftms = { path = "../crates/fliets-ftms", features = ["testing"] }
-fliets-intervals = { path = "../crates/fliets-intervals", features = ["testing"] }
-fliets-workout = { path = "../crates/fliets-workout", features = ["testing"] }
+fiets-ftms = { path = "../crates/fiets-ftms", features = ["testing"] }
+fiets-intervals = { path = "../crates/fiets-intervals", features = ["testing"] }
+fiets-workout = { path = "../crates/fiets-workout", features = ["testing"] }
 
 [features]
 # this feature is used for production builds or when `devPath` points to the filesystem
@@ -64,7 +64,7 @@ fliets-workout = { path = "../crates/fliets-workout", features = ["testing"] }
 custom-protocol = ["tauri/custom-protocol"]
 
 [lib]
-name = "fliets_lib"
+name = "fiets_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [lints]

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use fliets_store::error::ErrorSink as StoreErrorSink;
-use fliets_workout::{record::Measurement, recorder::LiveUpdate};
+use fiets_store::error::ErrorSink as StoreErrorSink;
+use fiets_workout::{record::Measurement, recorder::LiveUpdate};
 use tauri::{App, Manager};
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::sync::{broadcast, watch};

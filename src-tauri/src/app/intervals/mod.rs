@@ -1,6 +1,6 @@
 //! intervals.icu in the app: connecting (OAuth in the browser, the token in the keychain), and
 //! a background loop that uploads the rides and keeps the plans in step with the calendar.
-//! Tauri-free, so it runs in tests against `fliets_intervals::testing::FakeIntervals`.
+//! Tauri-free, so it runs in tests against `fiets_intervals::testing::FakeIntervals`.
 
 pub mod plan_sync;
 pub mod uploads;
@@ -14,13 +14,13 @@ use chrono::Local;
 use thiserror::Error;
 use tokio::sync::{oneshot, watch, Mutex, Notify, RwLock};
 use tokio::time::Instant;
-use fliets_intervals::api::{AccessToken, IntervalsApi};
-use fliets_intervals::client::IntervalsClient;
-use fliets_intervals::error::IntervalsError;
-use fliets_intervals::oauth::{Authorization, SignIn};
-use fliets_store::error::StoreError;
-use fliets_store::intervals::IntervalsLinks;
-use fliets_store::workout_history::CompletedWorkoutId;
+use fiets_intervals::api::{AccessToken, IntervalsApi};
+use fiets_intervals::client::IntervalsClient;
+use fiets_intervals::error::IntervalsError;
+use fiets_intervals::oauth::{Authorization, SignIn};
+use fiets_store::error::StoreError;
+use fiets_store::intervals::IntervalsLinks;
+use fiets_store::workout_history::CompletedWorkoutId;
 
 use plan_sync::{sync_plans, LocalDays};
 use uploads::upload_due;
@@ -29,10 +29,10 @@ use vault::{TokenVault, VaultError};
 const LOGGER_TARGET: &str = "Intervals";
 
 /**
- * Fliets's OAuth client id on intervals.icu, given at build time. Without it the app can't
+ * Fiets's OAuth client id on intervals.icu, given at build time. Without it the app can't
  * connect, and says so.
  */
-pub const CLIENT_ID: Option<&str> = option_env!("FLIETS_INTERVALS_CLIENT_ID");
+pub const CLIENT_ID: Option<&str> = option_env!("FIETS_INTERVALS_CLIENT_ID");
 
 /** How often the plans are synced without a reason */
 const PLAN_INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -50,7 +50,7 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 pub struct IntervalsStatus {
     /** Whether this build can connect (has a client id) */
     pub configured: bool,
-    /** The account Fliets is connected to */
+    /** The account Fiets is connected to */
     pub account: Option<IntervalsAccountStatus>,
     /** Waiting for the rider to sign in in the browser */
     pub connecting: bool,
@@ -61,7 +61,7 @@ pub struct IntervalsStatus {
     pub error: Option<String>,
     /** intervals.icu no longer accepts the token: the rider has to connect again */
     pub needs_reconnect: bool,
-    /** Planned rides on intervals.icu that Fliets can't run */
+    /** Planned rides on intervals.icu that Fiets can't run */
     pub not_runnable: usize,
     /** Bumped whenever a sync changed the plans or the rides' uploads: read them again */
     pub revision: u64,
@@ -75,9 +75,9 @@ pub struct IntervalsAccountStatus {
 
 #[derive(Debug, Error)]
 pub enum IntervalsServiceError {
-    #[error("This build of Fliets can't connect to intervals.icu: it has no client id.")]
+    #[error("This build of Fiets can't connect to intervals.icu: it has no client id.")]
     NotConfigured,
-    #[error("Fliets is connecting to intervals.icu already. Finish in the browser.")]
+    #[error("Fiets is connecting to intervals.icu already. Finish in the browser.")]
     AlreadyConnecting,
     #[error("Could not open the browser: {0}")]
     Browser(String),
@@ -233,14 +233,14 @@ impl IntervalsService {
     }
 
     /**
-     * Ends Fliets's access on intervals.icu (if it can be reached) and forgets the token. The
+     * Ends Fiets's access on intervals.icu (if it can be reached) and forgets the token. The
      * plans stay, with their links, should the same athlete connect again.
      */
     pub async fn disconnect(&self) -> Result<IntervalsStatus, IntervalsServiceError> {
         let api = self.inner.api.write().await.take();
         if let Some(api) = api {
             if let Err(e) = api.revoke().await {
-                log::warn!(target: LOGGER_TARGET, "Could not end Fliets's access on intervals.icu: {e}");
+                log::warn!(target: LOGGER_TARGET, "Could not end Fiets's access on intervals.icu: {e}");
             }
         }
         self.inner.vault.delete().await?;
@@ -265,7 +265,7 @@ impl IntervalsService {
         self.inner.wake.notify_one();
     }
 
-    /** Uploads the ride soon: one recorded before Fliets was connected, or one that failed */
+    /** Uploads the ride soon: one recorded before Fiets was connected, or one that failed */
     pub async fn upload(&self, id: CompletedWorkoutId) -> Result<(), IntervalsServiceError> {
         self.inner.links.request_upload(id).await?;
         self.bump_revision();
@@ -417,9 +417,9 @@ impl IntervalsService {
 
 #[cfg(test)]
 mod tests {
-    use fliets_intervals::api::Athlete;
-    use fliets_intervals::testing::FakeIntervals;
-    use fliets_store::Store;
+    use fiets_intervals::api::Athlete;
+    use fiets_intervals::testing::FakeIntervals;
+    use fiets_store::Store;
 
     use super::*;
     use vault::MemoryVault;
@@ -438,7 +438,7 @@ mod tests {
 
     #[tokio::test]
     async fn connecting_keeps_the_token_and_a_round_syncs() {
-        let (_dir, service, fake, vault) = setup(Some("fliets"));
+        let (_dir, service, fake, vault) = setup(Some("fiets"));
         fake.add_event(Local::now().date_naive(), "Ride", None);
 
         let status = service.connected(authorization()).await.unwrap();
@@ -455,7 +455,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_revoked_token_needs_the_rider_to_connect_again() {
-        let (_dir, service, fake, _vault) = setup(Some("fliets"));
+        let (_dir, service, fake, _vault) = setup(Some("fiets"));
         service.connected(authorization()).await.unwrap();
 
         fake.fail_next(IntervalsError::Unauthorized);
@@ -467,7 +467,7 @@ mod tests {
 
     #[tokio::test]
     async fn disconnecting_revokes_and_forgets_the_token_and_the_next_run_stays_disconnected() {
-        let (dir, service, fake, vault) = setup(Some("fliets"));
+        let (dir, service, fake, vault) = setup(Some("fiets"));
         service.connected(authorization()).await.unwrap();
 
         let status = service.disconnect().await.unwrap();
@@ -475,19 +475,19 @@ mod tests {
         assert_eq!(status.account, None);
         assert!(fake.calls().contains(&"revoke".to_owned()));
         assert_eq!(vault.load().await.unwrap(), None);
-        let store = Store::open(dir.path().join("fliets.db"), Arc::new(|_| {}));
-        let next = service_on(&store, &fake, vault.clone(), Some("fliets"));
+        let store = Store::open(dir.path().join("fiets.db"), Arc::new(|_| {}));
+        let next = service_on(&store, &fake, vault.clone(), Some("fiets"));
         next.restore().await.unwrap();
         assert_eq!(next.status().account, None);
     }
 
     #[tokio::test]
     async fn the_next_run_picks_up_the_connection() {
-        let (dir, service, fake, vault) = setup(Some("fliets"));
+        let (dir, service, fake, vault) = setup(Some("fiets"));
         service.connected(authorization()).await.unwrap();
 
-        let store = Store::open(dir.path().join("fliets.db"), Arc::new(|_| {}));
-        let next = service_on(&store, &fake, vault, Some("fliets"));
+        let store = Store::open(dir.path().join("fiets.db"), Arc::new(|_| {}));
+        let next = service_on(&store, &fake, vault, Some("fiets"));
         next.restore().await.unwrap();
 
         assert_eq!(next.status().account.unwrap().athlete_id, "i1");
@@ -514,7 +514,7 @@ mod tests {
         Arc<MemoryVault>,
     ) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path().join("fliets.db"), Arc::new(|_| {}));
+        let store = Store::open(dir.path().join("fiets.db"), Arc::new(|_| {}));
         let fake = Arc::new(FakeIntervals::default());
         let vault = Arc::new(MemoryVault::default());
         let service = service_on(&store, &fake, vault.clone(), client_id);

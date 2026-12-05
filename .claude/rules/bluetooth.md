@@ -2,12 +2,12 @@
 paths:
   - "src-tauri/src/bluetooth/**/*.rs"
   - "src-tauri/src/ride/**/*.rs"
-  - "crates/fliets-ftms/**/*.rs"
+  - "crates/fiets-ftms/**/*.rs"
 ---
 
 # Bluetooth / Fitness Machine Service (FTMS) guideline
 
-Fliets is an FTMS **Client**: the trainer is the **Server**. The normative source is the FTMS v1.0
+Fiets is an FTMS **Client**: the trainer is the **Server**. The normative source is the FTMS v1.0
 spec in `docs/FTMS_v1.0.pdf`; section references below are written **§x.y**. That PDF does
 *not* define field data types, resolutions or UUIDs: it defers them to the Bluetooth SIG Assigned
 Numbers / GATT Specification Supplement. Values from there are marked **[GSS]**. They aren't in
@@ -30,7 +30,7 @@ the repo, so check them against a real trainer's bytes when in doubt.
 7. **Check the Feature characteristic** (§4.3) before using an optional op code or field, and
    read the Supported *X* Range characteristic before sending targets (clamp to min/max/increment).
 8. Keep protocol constants in `uuids.rs` / `control_point.rs`, byte helpers in
-   `byte_utility.rs` (all in `crates/fliets-ftms/src/`), and **unit-test every parser and payload builder** with literal byte arrays.
+   `byte_utility.rs` (all in `crates/fiets-ftms/src/`), and **unit-test every parser and payload builder** with literal byte arrays.
 
 ## UUIDs [GSS]
 
@@ -49,7 +49,7 @@ the repo, so check them against a real trainer's bytes when in doubt.
 | Fitness Machine Status | `0x2ADA` | Notify (M if control point exists) |
 
 (Treadmill `0x2ACD`, Cross Trainer `0x2ACE`, Step Climber `0x2ACF`, Stair Climber `0x2AD0` and Rower
-`0x2AD1` exist too, but Fliets only handles indoor bikes.)
+`0x2AD1` exist too, but Fiets only handles indoor bikes.)
 
 The control point requires an encrypted link, so the OS may need to pair/bond with the trainer.
 
@@ -152,7 +152,7 @@ Min/max for power are the device's extremes, independent of current speed (§4.1
 | `0x02` | Set Target Speed | u16, 0.01 km/h | |
 | `0x03` | Set Target Inclination | s16, 0.1 % | |
 | `0x04` | Set Target Resistance Level | u8, 0.1 | |
-| `0x05` | **Set Target Power** | **s16, 1 W** | ERG mode, Fliets's main use |
+| `0x05` | **Set Target Power** | **s16, 1 W** | ERG mode, Fiets's main use |
 | `0x06` | Set Target Heart Rate | u8, 1 bpm | |
 | `0x07` | Start or Resume | **none** | M |
 | `0x08` | Stop or Pause | u8: `0x01` Stop, `0x02` Pause | M |
@@ -215,13 +215,13 @@ reconnecting, expect gaps. Drop a partially received split record on link loss.
 
 ## Heart Rate Service (HRS 1.0) [GSS]
 
-Fliets is an HRS **Client** for a heart rate monitor, beside the trainer. The HRS spec and GSS
+Fiets is an HRS **Client** for a heart rate monitor, beside the trainer. The HRS spec and GSS
 aren't in the repo either.
 
 | Name | UUID | Properties |
 |---|---|---|
 | Heart Rate Service | `0x180D` | (primary service). A heart rate sensor should advertise it (HRP §3.1.1), which is how discovery finds it |
-| Heart Rate Measurement | `0x2A37` | **Notify** (M). The only characteristic Fliets uses |
+| Heart Rate Measurement | `0x2A37` | **Notify** (M). The only characteristic Fiets uses |
 | Body Sensor Location | `0x2A38` | Read (O), unused |
 | Heart Rate Control Point | `0x2A39` | Write (O, resets Energy Expended), unused |
 
@@ -235,14 +235,14 @@ aren't in the repo either.
 | 4 | RR-Intervals present: the rest of the value, u16 each, 1/1024 s, oldest first (one or more) |
 
 - Little-endian, like FTMS.
-- Straps without skin contact often send 0 bpm or the last value with contact = `0b10`. Fliets
+- Straps without skin contact often send 0 bpm or the last value with contact = `0b10`. Fiets
   reports no heart rate then (`HeartRateMeasurement::current_heart_rate`).
 - Subscriptions don't survive the link (the CCCD resets for an unbonded device), so subscribe
   again on every new link.
 
 ## Where this lives in the code
 
-The protocol is the `fliets-ftms` crate (`crates/fliets-ftms/src/`, Tauri-free). Discovery
+The protocol is the `fiets-ftms` crate (`crates/fiets-ftms/src/`, Tauri-free). Discovery
 (`src-tauri/src/bluetooth/discovery.rs`) and the app's devices in `src-tauri/src/ride/` use it:
 the `Trainer` (`RideDataProvider`, `RideController`, `TargetWriter`) and the `HeartRateMonitor`.
 

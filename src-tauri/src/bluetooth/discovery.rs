@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use btleplug::platform::PeripheralId;
-use fliets_ftms::advertisement::{advertises_heart_rate_service, advertises_indoor_bike};
+use fiets_ftms::advertisement::{advertises_heart_rate_service, advertises_indoor_bike};
 use tokio::sync::mpsc::{channel, Sender};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -13,7 +13,7 @@ use crate::bluetooth::error::BluetoothError;
 static LOGGER_TARGET: &str = "Discovery";
 
 /**
- * Discovery: passes on the devices Fliets can use among those `events` reports, FTMS indoor bikes
+ * Discovery: passes on the devices Fiets can use among those `events` reports, FTMS indoor bikes
  * and heart rate monitors (see `DiscoveredDevice::classify`).
  */
 #[derive(Debug)]
@@ -27,7 +27,7 @@ pub struct DeviceDiscovery<E: DeviceEventSource = DeviceContext> {
 }
 
 /**
- * What Fliets can use a discovered device as, by what it advertises.
+ * What Fiets can use a discovered device as, by what it advertises.
  */
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceKind {
@@ -63,7 +63,7 @@ impl<E: DeviceEventSource> Clone for DeviceDiscovery<E> {
  */
 #[derive(Debug, Clone, PartialEq)]
 pub enum DiscoveryEvent<Id = PeripheralId> {
-    /** A device Fliets can use was seen advertising, for the first time or again */
+    /** A device Fiets can use was seen advertising, for the first time or again */
     Seen(DiscoveredDevice<Id>),
     /**
      * Discovery stopped: devices in range aren't seen any more until it starts again, which
@@ -73,7 +73,7 @@ pub enum DiscoveryEvent<Id = PeripheralId> {
 }
 
 /**
- * A device Fliets can use, and what as.
+ * A device Fiets can use, and what as.
  */
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiscoveredDevice<Id = PeripheralId> {
@@ -240,7 +240,7 @@ mod tests {
     use std::time::Duration;
 
     use btleplug::api::BDAddr;
-    use fliets_ftms::uuids::{FITNESS_MACHINE_SERVICE_UUID, HEART_RATE_SERVICE_UUID};
+    use fiets_ftms::uuids::{FITNESS_MACHINE_SERVICE_UUID, HEART_RATE_SERVICE_UUID};
     use tokio::sync::mpsc;
     use tokio::time::{sleep, timeout};
 
