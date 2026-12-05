@@ -99,7 +99,7 @@ paths:
   the `v1`s change in place, with their golden files). A change is a new version
   that the previous one converts into on read; rows aren't rewritten in bulk. Each version has
   a golden file in `tests/fixtures/` that must keep decoding.
-- The database lives in the app data folder, which the bundle identifier (`dev.ligr` in
+- The database lives in the app data folder, which the bundle identifier (`dev.fliets` in
   `tauri.conf.json`) decides. Changing it makes every rider's data look lost unless the old
   folder is moved along. Debug builds use `fliets-dev.db`, so `tauri dev` never touches the
   real file.

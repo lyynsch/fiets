@@ -1,6 +1,9 @@
 {
   "name": "fliets",
   "private": true,
+  "description": "Controls smart bike trainers over Bluetooth and runs structured workouts",
+  "license": "MIT",
+  "repository": "github:lyynsch/fliets",
   "version": "0.0.0",
   "type": "module",
   "scripts": {

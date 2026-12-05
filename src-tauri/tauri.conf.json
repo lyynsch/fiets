@@ -16,17 +16,17 @@
       "icons/icon.ico"
     ]
   },
-  "productName": "fliets",
+  "productName": "Fliets",
   "mainBinaryName": "fliets",
   "version": "0.0.0",
-  "identifier": "dev.ligr",
+  "identifier": "dev.fliets",
   "plugins": {},
   "app": {
     "windows": [
       {
         "fullscreen": false,
         "resizable": true,
-        "title": "fliets",
+        "title": "Fliets",
         "width": 800,
         "height": 600,
         "useHttpsScheme": true

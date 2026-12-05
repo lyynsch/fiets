@@ -3,6 +3,9 @@ name = "fliets-ftms"
 version = "0.0.0"
 description = "Fitness Machine Service (FTMS) client: protocol, GATT link and control point, and the Heart Rate Service"
 edition = "2021"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
 
 [dependencies]
