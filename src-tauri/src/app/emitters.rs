@@ -7,6 +7,7 @@ use crate::{
     bluetooth::discovery::DiscoveredDevice,
     ipc::{
         device::{BluetoothDevice, BluetoothStatusDto, ReconnectStatusDto},
+        intervals::IntervalsStatusDto,
         recording::RecordingUpdate,
         ride::MeasurementEvent,
         workout::WorkoutProgressDto,
@@ -21,13 +22,30 @@ use super::{
     channels::Receivers,
     device_list::DeviceList,
     events::{
-        APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, RECONNECT_STATUS,
-        RECORDING_UPDATE, RIDE_DATA, WORKOUT_STATUS,
+        APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, INTERVALS_STATUS,
+        RECONNECT_STATUS, RECORDING_UPDATE, RIDE_DATA, WORKOUT_STATUS,
     },
+    intervals::IntervalsService,
     pending_errors::PendingAppErrors,
     session::connected_devices,
     state::Slot,
 };
+
+/**
+ * Emits the intervals.icu connection's status whenever it changes, until the app exits.
+ */
+pub fn spawn_intervals_emitter(handle: &AppHandle, intervals: &IntervalsService) {
+    let mut status = intervals.subscribe();
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        while status.changed().await.is_ok() {
+            let dto = IntervalsStatusDto::from(&*status.borrow_and_update());
+            if let Err(e) = handle.emit(INTERVALS_STATUS, dto) {
+                log::error!("Failed to emit the intervals.icu status: {e}");
+            }
+        }
+    });
+}
 
 /**
  * Starts one task per channel that emits what it receives to the frontend. They run until

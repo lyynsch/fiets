@@ -14,6 +14,7 @@ use velo_workout::workout_parser::{Block, Workout};
 use crate::completed_workouts::recording_row;
 use crate::retry::RetryPolicy;
 use crate::workout_history::CompletedWorkoutId;
+use crate::workout_library::WorkoutId;
 use crate::Store;
 
 pub(crate) fn store() -> (tempfile::TempDir, Store) {
@@ -174,4 +175,18 @@ pub(crate) fn row_count(dir: &tempfile::TempDir) -> i64 {
             row.get(0)
         })
         .unwrap()
+}
+
+/** A library workout without blocks, imported under `name` */
+pub(crate) async fn library_workout(store: &Store, name: &str) -> WorkoutId {
+    let workout = Workout {
+        name: name.into(),
+        blocks: vec![],
+    };
+    store
+        .library
+        .import(name.as_bytes(), &workout)
+        .await
+        .unwrap()
+        .id
 }

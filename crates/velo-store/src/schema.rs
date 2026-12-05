@@ -94,6 +94,7 @@ CREATE TABLE workouts (                                -- available workouts
   duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0), -- the blocks' total: the list never decodes JSON
   imported_at INTEGER NOT NULL,                        -- unix ms, when it came into the library
   category TEXT CHECK (category IN ('recovery','endurance','tempo','sweet_spot','threshold','vo2_max','anaerobic','sprint')), -- NULL: none set
+  plan_only INTEGER NOT NULL DEFAULT 0 CHECK (plan_only IN (0, 1)), -- 1: came with a plan from intervals.icu, not in the library
   CHECK ((source_hash IS NULL) <> (created_key IS NULL))
 );
 
@@ -109,7 +110,11 @@ CREATE TABLE planned_workouts (                        -- when the rider means t
   planned_for INTEGER NOT NULL,                        -- unix ms
   workout_id INTEGER REFERENCES workouts(id) ON DELETE SET NULL,
   note TEXT,
-  created_at INTEGER NOT NULL                          -- unix ms
+  created_at INTEGER NOT NULL,                         -- unix ms
+  intervals_event_id INTEGER UNIQUE,                   -- the planned workout on intervals.icu it is kept in step with
+  synced_planned_for INTEGER,                          -- when they last agreed: planned_for,
+  synced_content TEXT,                                 -- the fingerprint of the workout's name and .zwo
+  synced_updated TEXT                                  -- and the event's `updated`, as intervals.icu wrote it
 );
 CREATE INDEX planned_workouts_by_time ON planned_workouts(planned_for);
 
@@ -136,6 +141,29 @@ CREATE TABLE recording_journal (                       -- append-only while a wo
   event TEXT NOT NULL,                                 -- versioned JSON: RecordingEvent
   PRIMARY KEY (completed_workout_id, seq)
 ) WITHOUT ROWID;
+
+CREATE TABLE intervals_account (                      -- the intervals.icu account; its token is in the OS keychain
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  athlete_id TEXT NOT NULL,                            -- whose the plans' links are, kept while disconnected
+  athlete_name TEXT,
+  connected INTEGER NOT NULL CHECK (connected IN (0, 1)),
+  connected_at INTEGER NOT NULL,                       -- unix ms: rides started since are uploaded
+  last_sync_at INTEGER                                 -- unix ms
+);
+
+CREATE TABLE intervals_deleted_events (                -- plans deleted in Velo whose events are still on intervals.icu
+  event_id INTEGER PRIMARY KEY
+);
+
+CREATE TABLE intervals_uploads (                       -- completed workouts for intervals.icu's activities
+  completed_workout_id INTEGER PRIMARY KEY REFERENCES completed_workouts(id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK (status IN ('pending','uploaded','failed')),
+  activity_id TEXT,                                    -- once uploaded, if intervals.icu said
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER NOT NULL,                    -- unix ms, while pending
+  error TEXT,                                          -- the last attempt's
+  updated_at INTEGER NOT NULL                          -- unix ms
+);
 
 CREATE TABLE last_devices (                            -- reconnected when the app starts
   role TEXT PRIMARY KEY CHECK (role IN ('trainer','heart_rate_monitor')),
@@ -167,6 +195,9 @@ mod tests {
             tables(&connection),
             [
                 "completed_workouts",
+                "intervals_account",
+                "intervals_deleted_events",
+                "intervals_uploads",
                 "last_devices",
                 "planned_workouts",
                 "recording_journal",

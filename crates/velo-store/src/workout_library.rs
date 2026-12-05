@@ -267,13 +267,15 @@ impl WorkoutLibrary {
     }
 
     /**
-     * Every workout in the library, by name.
+     * Every workout in the library, by name. The workouts that came with plans from
+     * intervals.icu aren't in it.
      */
     pub async fn list(&self) -> Result<Vec<LibraryEntry>, StoreError> {
         self.database
             .read(RetryPolicy::Interactive, |tx| {
                 let mut statement = tx.prepare(&format!(
-                    "SELECT {ENTRY_COLUMNS} FROM workouts ORDER BY name COLLATE NOCASE, id"
+                    "SELECT {ENTRY_COLUMNS} FROM workouts WHERE plan_only = 0
+                     ORDER BY name COLLATE NOCASE, id"
                 ))?;
                 let entries = statement.query_map([], entry_from_row)?;
                 let entries = entries.collect::<Result<Vec<_>, _>>()?;

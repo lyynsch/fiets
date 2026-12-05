@@ -5,6 +5,7 @@ import { errorMessage } from '@/errors';
 import { END_LABELS } from '@/history/history.models';
 import { RideStatsGrid } from '@/history/RideStats';
 import { useCompletedWorkoutOfRecording } from '@/history/useHistory';
+import { RideUpload } from '@/intervals/RideUpload';
 import { Page } from '@/layout';
 import { formatDateTime, useDateFormat } from '@/profile';
 import { RecordingChart } from './RecordingChart';
@@ -44,9 +45,12 @@ export const RideSummary = ({
       )}
       {ride && (
         <Stack gap={8}>
-          <Text color="fg.muted">
-            {END_LABELS[ride.end]} · {formatDateTime(new Date(ride.startedAt), dateFormat)}
-          </Text>
+          <Stack gap={2}>
+            <Text color="fg.muted">
+              {END_LABELS[ride.end]} · {formatDateTime(new Date(ride.startedAt), dateFormat)}
+            </Text>
+            <RideUpload ride={ride} />
+          </Stack>
           <RideStatsGrid ride={ride} />
           <RecordingChart series={ride.series} />
         </Stack>

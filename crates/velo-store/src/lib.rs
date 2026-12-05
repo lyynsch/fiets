@@ -5,6 +5,7 @@ mod codec;
 mod completed_workouts;
 mod database;
 pub mod error;
+pub mod intervals;
 pub mod last_devices;
 pub mod planned_workouts;
 pub mod recording_journal;
@@ -25,6 +26,7 @@ use uuid::Uuid;
 
 use database::Database;
 use error::{ErrorSink, StoreError};
+use intervals::IntervalsLinks;
 use last_devices::LastDevices;
 use planned_workouts::PlannedWorkouts;
 use recording_journal::WorkoutJournal;
@@ -53,6 +55,8 @@ pub struct Store {
     pub recovery: Recovery,
     /** The devices to connect again at startup */
     pub last_devices: LastDevices,
+    /** The intervals.icu account, the plans' links to it and the rides to upload */
+    pub intervals: IntervalsLinks,
 }
 
 impl Store {
@@ -96,6 +100,7 @@ impl Store {
             journal: WorkoutJournal::new(database.clone(), run_id.clone()),
             recovery: Recovery::new(database.clone(), run_id),
             last_devices: LastDevices::new(database.clone()),
+            intervals: IntervalsLinks::new(database.clone()),
             database,
         }
     }

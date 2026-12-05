@@ -1,0 +1,31 @@
+[package]
+name = "velo-intervals"
+version = "0.0.0"
+description = "intervals.icu: signing in (OAuth), the calendar's planned workouts, uploading rides"
+edition = "2021"
+publish = false
+
+[dependencies]
+async-trait = "0.1.77"
+base64 = "0.22.1"
+chrono = "0.4.31"
+log = "0.4.20"
+# rustls rather than the platform's TLS, so every platform (mobile too) builds the same way.
+reqwest = { version = "0.12.15", default-features = false, features = ["json", "multipart", "rustls-tls"] }
+serde = { version = "1.0.11", features = ["derive"] }
+serde_json = "1.0.2"
+sha2 = "0.10.8"
+thiserror = "2.0.12"
+tokio = { version = "1.35.0", features = ["full"] }
+# The PKCE verifier and the OAuth state: random, from the OS.
+uuid = { version = "1.6.1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1.35.0", features = ["test-util"] }
+
+[features]
+# FakeIntervals in `testing`, for the app's tests.
+testing = []
+
+[lints]
+workspace = true

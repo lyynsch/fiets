@@ -30,6 +30,8 @@ pub struct CompletedWorkout {
     /** The library workout's name, None once it is deleted */
     pub workout_name: Option<String>,
     pub links: RideLinks,
+    /** Its upload to intervals.icu, None if it was never meant to go there */
+    pub upload: Option<UploadState>,
     pub record: WorkoutRecord,
 }
 
@@ -60,15 +62,63 @@ pub struct HistoryEntry {
     pub elapsed_ms: u64,
     pub paused_ms: u64,
     pub links: RideLinks,
+    /** Its upload to intervals.icu, None if it was never meant to go there */
+    pub upload: Option<UploadState>,
+}
+
+/**
+ * Where a completed workout's upload to intervals.icu stands.
+ */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadState {
+    pub status: UploadStatus,
+    /** intervals.icu's id of the activity, once uploaded (if it said) */
+    pub activity_id: Option<String>,
+    /** Why the last attempt failed */
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadStatus {
+    /** Waiting for its turn, or to try again */
+    Pending,
+    Uploaded,
+    /** intervals.icu refused it; it is tried again only when the rider asks */
+    Failed,
+}
+
+impl UploadStatus {
+    /** The `status` column's value, which never changes */
+    pub(crate) fn column(self) -> &'static str {
+        match self {
+            UploadStatus::Pending => "pending",
+            UploadStatus::Uploaded => "uploaded",
+            UploadStatus::Failed => "failed",
+        }
+    }
+
+    pub(crate) fn from_column(value: &str) -> Option<UploadStatus> {
+        match value {
+            "pending" => Some(UploadStatus::Pending),
+            "uploaded" => Some(UploadStatus::Uploaded),
+            "failed" => Some(UploadStatus::Failed),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) const ENTRY_COLUMNS: &str = "c.id, w.name, c.started_at, c.ended_at, c.status,
-     c.elapsed_ms, c.paused_ms, c.workout_id, c.planned_workout_id";
-/** A completed workout `c` with its library workout `w`, if it is still there */
+     c.elapsed_ms, c.paused_ms, c.workout_id, c.planned_workout_id, u.status, u.activity_id,
+     u.error";
+/**
+ * A completed workout `c` with its library workout `w`, if it is still there, and its upload
+ * `u`, if it has one
+ */
 pub(crate) const WITH_WORKOUT: &str =
-    "completed_workouts c LEFT JOIN workouts w ON w.id = c.workout_id";
-const STORED_COLUMNS: &str =
-    "c.id, w.name, c.workout_id, c.planned_workout_id, c.format_version, c.data";
+    "completed_workouts c LEFT JOIN workouts w ON w.id = c.workout_id
+     LEFT JOIN intervals_uploads u ON u.completed_workout_id = c.id";
+const STORED_COLUMNS: &str = "c.id, w.name, c.workout_id, c.planned_workout_id, c.format_version,
+     c.data, u.status, u.activity_id, u.error";
 
 impl WorkoutHistory {
     pub(crate) fn new(database: Database) -> WorkoutHistory {
@@ -171,8 +221,11 @@ impl WorkoutHistory {
     }
 }
 
-/** `STORED_COLUMNS`: a completed workout's id, its workout's name, links, format and data */
-type StoredRecord = (i64, Option<String>, RideLinks, u32, String);
+/**
+ * `STORED_COLUMNS`: a completed workout's id, its workout's name, links, format, data and
+ * upload
+ */
+type StoredRecord = (i64, Option<String>, RideLinks, u32, String, Option<UploadState>);
 
 fn stored_from_row(row: &Row<'_>) -> rusqlite::Result<StoredRecord> {
     Ok((
@@ -181,16 +234,18 @@ fn stored_from_row(row: &Row<'_>) -> rusqlite::Result<StoredRecord> {
         links_from_row(row, 2)?,
         row.get(4)?,
         row.get(5)?,
+        upload_from_row(row, 6)?,
     ))
 }
 
 fn decode(
-    (id, workout_name, links, format_version, data): StoredRecord,
+    (id, workout_name, links, format_version, data, upload): StoredRecord,
 ) -> Result<CompletedWorkout, StoreError> {
     Ok(CompletedWorkout {
         id: CompletedWorkoutId(id),
         workout_name,
         links,
+        upload,
         record: CompletedWorkoutCodec::decode(format_version, &data)?,
     })
 }
@@ -227,7 +282,21 @@ pub(crate) fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
         elapsed_ms: u64::try_from(row.get::<_, i64>(5)?).unwrap_or_default(),
         paused_ms: u64::try_from(row.get::<_, i64>(6)?).unwrap_or_default(),
         links: links_from_row(row, 7)?,
+        upload: upload_from_row(row, 9)?,
     })
+}
+
+/** The upload's status at `first`, its activity id and error after it */
+fn upload_from_row(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<UploadState>> {
+    let status: Option<String> = row.get(first)?;
+    Ok(status
+        .as_deref()
+        .and_then(UploadStatus::from_column)
+        .map(|status| UploadState {
+            status,
+            activity_id: row.get(first + 1).ok().flatten(),
+            error: row.get(first + 2).ok().flatten(),
+        }))
 }
 
 #[cfg(test)]
@@ -264,6 +333,7 @@ mod tests {
                 elapsed_ms: 3_000,
                 paused_ms: 1_000,
                 links: RideLinks::default(),
+                upload: None,
             }
         );
     }

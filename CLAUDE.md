@@ -4,22 +4,26 @@ Desktop app (Tauri v2) for controlling smart bike trainers over Bluetooth LE. It
 trainer via the **Fitness Machine Service (FMS)** and, beside it, to a heart rate monitor via the
 **Heart Rate Service (HRS)**, streams ride data (power, cadence, speed) and the heart rate to the
 UI, and runs structured workouts (Zwift `.zwo`-style XML, see `assets/workouts/sample.xml`) by
-setting target power block by block.
+setting target power block by block. Connected to **intervals.icu** (OAuth), it uploads the
+rides and keeps the planned workouts in step with its calendar, both ways.
 
-- Backend: Rust in `src-tauri/` (the Tauri app) and three Tauri-free crates in `crates/`:
+- Backend: Rust in `src-tauri/` (the Tauri app) and four Tauri-free crates in `crates/`:
   `velo-ftms` (FTMS and Heart Rate Service over `btleplug`), `velo-workout` (`roxmltree` parser, plan,
-  runner) and `velo-store` (the local SQLite database over `rusqlite`, see the Database
-  section of `docs/ARCHITECTURE.md`). `tokio` async throughout.
+  runner), `velo-store` (the local SQLite database over `rusqlite`, see the Database
+  section of `docs/ARCHITECTURE.md`) and `velo-intervals` (intervals.icu over `reqwest`: OAuth,
+  the calendar, uploads, the sync rules). `tokio` async throughout.
 - Frontend: React 18 + TypeScript + Vite in `src/`, Chakra UI v3, TanStack Query, React Router 6
 - Mobile is planned (`#[cfg_attr(mobile, tauri::mobile_entry_point)]` is already in `lib.rs`)
 
 ## Commands
 
 Run everything from the repo root. The root `Cargo.toml` is a workspace (`src-tauri`,
-`crates/velo-ftms`, `crates/velo-store`, `crates/velo-workout`) that also holds the shared clippy
+`crates/velo-ftms`, `crates/velo-intervals`, `crates/velo-store`, `crates/velo-workout`) that also holds the shared clippy
 lints and the profiles (keep `panic = "unwind"`), so `target/` and `clippy.toml` live at the root.
-`cargo test -p velo-ftms`, `-p velo-store` or `-p velo-workout` builds and tests that crate
-without Tauri.
+`cargo test -p velo-ftms`, `-p velo-intervals`, `-p velo-store` or `-p velo-workout` builds and
+tests that crate without Tauri. Connecting to intervals.icu needs Velo's OAuth client id at build
+time: `VELO_INTERVALS_CLIENT_ID=<id> npm run tauri dev` (without it the profile says the build
+can't connect).
 
 | Task | Command |
 |---|---|
@@ -62,6 +66,12 @@ src-tauri/src/
                    stop_running_workout), shutdown.rs (shutdown: closes the device slots, waits up
                    to 2 s for a connect in progress and for the recordings, then hands the
                    records still unsaved to a RecordFallback: Recovery in the app), testing.rs (the tests' FakeConnector and helpers)),
+                   intervals/ (IntervalsService: connect (OAuth in the browser, token in the OS
+                   keychain: vault.rs), status watch, the loop: uploads every minute, plans every
+                   30 min and soon after a plan or library change or a ride's end;
+                   plan_sync.rs (sync_plans: deletes, list, reconcile, run the actions;
+                   LocalDays: unix ms <-> the rider's day), uploads.rs (upload_due: queue, FIT,
+                   retry with backoff); Tauri-free, tested against FakeIntervals),
                    pending_errors.rs (PendingAppErrors: the APP_ERRORs held until the
                    frontend listens and takes them), reconnects.rs (Reconnects: the reconnect
                    at startup per kind, searching or gave up, a watch for RECONNECT_STATUS;
@@ -70,13 +80,15 @@ src-tauri/src/
                    begin_change/close: what the exit waits for),
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECONNECT_STATUS,
-                   RECORDING_UPDATE)
+                   RECORDING_UPDATE, INTERVALS_STATUS)
   commands/        #[tauri::command]s: app_errors.rs (take_pending_app_errors), library.rs
                    (import/create/update/list/get/rename/select/delete_workout), plan.rs (plan_workout,
                    list/reschedule/delete/select_planned_workout, set_planned_workout_note),
                    history.rs (list/get/find/delete_completed_workout; find: by a live
                    recording's id, None until it is saved), profile.rs
-                   (get/save_user_profile), device.rs (Bluetooth status, scan, connect, which also
+                   (get/save_user_profile), intervals.rs (get_intervals_status,
+                   connect/cancel_connect/disconnect_intervals, sync_intervals,
+                   upload_completed_workout), device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor,
                    get_devices_in_use: both slots' devices, connected or reconnecting,
                    get_reconnect_status, stop_reconnecting), trainer.rs (POC set_target_power), workout.rs
@@ -94,7 +106,9 @@ src-tauri/src/
                    (PlannedWorkoutDto with its rides), history.rs
                    (CompletedWorkoutSummary with the workout and plan ids, Detail with
                    RideStatsDto and the series as in the live recording),
-                   profile.rs (UserProfile with the weight in kg, the date format and the weight unit)
+                   profile.rs (UserProfile with the weight in kg, the date format and the weight unit),
+                   intervals.rs (IntervalsStatusDto); a ride's UploadDto in history.rs and a
+                   plan's intervalsEventId in plan.rs
   bluetooth/       BLE discovery/connection (DeviceContext), adapter_state.rs (BluetoothStatus
                    on/off/unknown/unavailable/unauthorized, followed by a DeviceContext task
                    that also restarts the scan when Bluetooth comes back on),
@@ -134,12 +148,21 @@ crates/
                    helpers; the Heart Rate Service: heart_rate.rs (measurement parser),
                    HeartRateService (heart_rate_service.rs, on a GattLink like the FMS);
                    testing.rs fakes (feature `testing`)
+  velo-intervals/  api.rs (IntervalsApi: list/get/create/update/delete planned events, upload an
+                   activity, revoke; PlannedEvent with its .zwo, EventChanges, fingerprint),
+                   client.rs (IntervalsClient over HTTPS, the only code that knows intervals.icu's
+                   JSON), oauth.rs (SignIn: PKCE, the authorize URL, a 127.0.0.1 listener for the
+                   browser's answer, the code exchange), sync.rs (reconcile: plans and events ->
+                   SyncActions; intervals.icu wins a conflict), error.rs (IntervalsError,
+                   is_transient); testing.rs FakeIntervals (feature `testing`)
   velo-workout/    target.rs (Target, TargetSink), WorkoutParser (a file's text -> Workout
                    { name, blocks }; a Block has optional cadence targets, Repeat is a repeat
                    group; rejects powers that aren't finite numbers),
                    validation.rs (validate_blocks: the rules for a workout from the editor),
                    WorkoutPlan (blocks -> target segments with their cadence at absolute
-                   offsets, repeat groups unrolled),
+                   offsets, repeat groups unrolled; same_targets: two workouts however written),
+                   zwo.rs (to_zwo: a workout as .zwo, which the parser reads back), fit.rs
+                   (encode_activity: a WorkoutRecord as a FIT activity file),
                    intensity.rs (Intensity: W added to each power target or a % of it),
                    stats.rs (RideStats::of a WorkoutRecord: distance, average/max/normalized
                    power, IF, TSS, kJ, heart rate, cadence; per second of workout time, a value
@@ -186,6 +209,11 @@ crates/
                    time range, get, reschedule, set_note, delete; each plan with its rides),
                    last_devices.rs (LastDevices: the device id last connected per DeviceRole,
                    get, remember, forget),
+                   intervals.rs (IntervalsLinks: the account (kept while disconnected, another
+                   athlete unlinks everything), each plan's event and what they last agreed on
+                   (synced_*), pull (an event into a plan, its workout plan_only: outside the
+                   library), the events of plans deleted in Velo, the upload queue
+                   (intervals_uploads: queue_new_rides since connecting, due, retry, failed)),
                    workout_history.rs (WorkoutHistory: the history's read model: list and
                    list_between a time range (from the columns and the library workout's
                    name, latest first), get, find, delete (never a recording one); RideLinks:
@@ -256,8 +284,12 @@ src/
                    numbers in cards by group (rideStats.models.ts), in the calendar and the
                    summary). Ride again is
                    /workout?workout=<id>. A change to either reloads both
+  intervals/       IntervalsConnection (the profile's card: connect, account, last sync, sync now,
+                   disconnect), RideUpload (a ride's upload: open, upload, try again; in the
+                   calendar's ride and the summary), useIntervals (useFollowIntervals in App.tsx:
+                   INTERVALS_STATUS into the query cache, a new revision reloads plans and history)
   profile/         ProfilePage: read-only rows, one field edited at a time and saved alone (name,
-                   weight, FTP, date format, weight unit), useUserProfile; useDateFormat +
+                   weight, FTP, date format, weight unit), the intervals.icu card, useUserProfile; useDateFormat +
                    formatDate/formatDateTime (profile.models.ts): how every date is written
   theme.ts         the Chakra system the provider uses: our color scales (each built around one
                    picked main color; orange and teal take black text) and the font, Plus
@@ -281,7 +313,7 @@ and leaves orchestration across services (connecting, setting up or replacing th
 `Trainer` (set by `connect_to_device`, the only record of the connected trainer) and
 `HeartRateMonitor` (set by `connect_to_heart_rate_monitor`, the same for the monitor).
 The store's repositories (`WorkoutLibrary`, `UserProfiles`, `WorkoutHistory`, `Recovery`,
-`LastDevices`, `PlannedWorkouts`; the
+`LastDevices`, `PlannedWorkouts`, `IntervalsLinks` (in `IntervalsService`); the
 `WorkoutJournal` is `Recordings`') need no slot: they are always managed, and while
 the database can't be opened their calls fail with `StoreError::Unavailable`
 (`AppError::Storage`, kind `storage`) and try again.
@@ -295,7 +327,8 @@ receive `ipc/` types, never a domain type as it is;
 only `ipc/` (and `AppError`) uses serde. The crates in
 `crates/` can't see the app crate at all, and the same script checks they don't depend on
 Tauri, that only `velo-store` uses `rusqlite`, that `velo-ftms` and `velo-workout` don't use
-serde, and that `velo-store` doesn't use `velo-ftms`.
+serde, that `velo-store` doesn't use `velo-ftms`, and that `velo-intervals` uses none of the
+other crates and is the only one that uses `reqwest`.
 
 ## Current state / gotchas
 

@@ -20,6 +20,8 @@ pub struct PlannedWorkoutDto {
     pub note: Option<String>,
     /** Unix ms */
     pub created_at: i64,
+    /** The planned workout on intervals.icu it is kept in step with */
+    pub intervals_event_id: Option<i64>,
     /** The earliest first */
     pub rides: Vec<CompletedWorkoutSummary>,
 }
@@ -33,6 +35,7 @@ impl From<PlannedWorkout> for PlannedWorkoutDto {
             workout_name: plan.workout_name,
             note: plan.note,
             created_at: plan.created_at,
+            intervals_event_id: plan.intervals_event_id,
             rides: plan
                 .rides
                 .into_iter()
@@ -60,6 +63,7 @@ mod tests {
             workout_name: Some("Sweet spot".into()),
             note: Some("easy legs".into()),
             created_at: 1_761_475_200_000,
+            intervals_event_id: Some(42),
             rides: vec![HistoryEntry {
                 id: CompletedWorkoutId(5),
                 workout_name: Some("Sweet spot".into()),
@@ -72,6 +76,7 @@ mod tests {
                     workout_id: Some(WorkoutId(3)),
                     planned_workout_id: Some(PlannedWorkoutId(2)),
                 },
+                upload: None,
             }],
         });
 
@@ -86,6 +91,7 @@ mod tests {
                 "workoutName": "Sweet spot",
                 "note": "easy legs",
                 "createdAt": 1_761_475_200_000_i64,
+                "intervalsEventId": 42,
                 "rides": [json["rides"][0].clone()],
             })
         );
@@ -101,6 +107,7 @@ mod tests {
             workout_name: None,
             note: None,
             created_at: 0,
+            intervals_event_id: None,
             rides: vec![],
         });
 

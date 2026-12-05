@@ -35,13 +35,16 @@ pub struct PlannedWorkout {
     pub note: Option<String>,
     /** Unix ms */
     pub created_at: i64,
+    /** The planned workout on intervals.icu it is kept in step with */
+    pub intervals_event_id: Option<i64>,
     /** The completed workouts ridden for it, the earliest first */
     pub rides: Vec<HistoryEntry>,
 }
 
-const PLAN_COLUMNS: &str = "p.id, p.planned_for, p.workout_id, w.name, p.note, p.created_at";
+pub(crate) const PLAN_COLUMNS: &str =
+    "p.id, p.planned_for, p.workout_id, w.name, p.note, p.created_at, p.intervals_event_id";
 /** A plan `p` with its library workout `w`, if it is still there */
-const WITH_PLAN_WORKOUT: &str = "planned_workouts p LEFT JOIN workouts w ON w.id = p.workout_id";
+pub(crate) const WITH_PLAN_WORKOUT: &str = "planned_workouts p LEFT JOIN workouts w ON w.id = p.workout_id";
 
 impl PlannedWorkouts {
     pub(crate) fn new(database: Database) -> PlannedWorkouts {
@@ -161,21 +164,44 @@ impl PlannedWorkouts {
     }
 
     /**
-     * Removes the plan. The completed workouts ridden for it stay in the history. Deleting a
-     * plan that is already gone does nothing.
+     * Removes the plan. The completed workouts ridden for it stay in the history. A plan kept
+     * in step with intervals.icu leaves its event to be deleted there too. Deleting a plan
+     * that is already gone does nothing.
      */
     pub async fn delete(&self, id: PlannedWorkoutId) -> Result<(), StoreError> {
         self.database
             .write(RetryPolicy::Interactive, move |tx| {
+                tx.execute(
+                    "INSERT INTO intervals_deleted_events (event_id)
+                     SELECT intervals_event_id FROM planned_workouts
+                     WHERE id = ?1 AND intervals_event_id IS NOT NULL
+                     ON CONFLICT DO NOTHING",
+                    [id.0],
+                )?;
                 tx.execute("DELETE FROM planned_workouts WHERE id = ?1", [id.0])?;
+                remove_unused_plan_workouts(tx)?;
                 Ok(())
             })
             .await
     }
 }
 
+/**
+ * Removes the workouts that came with plans from intervals.icu once neither a plan nor a
+ * completed workout uses them.
+ */
+pub(crate) fn remove_unused_plan_workouts(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute(
+        "DELETE FROM workouts WHERE plan_only = 1
+           AND NOT EXISTS (SELECT 1 FROM planned_workouts p WHERE p.workout_id = workouts.id)
+           AND NOT EXISTS (SELECT 1 FROM completed_workouts c WHERE c.workout_id = workouts.id)",
+        [],
+    )?;
+    Ok(())
+}
+
 /** The plan `id` with its rides, in the job's transaction */
-fn find(tx: &Transaction<'_>, id: PlannedWorkoutId) -> Result<PlannedWorkout, StoreError> {
+pub(crate) fn find(tx: &Transaction<'_>, id: PlannedWorkoutId) -> Result<PlannedWorkout, StoreError> {
     let plan = tx
         .query_row(
             &format!("SELECT {PLAN_COLUMNS} FROM {WITH_PLAN_WORKOUT} WHERE p.id = ?1"),
@@ -231,6 +257,7 @@ fn plan_from_row(row: &Row<'_>) -> rusqlite::Result<PlannedWorkout> {
         workout_name: row.get(3)?,
         note: row.get(4)?,
         created_at: row.get(5)?,
+        intervals_event_id: row.get(6)?,
         rides: vec![],
     })
 }
@@ -246,11 +273,9 @@ fn clean_note(note: Option<&str>) -> Option<String> {
 mod tests {
     use velo_workout::record::RecordEnd;
     use velo_workout::recorder::{JournalHeader, RecordingJournal as _};
-    use velo_workout::workout_parser::Workout;
 
     use super::*;
     use crate::test_support::*;
-    use crate::Store;
 
     // Real SQLite in a temp dir, in real time (see database.rs).
 
@@ -430,19 +455,6 @@ mod tests {
 
         assert_eq!(renamed.workout_name.as_deref(), Some("Over-unders"));
         assert_eq!((deleted.workout_id, deleted.workout_name), (None, None));
-    }
-
-    async fn library_workout(store: &Store, name: &str) -> WorkoutId {
-        let workout = Workout {
-            name: name.into(),
-            blocks: vec![],
-        };
-        store
-            .library
-            .import(name.as_bytes(), &workout)
-            .await
-            .unwrap()
-            .id
     }
 
     fn ridden_for(plan: PlannedWorkoutId, started_at: i64) -> JournalHeader {

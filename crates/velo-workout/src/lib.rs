@@ -1,3 +1,4 @@
+pub mod fit;
 pub mod intensity;
 pub mod plan;
 pub mod record;
@@ -9,3 +10,4 @@ pub mod target;
 pub mod testing;
 pub mod validation;
 pub mod workout_parser;
+pub mod zwo;

@@ -3,7 +3,7 @@ use velo_store::planned_workouts::{PlannedWorkoutId, PlannedWorkouts};
 use velo_store::workout_library::{WorkoutId, WorkoutLibrary};
 
 use crate::{
-    app::{error::AppResult, session},
+    app::{error::AppResult, intervals::IntervalsService, session},
     ipc::{library::SelectedWorkout, plan::PlannedWorkoutDto},
     ride::workout::WorkoutState,
 };
@@ -17,10 +17,12 @@ pub async fn plan_workout(
     planned_for: i64,
     note: Option<String>,
     plans: State<'_, PlannedWorkouts>,
+    intervals: State<'_, IntervalsService>,
 ) -> AppResult<PlannedWorkoutDto> {
     let plan = plans
         .plan(WorkoutId(workout_id), planned_for, note.as_deref())
         .await?;
+    intervals.sync_soon();
     Ok(plan.into())
 }
 
@@ -46,8 +48,10 @@ pub async fn reschedule_planned_workout(
     id: i64,
     planned_for: i64,
     plans: State<'_, PlannedWorkouts>,
+    intervals: State<'_, IntervalsService>,
 ) -> AppResult<PlannedWorkoutDto> {
     let plan = plans.reschedule(PlannedWorkoutId(id), planned_for).await?;
+    intervals.sync_soon();
     Ok(plan.into())
 }
 
@@ -67,11 +71,17 @@ pub async fn set_planned_workout_note(
 }
 
 /**
- * Removes a plan. The completed workouts ridden for it stay in the history.
+ * Removes a plan. The completed workouts ridden for it stay in the history. A plan from or on
+ * intervals.icu is deleted there too.
  */
 #[tauri::command(async)]
-pub async fn delete_planned_workout(id: i64, plans: State<'_, PlannedWorkouts>) -> AppResult<()> {
+pub async fn delete_planned_workout(
+    id: i64,
+    plans: State<'_, PlannedWorkouts>,
+    intervals: State<'_, IntervalsService>,
+) -> AppResult<()> {
     plans.delete(PlannedWorkoutId(id)).await?;
+    intervals.sync_soon();
     Ok(())
 }
 
