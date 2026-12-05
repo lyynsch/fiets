@@ -42,7 +42,7 @@ those are documented in the code. Known bugs and spec deviations are in
 
 ## Structure
 
-The repository root is a Cargo workspace: the Tauri app crate (`src-tauri/`) and three
+The repository root is a Cargo workspace: the Tauri app crate (`src-tauri/`) and four
 Tauri-free library crates.
 
 | Crate | Responsibility | Knows about |
@@ -62,6 +62,62 @@ The app crate is layered:
 | Domain | `ride/`, `bluetooth/` | the connected devices, their data, targets, the running workout and its recording |
 | Crates | `crates/` | protocol, workout logic, storage |
 
+How the parts connect (an arrow points from a part to what it uses or sends to):
+
+```mermaid
+flowchart TB
+  ui["React UI (src/)"]
+
+  subgraph app["src-tauri: app layer, the only code that uses Tauri"]
+    commands["commands/ + ipc/<br/>commands and wire types"]
+    emitters["app/emitters.rs<br/>channels → events"]
+    session["app/session/<br/>connect, reconnect,<br/>workouts, shutdown"]
+    intervalsService["app/intervals/<br/>IntervalsService"]
+  end
+
+  subgraph domain["src-tauri: domain"]
+    bluetooth["bluetooth/<br/>adapter, discovery"]
+    trainer["ride/ Trainer<br/>data, control, target writer"]
+    hrm["ride/ HeartRateMonitor"]
+    measurements(["measurements<br/>broadcast"])
+    workoutState["ride/ WorkoutState<br/>+ Recordings"]
+  end
+
+  subgraph crates["crates/, no Tauri"]
+    ftms["fliets-ftms<br/>FTMS, Heart Rate Service"]
+    workout["fliets-workout<br/>parser, runner, recorder"]
+    store["fliets-store<br/>SQLite"]
+    intervals["fliets-intervals<br/>OAuth, sync, uploads"]
+  end
+
+  devices[("trainer and<br/>heart rate strap")]
+  icu[("intervals.icu")]
+
+  ui -- invoke --> commands
+  emitters -- events --> ui
+  commands --> session
+  commands --> intervalsService
+  commands --> store
+  session --> bluetooth
+  session --> trainer
+  session --> hrm
+  session --> workoutState
+  domain -. channels .-> emitters
+  trainer --> measurements
+  hrm --> measurements
+  measurements --> workoutState
+  workoutState -- targets --> trainer
+  workoutState --> workout
+  workoutState -- journal --> store
+  intervalsService --> intervals
+  intervalsService --> store
+  bluetooth --> ftms
+  trainer --> ftms
+  hrm --> ftms
+  ftms --> devices
+  intervals --> icu
+```
+
 ### Dependency rules
 
 - Imports point down. Nothing below the app layer imports the app layer or uses Tauri.
@@ -69,6 +125,8 @@ The app crate is layered:
   The domain has no serde, so renaming a domain type never changes the IPC contract.
 - The crates can't see the app crate. `fliets-ftms` and `fliets-workout` don't know each other,
   `fliets-store` doesn't know `fliets-ftms`, and only `fliets-store` uses `rusqlite`.
+- `fliets-intervals` knows none of the other crates and is the only one that uses `reqwest`:
+  workouts reach it as .zwo text and rides as FIT bytes, which the app crate converts.
 - The compiler enforces what it can; `devtools/verify_backend.sh` checks the rest with greps.
 
 ## Communication
@@ -256,7 +314,8 @@ the uploads, and the frontend reloads them.
 ## Database
 
 One SQLite file in the app data folder keeps the workout library, the rider's profile, the
-planned and the completed workouts (a separate file in debug builds). A database problem never panics or exits
+planned and the completed workouts, the devices last connected, and the links to intervals.icu
+with the upload queue (a separate file in debug builds). A database problem never panics or exits
 the app and never holds up a workout: the error is reported, the ride goes on, and the call is
 repeated.
 
@@ -300,9 +359,9 @@ What survives a failure:
 
 ## Testability
 
-- The domain and the protocol code are generic over small traits at the hardware boundary (a
-  GATT peripheral, a device connector, an adapter's event source, a control point transport,
-  a target sink, a recording journal). The app uses the real implementation; tests use fakes
+- The domain and the protocol code are generic over small traits at the hardware and network
+  boundaries (a GATT peripheral, a device connector, an adapter's event source, a control point
+  transport, a target sink, a recording journal, the intervals.icu API, the token vault). The app uses the real implementation; tests use fakes
   from each crate's `testing` module, behind a `testing` feature.
 - Time-dependent logic (backoff, the runner's clock, the recorder's flushes) runs on tokio
   time, so tests pause and advance it. The database is tested against real SQLite files in

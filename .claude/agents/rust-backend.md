@@ -18,12 +18,15 @@ While working:
 - Follow the existing module layout and its layers (`.claude/rules/rust.md`, "Layers"): commands
   in `commands/<area>.rs`, wire types in `ipc/`, app state, channels, emitters and
   orchestration in `app/`, and no Tauri in `bluetooth/`, `ride/` or the `crates/`
-  (`fliets-ftms`, `fliets-workout`). Run
+  (`fliets-ftms`, `fliets-workout`, `fliets-store`, `fliets-intervals`). Run
   `devtools/verify_backend.sh`, which checks the layering.
 - When a command or event payload changes, list exactly what the frontend must change (command
   name, argument keys in camelCase, payload shape). The caller needs this to update TS.
 - Don't add crates without saying why. Prefer what's already in `Cargo.toml`.
-- Add unit tests for pure logic (byte parsing, workout parsing, power calculations).
+- Add unit tests for pure logic (byte parsing, workout parsing, power calculations). Test
+  against the existing fakes (`SimulatedTrainer`, `FakePeripheral`, `MemoryJournal`,
+  `FakeIntervals`, the session's `FakeConnector`) instead of writing new ones; the database
+  is tested against real SQLite files in a temp dir.
 
 Verify before reporting back:
 - `cargo check` must pass. Run `cargo clippy` and fix warnings in code you touched.

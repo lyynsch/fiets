@@ -152,7 +152,7 @@ Why it is built this way, and what it protects against: the Database section of
   before the next check is taken for the old one. Subscriptions and control are then stale:
   Indoor Bike Data stops until the next link change, and the next command gets Control Not
   Permitted and requests control again. The adapter's `DeviceDisconnected`/`DeviceConnected`
-  events (central event loop, task 5) would catch it.
+  events (the central event loop) would catch it.
 - **A connect that takes longer than the exit waits can leave its link up.** `session::shutdown`
   closes both device slots and waits up to 2 s (`CONNECTS_LIMIT`) for a connect in progress,
   which then shuts its device down (Reset for a trainer) instead of setting it. One that takes

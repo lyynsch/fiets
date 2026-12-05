@@ -3,6 +3,9 @@ name = "fliets-workout"
 version = "0.0.0"
 description = "Workout files, plans and the runner that sets targets block by block"
 edition = "2021"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
 
 [dependencies]

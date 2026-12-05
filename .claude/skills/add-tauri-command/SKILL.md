@@ -11,7 +11,8 @@ compile error.
 ## Rust
 
 1. **Write the command** in `src-tauri/src/commands/<area>.rs` (`device`, `trainer`, `workout`,
-   or a new file listed in `commands/mod.rs`). Commands are the app layer: `bluetooth/`,
+   `library`, `plan`, `history`, `profile`, `intervals`, `app_errors`, or a new file listed in
+   `commands/mod.rs`). Commands are the app layer: `bluetooth/`,
    `ride/` and the `crates/` must not use Tauri (`devtools/verify_backend.sh` checks it):
    ```rust
    /**
@@ -26,8 +27,11 @@ compile error.
      error enum needs a `#[from]` variant + `kind()` arm, and the kind in `src/errors.ts`.
    - If it needs a service, take `State<'_, T>`. Services that can be missing (Bluetooth,
      the trainer) are `Slot<T>`s (`app/state.rs`): `slot.get().await.ok_or(AppError::NoTrainer)?`.
+   - The store's repositories (`WorkoutLibrary`, `PlannedWorkouts`, `WorkoutHistory`, ...) are
+     always managed, no slot: take `State<'_, WorkoutLibrary>` and let `StoreError` convert.
    - Keep it thin. Logic that combines several services (setting up or replacing the trainer)
-     goes in `app/session/` (`devices.rs`, `workouts.rs` or `shutdown.rs`).
+     goes in `app/session/` (`devices.rs`, `last_devices.rs`, `workouts.rs` or `shutdown.rs`);
+     intervals.icu's in `app/intervals/`.
 2. **Argument and return types** go in `src-tauri/src/ipc/<area>.rs`, the only code that uses
    serde: derive `Serialize` (or `Deserialize`, for an argument) with
    `#[serde(rename_all = "camelCase")]`, and convert from the domain type with an explicit
@@ -36,9 +40,12 @@ compile error.
 4. **Manage any new state** in `.setup(...)` in `lib.rs` (`app.manage(...)`), never from a
    command: a second `manage` for the same type is silently ignored. Use a `Slot<T>` if it can
    be missing or replaced at runtime.
-5. **Events instead of commands?** For streaming data, add a constant to `app/events.rs`, a
-   channel struct and its receiver to `app/channels.rs` (`manage_channels`), and an emitter
-   task to `spawn_emitters` in `app/emitters.rs` (see `RIDE_DATA`).
+5. **Events instead of commands?** Add a constant to `app/events.rs` and an emitter task in
+   `app/emitters.rs`. For a stream or messages, add a channel struct and its receiver to
+   `app/channels.rs` (`manage_channels`) and the task to `spawn_emitters` (see `RIDE_DATA`).
+   For a state that changes (see `BLUETOOTH_STATUS`, `RECONNECT_STATUS`, `INTERVALS_STATUS`),
+   use a `watch` and add a `get_...` command too: the frontend reads the current value on
+   mount and follows the event after that, since an event sent before it listens is lost.
 6. **Plugin APIs** (fs, dialog, shell) used from JS need a permission in
    `src-tauri/capabilities/migrated.json`. Plain custom commands don't.
 7. `cargo check && cargo clippy`

@@ -1,6 +1,7 @@
 # Tauri + React Best Practices Guide (2025-2026)
 
-A long-form companion to the `CLAUDE.md` templates in this repo. Each rule there has a one-line summary; this document explains **why**, shows **alternatives**, and flags **gotchas**. Read it once when onboarding to the stack; reach for individual sections when you hit a problem.
+General background on the stack, not specific to Fliets: where it and the project differ,
+`CLAUDE.md` and `.claude/rules/` win. A long-form companion to the `CLAUDE.md` templates in this repo. Each rule there has a one-line summary; this document explains **why**, shows **alternatives**, and flags **gotchas**. Read it once when onboarding to the stack; reach for individual sections when you hit a problem.
 
 This guide targets **Tauri v2** (stable since October 2024), **React 18/19**, **TypeScript 5**, and **stable Rust**. Tauri v1 guidance is not compatible with this document — the security model and IPC were rewritten.
 
