@@ -1,4 +1,4 @@
-# Fliets
+# Fiets
 
 Desktop app (Tauri v2) for controlling smart bike trainers over Bluetooth LE. It connects to a
 trainer via the **Fitness Machine Service (FMS)** and, beside it, to a heart rate monitor via the
@@ -8,9 +8,9 @@ setting target power block by block. Connected to **intervals.icu** (OAuth), it 
 rides and keeps the planned workouts in step with its calendar, both ways.
 
 - Backend: Rust in `src-tauri/` (the Tauri app) and four Tauri-free crates in `crates/`:
-  `fliets-ftms` (FTMS and Heart Rate Service over `btleplug`), `fliets-workout` (`roxmltree` parser, plan,
-  runner), `fliets-store` (the local SQLite database over `rusqlite`, see the Database
-  section of `docs/ARCHITECTURE.md`) and `fliets-intervals` (intervals.icu over `reqwest`: OAuth,
+  `fiets-ftms` (FTMS and Heart Rate Service over `btleplug`), `fiets-workout` (`roxmltree` parser, plan,
+  runner), `fiets-store` (the local SQLite database over `rusqlite`, see the Database
+  section of `docs/ARCHITECTURE.md`) and `fiets-intervals` (intervals.icu over `reqwest`: OAuth,
   the calendar, uploads, the sync rules). `tokio` async throughout.
 - Frontend: React 18 + TypeScript + Vite in `src/`, Chakra UI v3, TanStack Query, React Router 6
 - Mobile is planned (`#[cfg_attr(mobile, tauri::mobile_entry_point)]` is already in `lib.rs`)
@@ -18,11 +18,11 @@ rides and keeps the planned workouts in step with its calendar, both ways.
 ## Commands
 
 Run everything from the repo root. The root `Cargo.toml` is a workspace (`src-tauri`,
-`crates/fliets-ftms`, `crates/fliets-intervals`, `crates/fliets-store`, `crates/fliets-workout`) that also holds the shared clippy
+`crates/fiets-ftms`, `crates/fiets-intervals`, `crates/fiets-store`, `crates/fiets-workout`) that also holds the shared clippy
 lints and the profiles (keep `panic = "unwind"`), so `target/` and `clippy.toml` live at the root.
-`cargo test -p fliets-ftms`, `-p fliets-intervals`, `-p fliets-store` or `-p fliets-workout` builds and
-tests that crate without Tauri. Connecting to intervals.icu needs Fliets's OAuth client id at build
-time: `FLIETS_INTERVALS_CLIENT_ID=<id> npm run tauri dev` (without it the profile says the build
+`cargo test -p fiets-ftms`, `-p fiets-intervals`, `-p fiets-store` or `-p fiets-workout` builds and
+tests that crate without Tauri. Connecting to intervals.icu needs Fiets's OAuth client id at build
+time: `FIETS_INTERVALS_CLIENT_ID=<id> npm run tauri dev` (without it the profile says the build
 can't connect).
 
 | Task | Command |
@@ -44,7 +44,7 @@ manual test script is `docs/HARDWARE_TEST.md`.
 ```
 src-tauri/src/
   lib.rs           composition root: plugins (single-instance first, on desktop), manage(), spawn_emitters, opens the Store
-                   (app data folder, fliets-dev.db in debug builds), generate_handler! list, exit hook (RunEvent::Exit -> session::shutdown, 3 s limit)
+                   (app data folder, fiets-dev.db in debug builds), generate_handler! list, exit hook (RunEvent::Exit -> session::shutdown, 3 s limit)
   app/             the app layer, with commands/ the only code that uses Tauri:
                    channels.rs (mpsc channel structs managed as state, and MeasurementChannel:
                    the broadcast the trainer and the heart rate monitor publish their
@@ -150,7 +150,7 @@ src-tauri/src/
                    either) and ConnectedDevices (both at one moment, is_connected(kind, id):
                    the one rule for marking a discovered device as connected)
 crates/
-  fliets-ftms/     the FTMS client: control point (+ client), indoor bike data parsing,
+  fiets-ftms/     the FTMS client: control point (+ client), indoor bike data parsing,
                    feature, status, advertisement, UUIDs, FitnessMachineService (generic over
                    GattPeripheral), GattLink (gatt_link.rs: connect/disconnect, one notification
                    session per link handed to a SessionHandler, subscriptions, link up; the
@@ -159,14 +159,14 @@ crates/
                    helpers; the Heart Rate Service: heart_rate.rs (measurement parser),
                    HeartRateService (heart_rate_service.rs, on a GattLink like the FMS);
                    testing.rs fakes (feature `testing`)
-  fliets-intervals/ api.rs (IntervalsApi: list/get/create/update/delete planned events, upload an
+  fiets-intervals/ api.rs (IntervalsApi: list/get/create/update/delete planned events, upload an
                    activity, revoke; PlannedEvent with its .zwo, EventChanges, fingerprint),
                    client.rs (IntervalsClient over HTTPS, the only code that knows intervals.icu's
                    JSON), oauth.rs (SignIn: PKCE, the authorize URL, a 127.0.0.1 listener for the
                    browser's answer, the code exchange), sync.rs (reconcile: plans and events ->
                    SyncActions; intervals.icu wins a conflict), error.rs (IntervalsError,
                    is_transient); testing.rs FakeIntervals (feature `testing`)
-  fliets-workout/  target.rs (Target, TargetSink), WorkoutParser (a file's text -> Workout
+  fiets-workout/  target.rs (Target, TargetSink), WorkoutParser (a file's text -> Workout
                    { name, blocks }; a Block has optional cadence targets, Repeat is a repeat
                    group; rejects powers that aren't finite numbers),
                    validation.rs (validate_blocks: the rules for a workout from the editor),
@@ -199,9 +199,9 @@ crates/
                    at exit);
                    testing.rs RecordingSink, MemoryJournal (fail/stall; also a
                    RecordFallback that keeps what it gets) (feature `testing`)
-  fliets-store/    the only code that knows SQL: Store (open: returns at once, the file is
+  fiets-store/    the only code that knows SQL: Store (open: returns at once, the file is
                    opened on first use; unavailable: no folder for it), database.rs (Database:
-                   the `fliets-db` worker thread owning the one Connection; read/write run a job
+                   the `fiets-db` worker thread owning the one Connection; read/write run a job
                    as one transaction under a RetryPolicy, catch its panics; opening checks the
                    application id and quick_check, sets a damaged file aside, applies WAL/
                    synchronous=FULL/foreign keys, creates the tables), schema.rs (the one
@@ -225,7 +225,7 @@ crates/
                    intervals.rs (IntervalsLinks: the account (kept while disconnected, another
                    athlete unlinks everything), each plan's event and what they last agreed on
                    (synced_*), pull (an event into a plan, its workout plan_only: outside the
-                   library), the events of plans deleted in Fliets, the upload queue
+                   library), the events of plans deleted in Fiets, the upload queue
                    (intervals_uploads: queue_new_rides since connecting, due, retry, failed)),
                    workout_history.rs (WorkoutHistory: the history's read model: list and
                    list_between a time range (from the columns and the library workout's
@@ -340,8 +340,8 @@ receive `ipc/` types, never a domain type as it is;
 `devtools/verify_backend.sh` checks that `bluetooth/` and `ride/` use none of these, and that
 only `ipc/` (and `AppError`) uses serde. The crates in
 `crates/` can't see the app crate at all, and the same script checks they don't depend on
-Tauri, that only `fliets-store` uses `rusqlite`, that `fliets-ftms` and `fliets-workout` don't use
-serde, that `fliets-store` doesn't use `fliets-ftms`, and that `fliets-intervals` uses none of the
+Tauri, that only `fiets-store` uses `rusqlite`, that `fiets-ftms` and `fiets-workout` don't use
+serde, that `fiets-store` doesn't use `fiets-ftms`, and that `fiets-intervals` uses none of the
 other crates and is the only one that uses `reqwest`.
 
 ## Current state / gotchas
@@ -376,21 +376,21 @@ other crates and is the only one that uses `reqwest`.
   shutting down the trainer and the heart rate monitor, against `FakePeripheral` and a fake
   `DeviceConnector`), the heart rate monitor (`ride/heart_rate_monitor.rs`), discovery
   (`DeviceDiscovery` against `bluetooth::testing::FakeDeviceEvents`), the FTMS protocol
-  (`crates/fliets-ftms`: Indoor Bike Data, control point payloads/responses, status,
+  (`crates/fiets-ftms`: Indoor Bike Data, control point payloads/responses, status,
   advertisement, byte helpers), and the Heart Rate Service (measurement parser,
   `HeartRateService` against `FakePeripheral`). Control point behaviour is tested against
-  `fliets_ftms::testing::SimulatedTrainer`, a spec-checking server double behind the
+  `fiets_ftms::testing::SimulatedTrainer`, a spec-checking server double behind the
   `ControlPointTransport` trait. Use it for new control point tests instead of BLE.
-  `FitnessMachineService` is generic over `GattPeripheral` (`fliets-ftms/src/gatt.rs`) and is
-  tested against `fliets_ftms::testing::FakePeripheral` (link drops, notifications, call log).
+  `FitnessMachineService` is generic over `GattPeripheral` (`fiets-ftms/src/gatt.rs`) and is
+  tested against `fiets_ftms::testing::FakePeripheral` (link drops, notifications, call log).
   The app crate's tests reach the fakes through the `testing` feature (dev-dependencies).
   `proptest` property tests (in the modules' own test modules) cover the FTMS and heart rate
   byte parsers (no panics on arbitrary bytes, length rules) and `WorkoutPlan` invariants.
-  `fliets-store` is tested against real SQLite files in a temp dir, in real time: the worker is a
+  `fiets-store` is tested against real SQLite files in a temp dir, in real time: the worker is a
   thread, and paused tokio time would jump ahead while a test waits for it. One
-  `RecordingJournal` suite (`fliets_workout::testing::check_recording_journal`) runs against
+  `RecordingJournal` suite (`fiets_workout::testing::check_recording_journal`) runs against
   both `MemoryJournal` and `WorkoutJournal`, so the double behaves like the database. Each stored format
-  version has a golden file in `crates/fliets-store/tests/fixtures/` that must keep decoding, and
+  version has a golden file in `crates/fiets-store/tests/fixtures/` that must keep decoding, and
   property tests check that what the parser produces survives encode then decode.
 - **Known bugs and spec deviations are tracked in `KNOWN_ISSUES.md`.** Read the relevant section
   before changing an area. Remove an

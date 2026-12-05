@@ -34,7 +34,7 @@ const LIST_WEEKS_STEP = 4;
 export const CalendarPage = () => {
   // Fixed while the page is open, so the query keys stay the same.
   const [today] = useState(() => startOfDay(new Date()));
-  const [chosenView, setView] = useStoredState<View>('fliets.calendar.view', 'calendar', isView);
+  const [chosenView, setView] = useStoredState<View>('fiets.calendar.view', 'calendar', isView);
   const isNarrow = useBreakpointValue({ base: true, md: false }) ?? false;
   const view: View = isNarrow ? 'list' : chosenView;
   const [month, setMonth] = useState<Month>(() => ({

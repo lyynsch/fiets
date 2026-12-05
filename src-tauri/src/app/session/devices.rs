@@ -4,8 +4,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-use fliets_ftms::gatt::{GattPeripheral, GattService};
-use fliets_ftms::link_supervisor::LinkDrops;
+use fiets_ftms::gatt::{GattPeripheral, GattService};
+use fiets_ftms::link_supervisor::LinkDrops;
 
 use crate::{
     app::{
@@ -520,13 +520,13 @@ pub async fn connected_devices<P: GattPeripheral>(
 
 #[cfg(test)]
 mod tests {
-    use fliets_ftms::connectivity::ConnectionError;
-    use fliets_ftms::gatt::ServiceKind;
-    use fliets_ftms::testing::{Call, ConnectBehaviour, FakePeripheral};
-    use fliets_ftms::uuids::{
+    use fiets_ftms::connectivity::ConnectionError;
+    use fiets_ftms::gatt::ServiceKind;
+    use fiets_ftms::testing::{Call, ConnectBehaviour, FakePeripheral};
+    use fiets_ftms::uuids::{
         FITNESS_MACHINE_SERVICE_UUID, HEART_RATE_SERVICE_UUID, HRC_MEASUREMENT_UUID,
     };
-    use fliets_workout::runner::Phase;
+    use fiets_workout::runner::Phase;
 
     use super::*;
     use crate::app::session::testing::*;

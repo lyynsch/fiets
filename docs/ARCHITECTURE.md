@@ -47,10 +47,10 @@ Tauri-free library crates.
 
 | Crate | Responsibility | Knows about |
 |---|---|---|
-| `fliets-ftms` | The Bluetooth GATT protocols: the Fitness Machine Service (control point, Indoor Bike Data, status) and the Heart Rate Service, the shared link handling and reconnecting | btleplug |
-| `fliets-workout` | Workouts without hardware: parsing a workout file, the plan, the runner that sets targets over time, recording a ride | nothing app-specific |
-| `fliets-store` | The local SQLite database: the only code that knows SQL and the stored formats | rusqlite, `fliets-workout`'s types |
-| `fliets-intervals` | intervals.icu: OAuth sign-in, the calendar's planned workouts, uploading rides, and the rules that keep plans and calendar in step | reqwest; workouts only as .zwo text, rides as FIT bytes |
+| `fiets-ftms` | The Bluetooth GATT protocols: the Fitness Machine Service (control point, Indoor Bike Data, status) and the Heart Rate Service, the shared link handling and reconnecting | btleplug |
+| `fiets-workout` | Workouts without hardware: parsing a workout file, the plan, the runner that sets targets over time, recording a ride | nothing app-specific |
+| `fiets-store` | The local SQLite database: the only code that knows SQL and the stored formats | rusqlite, `fiets-workout`'s types |
+| `fiets-intervals` | intervals.icu: OAuth sign-in, the calendar's planned workouts, uploading rides, and the rules that keep plans and calendar in step | reqwest; workouts only as .zwo text, rides as FIT bytes |
 | `src-tauri` | The app: wiring, state, commands, events, device and ride handling | everything above, Tauri |
 
 The app crate is layered:
@@ -84,10 +84,10 @@ flowchart TB
   end
 
   subgraph crates["crates/, no Tauri"]
-    ftms["fliets-ftms<br/>FTMS, Heart Rate Service"]
-    workout["fliets-workout<br/>parser, runner, recorder"]
-    store["fliets-store<br/>SQLite"]
-    intervals["fliets-intervals<br/>OAuth, sync, uploads"]
+    ftms["fiets-ftms<br/>FTMS, Heart Rate Service"]
+    workout["fiets-workout<br/>parser, runner, recorder"]
+    store["fiets-store<br/>SQLite"]
+    intervals["fiets-intervals<br/>OAuth, sync, uploads"]
   end
 
   devices[("trainer and<br/>heart rate strap")]
@@ -123,9 +123,9 @@ flowchart TB
 - Imports point down. Nothing below the app layer imports the app layer or uses Tauri.
 - Wire types (serde) live only in `ipc/`, each converted explicitly from or to its domain type.
   The domain has no serde, so renaming a domain type never changes the IPC contract.
-- The crates can't see the app crate. `fliets-ftms` and `fliets-workout` don't know each other,
-  `fliets-store` doesn't know `fliets-ftms`, and only `fliets-store` uses `rusqlite`.
-- `fliets-intervals` knows none of the other crates and is the only one that uses `reqwest`:
+- The crates can't see the app crate. `fiets-ftms` and `fiets-workout` don't know each other,
+  `fiets-store` doesn't know `fiets-ftms`, and only `fiets-store` uses `rusqlite`.
+- `fiets-intervals` knows none of the other crates and is the only one that uses `reqwest`:
   workouts reach it as .zwo text and rides as FIT bytes, which the app crate converts.
 - The compiler enforces what it can; `devtools/verify_backend.sh` checks the rest with greps.
 
@@ -265,7 +265,7 @@ Callers (the workout, the POC command) only set the desired target, which never 
 Bluetooth. One task per trainer applies the latest desired target through the control point,
 retries failures with backoff, reports only the first error of a streak, and applies the target
 again after a reconnect or when control was lost. Leaving a target releases the trainer to a
-free ride but keeps control; Fliets gives control back (Reset) only when it disconnects from the
+free ride but keeps control; Fiets gives control back (Reset) only when it disconnects from the
 trainer.
 
 ### Workouts
@@ -308,18 +308,18 @@ the uploads, and the frontend reloads them.
 | Question | Decision | Why |
 |---|---|---|
 | What is uploaded | Every ride started since connecting; older ones when the rider asks | Connecting shouldn't flood the account with the history; one button covers the rest. |
-| Upload format | FIT, written by `fliets-workout` (a record per second, pauses as timer events, indoor cycling) | What intervals.icu reads best, compact, and no dependency. |
+| Upload format | FIT, written by `fiets-workout` (a record per second, pauses as timer events, indoor cycling) | What intervals.icu reads best, compact, and no dependency. |
 | Upload duplicates | The queue row says uploaded; intervals.icu also recognizes the same file | A retry after a lost answer finds the activity already there. |
 | A ride for a plan | Uploaded with the plan's event as `paired_event_id` | intervals.icu marks its planned workout done. |
-| Workouts both ways | As .zwo: Fliets writes one (`to_zwo`) and lists events with `ext=zwo` | One format Fliets already parses; one call lists the calendar with its workouts (the default rate limit is 100 calls a day per rider). |
-| Which events | Ride sports with steps Fliets can run; others are counted and left alone | Fliets can't ride a run, an HR-only or a text-only workout. |
+| Workouts both ways | As .zwo: Fiets writes one (`to_zwo`) and lists events with `ext=zwo` | One format Fiets already parses; one call lists the calendar with its workouts (the default rate limit is 100 calls a day per rider). |
+| Which events | Ride sports with steps Fiets can run; others are counted and left alone | Fiets can't ride a run, an HR-only or a text-only workout. |
 | A workout from intervals.icu | The plan's own copy (`plan_only`), not in the library | The library stays the rider's; rides keep the name they were ridden under. |
 | The same workout written differently | Compared by targets over time (`same_targets`), not by blocks | intervals.icu writes its own .zwo; a moved plan shouldn't lose its library workout. |
 | What changed | Per plan, what both sides last agreed on: the day, a fingerprint of name and .zwo, the event's `updated` | A change on either side shows without a change log. |
-| A conflict | intervals.icu wins | It is where a coach plans, and its change is the one the rider can't see in Fliets. |
-| Deletes | Deleted in Fliets: the event id waits in a table until deleted there. Deleted there: the plan goes, its rides stay | Both ways, and a delete survives a failed round. |
+| A conflict | intervals.icu wins | It is where a coach plans, and its change is the one the rider can't see in Fiets. |
+| Deletes | Deleted in Fiets: the event id waits in a table until deleted there. Deleted there: the plan goes, its rides stay | Both ways, and a delete survives a failed round. |
 | Days | The rider's time zone: an event's day is a plan at the start of that day | That is how the calendar makes plans. |
-| Notes | Stay in Fliets | intervals.icu's description of a planned workout is its workout text. |
+| Notes | Stay in Fiets | intervals.icu's description of a planned workout is its workout text. |
 
 ## Database
 
@@ -355,7 +355,7 @@ What survives a failure:
 | A crash or SIGKILL | The journal up to the last flush (about 1 s lost), recovered on the next start |
 | A power cut | Everything up to the last commit |
 | A damaged file, found when opening or by any later call | Set aside (never deleted) and reported; a new database takes its place |
-| A database from a newer Fliets, or another program's file | Left alone; the store is unavailable |
+| A database from a newer Fiets, or another program's file | Left alone; the store is unavailable |
 | The database still down at exit | The record, in a fallback file imported on the next start, which tells the rider |
 
 ## Error handling

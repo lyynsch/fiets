@@ -83,11 +83,11 @@ export const recoveredRidesNotice = (
     ? {
         title: 'Ride recovered',
         description:
-          'Fliets closed while it was recording or saving this ride. It is in the calendar.',
+          'Fiets closed while it was recording or saving this ride. It is in the calendar.',
       }
     : {
         title: `${count} rides recovered`,
         description:
-          'Fliets closed while it was recording or saving these rides. They are in the calendar.',
+          'Fiets closed while it was recording or saving these rides. They are in the calendar.',
       };
 };

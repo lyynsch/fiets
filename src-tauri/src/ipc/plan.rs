@@ -1,5 +1,5 @@
 use serde::Serialize;
-use fliets_store::planned_workouts::PlannedWorkout;
+use fiets_store::planned_workouts::PlannedWorkout;
 
 use super::history::CompletedWorkoutSummary;
 
@@ -47,10 +47,10 @@ impl From<PlannedWorkout> for PlannedWorkoutDto {
 
 #[cfg(test)]
 mod tests {
-    use fliets_store::planned_workouts::PlannedWorkoutId;
-    use fliets_store::workout_history::{CompletedWorkoutId, HistoryEntry, RideLinks};
-    use fliets_store::workout_library::WorkoutId;
-    use fliets_workout::record::RecordEnd;
+    use fiets_store::planned_workouts::PlannedWorkoutId;
+    use fiets_store::workout_history::{CompletedWorkoutId, HistoryEntry, RideLinks};
+    use fiets_store::workout_library::WorkoutId;
+    use fiets_workout::record::RecordEnd;
 
     use super::*;
 

@@ -1,8 +1,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::sync::broadcast;
-use fliets_ftms::{heart_rate::HeartRateMeasurement, indoor_bike_data::IndoorBikeData};
-use fliets_workout::record::{Measurement, TrainerMeasurement};
+use fiets_ftms::{heart_rate::HeartRateMeasurement, indoor_bike_data::IndoorBikeData};
+use fiets_workout::record::{Measurement, TrainerMeasurement};
 
 /**
  * Where the trainer and the heart rate monitor publish each measurement as it arrives. The

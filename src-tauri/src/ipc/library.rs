@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use fliets_store::workout_library::{LibraryEntry, LibraryWorkout, WorkoutCategory};
+use fiets_store::workout_library::{LibraryEntry, LibraryWorkout, WorkoutCategory};
 
 use super::workout::BlockDto;
 use crate::ride::workout::Selection;
@@ -145,7 +145,7 @@ impl From<LibraryWorkout> for WorkoutDetail {
 
 #[cfg(test)]
 mod tests {
-    use fliets_workout::workout_parser::{Block, Workout};
+    use fiets_workout::workout_parser::{Block, Workout};
 
     use super::*;
 

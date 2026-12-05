@@ -1,5 +1,5 @@
 use btleplug::platform::Peripheral;
-use fliets_ftms::gatt::GattPeripheral;
+use fiets_ftms::gatt::GattPeripheral;
 use tokio::sync::watch;
 
 use crate::bluetooth::discovery::DeviceKind;
@@ -7,7 +7,7 @@ use crate::bluetooth::discovery::DeviceKind;
 use super::{heart_rate_monitor::HeartRateMonitor, trainer::Trainer};
 
 /**
- * A device Fliets uses, as the device list sees it: `Trainer` and `HeartRateMonitor`.
+ * A device Fiets uses, as the device list sees it: `Trainer` and `HeartRateMonitor`.
  */
 pub trait ConnectedDevice {
     type Id;
@@ -62,11 +62,11 @@ fn is_connected_to<D: ConnectedDevice>(device: Option<&D>, id: &D::Id) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use fliets_ftms::link_supervisor::no_link_drops;
+    use fiets_ftms::link_supervisor::no_link_drops;
     use std::time::Duration;
 
-    use fliets_ftms::heart_rate_service::HeartRateService;
-    use fliets_ftms::testing::{heart_rate_service, FakePeripheral};
+    use fiets_ftms::heart_rate_service::HeartRateService;
+    use fiets_ftms::testing::{heart_rate_service, FakePeripheral};
     use tokio::sync::broadcast;
     use tokio::time::timeout;
 

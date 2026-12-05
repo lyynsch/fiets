@@ -1,6 +1,6 @@
 ---
 name: add-tauri-command
-description: End-to-end checklist for adding or changing a Tauri command or event in Fliets (Rust command, registration, state, capability, TS types and call site). Use whenever a feature needs new frontend<->backend communication.
+description: End-to-end checklist for adding or changing a Tauri command or event in Fiets (Rust command, registration, state, capability, TS types and call site). Use whenever a feature needs new frontend<->backend communication.
 ---
 
 # Add a Tauri command (or event) end to end

@@ -16,8 +16,8 @@ export interface BluetoothDevice {
 }
 
 /**
- * `DevicesInUse` in src-tauri/src/ipc/device.rs: the trainer and the heart rate monitor Fliets
- * uses, null without one. `isConnected` is false while Fliets reconnects it.
+ * `DevicesInUse` in src-tauri/src/ipc/device.rs: the trainer and the heart rate monitor Fiets
+ * uses, null without one. `isConnected` is false while Fiets reconnects it.
  */
 export interface DevicesInUse {
   trainer: BluetoothDevice | null;
@@ -27,7 +27,7 @@ export interface DevicesInUse {
 /** `ReconnectStateDto` in src-tauri/src/ipc/device.rs */
 export type ReconnectState = 'searching' | 'gaveUp';
 
-/** `ReconnectDto`: the last run's device of a kind, which Fliets connects again at startup */
+/** `ReconnectDto`: the last run's device of a kind, which Fiets connects again at startup */
 export interface Reconnect {
   /** A `BluetoothDevice` id */
   deviceId: string;
@@ -44,8 +44,8 @@ export interface ReconnectStatus {
 }
 
 /**
- * Connected; in use, but its link is down and Fliets reconnects it; the last run's device, which
- * Fliets looks for at startup; or one to connect.
+ * Connected; in use, but its link is down and Fiets reconnects it; the last run's device, which
+ * Fiets looks for at startup; or one to connect.
  */
 export type DeviceState = 'connected' | 'reconnecting' | 'searching' | 'available';
 
@@ -80,7 +80,7 @@ export const DISCONNECT_COMMAND: Record<DeviceKind, string> = {
 
 /**
  * The devices of `kind`: the one in use first (discovery may not list it, as a connected device
- * stops advertising), or else the last run's one Fliets is looking for, then the others discovery
+ * stops advertising), or else the last run's one Fiets is looking for, then the others discovery
  * found, in the order it found them. The device in use says whether it is connected; discovery's
  * flag can be a moment behind. The one looked for has its name once discovery found it.
  */

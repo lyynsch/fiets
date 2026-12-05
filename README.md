@@ -1,13 +1,13 @@
-# Fliets
+# Fiets
 
-Fliets is a desktop app for indoor cycling on a smart bike trainer. It connects to the trainer
+Fiets is a desktop app for indoor cycling on a smart bike trainer. It connects to the trainer
 and a heart rate monitor over Bluetooth, runs structured workouts by setting the trainer's
 target power block by block (ERG mode), records every ride, and keeps your plans and rides in
 step with [intervals.icu](https://intervals.icu).
 
 It runs entirely on your computer: no account, no server, no tracking.
 
-> **Status: early and unreleased.** Fliets is under active development and there are no
+> **Status: early and unreleased.** Fiets is under active development and there are no
 > releases or installers yet. The Bluetooth code follows the specifications and is tested
 > against simulated devices, but it has not been verified on a real trainer or heart rate
 > strap yet. Expect rough edges, and see [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
@@ -29,7 +29,7 @@ It runs entirely on your computer: no account, no server, no tracking.
   a live chart, pause and resume, and an intensity bar that scales the whole workout up or down
   in 1 % steps (also with the arrow keys; Space pauses).
 - **Recording that doesn't lose rides**: the ride is written to disk every second, and a ride
-  interrupted by a crash or power cut is recovered the next time Fliets starts.
+  interrupted by a crash or power cut is recovered the next time Fiets starts.
 - **Ride history and stats**: distance, average, maximum and normalized power, intensity factor,
   TSS, work in kJ, heart rate and cadence, with a chart of the ride.
 - **intervals.icu** (optional): uploads your rides as FIT activities and syncs planned workouts
@@ -41,12 +41,12 @@ It runs entirely on your computer: no account, no server, no tracking.
 - A smart trainer that supports **FTMS** (most current trainers do; older ANT+-only or
   proprietary-Bluetooth trainers don't) and, optionally, a Bluetooth heart rate monitor.
 - A computer with Bluetooth Low Energy.
-- Fliets is developed on **Linux**. It is built on cross-platform libraries and should run on
+- Fiets is developed on **Linux**. It is built on cross-platform libraries and should run on
   macOS and Windows, but neither has been tested yet. Mobile (Android, iOS) is planned.
 
 ## Building from source
 
-Since there are no releases yet, you need to build Fliets yourself.
+Since there are no releases yet, you need to build Fiets yourself.
 
 ### Prerequisites
 
@@ -62,7 +62,7 @@ Since there are no releases yet, you need to build Fliets yourself.
 
 ```sh
 npm install
-npm run tauri dev      # run with hot reload (uses its own database, fliets-dev.db)
+npm run tauri dev      # run with hot reload (uses its own database, fiets-dev.db)
 npm run tauri build    # build an optimized app and installers into target/release/bundle/
 ```
 
@@ -71,24 +71,24 @@ npm run tauri build    # build an optimized app and installers into target/relea
 Connecting to intervals.icu needs an OAuth client id, compiled in at build time:
 
 ```sh
-FLIETS_INTERVALS_CLIENT_ID=<client id> npm run tauri dev
+FIETS_INTERVALS_CLIENT_ID=<client id> npm run tauri dev
 ```
 
 Without it, everything else works, and the profile page says that this build can't connect to
-intervals.icu. Fliets has no approved client id of its own yet, so this part hasn't been tried
+intervals.icu. Fiets has no approved client id of its own yet, so this part hasn't been tried
 against the real service. To get one for your own build, apply at
 [intervals.icu/oauth/apply](https://intervals.icu/oauth/apply) with the redirect URI
-`http://127.0.0.1/intervals/callback`. Fliets signs in with the authorization code flow and
+`http://127.0.0.1/intervals/callback`. Fiets signs in with the authorization code flow and
 PKCE, so it needs no client secret.
 
 The access token is kept in the operating system's keychain. On Linux that needs a Secret
 Service such as GNOME Keyring or KWallet.
 
-## Using Fliets
+## Using Fiets
 
 1. **Profile**: set your FTP and weight first. Workouts are written in % of FTP, so the FTP
    decides the watts you ride.
-2. **Devices**: turn Bluetooth on and open the device page. Fliets searches while the page is
+2. **Devices**: turn Bluetooth on and open the device page. Fiets searches while the page is
    open; pick your trainer and your heart rate monitor. Most heart rate straps only advertise
    while you wear them.
 3. **Library**: import a `.zwo` file or create a workout.
@@ -99,7 +99,7 @@ Service such as GNOME Keyring or KWallet.
 
 ### Workout files
 
-Fliets reads Zwift's `.zwo` XML format (example: [`assets/workouts/sample.xml`](assets/workouts/sample.xml)).
+Fiets reads Zwift's `.zwo` XML format (example: [`assets/workouts/sample.xml`](assets/workouts/sample.xml)).
 Supported blocks: `SteadyState`, `Ramp`, `Warmup`, `Cooldown`, `IntervalsT`, `FreeRide` and
 `MaxEffort` (ridden as free ride), with optional `Cadence` / `CadenceResting`. Text events are
 ignored; a file with any other block is rejected with its line number.
@@ -110,12 +110,12 @@ Everything is stored locally in a SQLite database in the app's data folder:
 
 | Platform | Folder |
 |---|---|
-| Linux | `~/.local/share/dev.fliets/` |
-| macOS | `~/Library/Application Support/dev.fliets/` |
-| Windows | `%APPDATA%\dev.fliets\` |
+| Linux | `~/.local/share/dev.fiets/` |
+| macOS | `~/Library/Application Support/dev.fiets/` |
+| Windows | `%APPDATA%\dev.fiets\` |
 
 The intervals.icu access token is kept in the operating system's keychain, never in a file.
-What Fliets stores and sends is described in the [privacy policy](PRIVACY.md).
+What Fiets stores and sends is described in the [privacy policy](PRIVACY.md).
 
 ## Development
 
@@ -138,12 +138,12 @@ What Fliets stores and sends is described in the [privacy policy](PRIVACY.md).
 
 | Crate | What it does |
 |---|---|
-| [`fliets-ftms`](crates/fliets-ftms) | The Bluetooth protocols over `btleplug`: FTMS (control point, Indoor Bike Data, status) and the Heart Rate Service, with link supervision and reconnects |
-| [`fliets-workout`](crates/fliets-workout) | Parsing `.zwo`, turning workouts into timed targets, the runner, the recorder, ride stats and FIT export |
-| [`fliets-store`](crates/fliets-store) | The SQLite database: library, plans, history, profile, crash recovery |
-| [`fliets-intervals`](crates/fliets-intervals) | intervals.icu: OAuth, calendar, uploads and the sync rules |
+| [`fiets-ftms`](crates/fiets-ftms) | The Bluetooth protocols over `btleplug`: FTMS (control point, Indoor Bike Data, status) and the Heart Rate Service, with link supervision and reconnects |
+| [`fiets-workout`](crates/fiets-workout) | Parsing `.zwo`, turning workouts into timed targets, the runner, the recorder, ride stats and FIT export |
+| [`fiets-store`](crates/fiets-store) | The SQLite database: library, plans, history, profile, crash recovery |
+| [`fiets-intervals`](crates/fiets-intervals) | intervals.icu: OAuth, calendar, uploads and the sync rules |
 
-Each crate builds and tests without Tauri, e.g. `cargo test -p fliets-workout`.
+Each crate builds and tests without Tauri, e.g. `cargo test -p fiets-workout`.
 
 More detail:
 
@@ -171,10 +171,10 @@ The FTMS specification isn't in the repository, as it is Bluetooth SIG proprieta
 ## Contributing
 
 Bug reports, hardware test results and pull requests are welcome in
-[GitHub issues](https://github.com/lyynsch/fliets/issues). If your trainer or strap behaves
+[GitHub issues](https://github.com/lyynsch/fiets/issues). If your trainer or strap behaves
 oddly, say which model it is and include the log that `npm run tauri dev` prints in the
 terminal if you can.
 
 ## License
 
-Fliets is released under the [MIT License](LICENSE).
+Fiets is released under the [MIT License](LICENSE).

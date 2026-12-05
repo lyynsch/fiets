@@ -1,6 +1,6 @@
 use tauri::State;
-use fliets_store::planned_workouts::{PlannedWorkoutId, PlannedWorkouts};
-use fliets_store::workout_library::{WorkoutId, WorkoutLibrary};
+use fiets_store::planned_workouts::{PlannedWorkoutId, PlannedWorkouts};
+use fiets_store::workout_library::{WorkoutId, WorkoutLibrary};
 
 use crate::{
     app::{error::AppResult, intervals::IntervalsService, session},

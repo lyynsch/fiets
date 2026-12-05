@@ -1,17 +1,17 @@
 //! One sync of the plans with intervals.icu's calendar: deletes first, then both sides read,
-//! `fliets_intervals::sync::reconcile`d and the actions run. The rules are in that module.
+//! `fiets_intervals::sync::reconcile`d and the actions run. The rules are in that module.
 
 use std::collections::{HashMap, HashSet};
 
 use chrono::{Days, NaiveDate, TimeZone};
-use fliets_intervals::api::{fingerprint, EventChanges, EventId, IntervalsApi, PlannedEvent};
-use fliets_intervals::error::IntervalsError;
-use fliets_intervals::sync::{reconcile, LocalPlan, RemoteEvent, SyncAction};
-use fliets_store::intervals::{IntervalsLinks, PulledWorkout, SyncPlan, SyncedState};
-use fliets_store::planned_workouts::PlannedWorkoutId;
-use fliets_workout::plan::same_targets;
-use fliets_workout::workout_parser::{Workout, WorkoutParser};
-use fliets_workout::zwo::to_zwo;
+use fiets_intervals::api::{fingerprint, EventChanges, EventId, IntervalsApi, PlannedEvent};
+use fiets_intervals::error::IntervalsError;
+use fiets_intervals::sync::{reconcile, LocalPlan, RemoteEvent, SyncAction};
+use fiets_store::intervals::{IntervalsLinks, PulledWorkout, SyncPlan, SyncedState};
+use fiets_store::planned_workouts::PlannedWorkoutId;
+use fiets_workout::plan::same_targets;
+use fiets_workout::workout_parser::{Workout, WorkoutParser};
+use fiets_workout::zwo::to_zwo;
 
 use super::SyncError;
 
@@ -30,7 +30,7 @@ pub struct PlanSyncReport {
     pub changed_here: usize,
     /** Events made, changed or deleted on intervals.icu */
     pub changed_there: usize,
-    /** Events Fliets can't run (no steps, or ones it can't read), left alone */
+    /** Events Fiets can't run (no steps, or ones it can't read), left alone */
     pub not_runnable: usize,
 }
 
@@ -142,7 +142,7 @@ pub async fn sync_plans<Tz: TimeZone>(
     Ok(report)
 }
 
-/** Errors about Fliets's access, which stop the sync until the rider connects again */
+/** Errors about Fiets's access, which stop the sync until the rider connects again */
 fn is_access(error: &IntervalsError) -> bool {
     matches!(
         error,
@@ -288,7 +288,7 @@ impl Local {
     }
 }
 
-/** An event with its workout, if Fliets can run it */
+/** An event with its workout, if Fiets can run it */
 struct Remote {
     event: PlannedEvent,
     workout: Option<Workout>,
@@ -323,9 +323,9 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use chrono::{FixedOffset, Utc};
-    use fliets_intervals::testing::FakeIntervals;
-    use fliets_store::Store;
-    use fliets_workout::workout_parser::Block;
+    use fiets_intervals::testing::FakeIntervals;
+    use fiets_store::Store;
+    use fiets_workout::workout_parser::Block;
 
     use super::*;
 
@@ -366,7 +366,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_plan_made_in_fliets_goes_to_intervals_once() {
+    async fn a_plan_made_in_fiets_goes_to_intervals_once() {
         let (_dir, store, fake) = setup();
         let workout = library_workout(&store).await;
         store.plans.plan(workout, 2 * DAY, None).await.unwrap();
@@ -387,7 +387,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn moving_a_plan_in_fliets_moves_its_event_and_deleting_it_deletes_the_event() {
+    async fn moving_a_plan_in_fiets_moves_its_event_and_deleting_it_deletes_the_event() {
         let (_dir, store, fake) = setup();
         let workout = library_workout(&store).await;
         let plan = store.plans.plan(workout, 2 * DAY, None).await.unwrap();
@@ -404,7 +404,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_change_on_intervals_wins_over_one_in_fliets() {
+    async fn a_change_on_intervals_wins_over_one_in_fiets() {
         let (_dir, store, fake) = setup();
         let event = fake.add_event(day(3), "4x8 threshold", Some(ZWO));
         sync(&fake, &store).await.unwrap();
@@ -461,7 +461,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_event_fliets_cant_run_is_left_alone() {
+    async fn an_event_fiets_cant_run_is_left_alone() {
         let (_dir, store, fake) = setup();
         fake.add_event(day(3), "Easy spin, no steps", None);
         fake.add_event(day(3), "Odd", Some("<workout_file><workout><Swim Duration=\"60\"/></workout></workout_file>"));
@@ -492,7 +492,7 @@ mod tests {
 
     fn setup() -> (tempfile::TempDir, Store, FakeIntervals) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path().join("fliets.db"), std::sync::Arc::new(|_| {}));
+        let store = Store::open(dir.path().join("fiets.db"), std::sync::Arc::new(|_| {}));
         (dir, store, FakeIntervals::default())
     }
 
@@ -513,7 +513,7 @@ mod tests {
         }]
     }
 
-    async fn library_workout(store: &Store) -> fliets_store::workout_library::WorkoutId {
+    async fn library_workout(store: &Store) -> fiets_store::workout_library::WorkoutId {
         store
             .library
             .create(

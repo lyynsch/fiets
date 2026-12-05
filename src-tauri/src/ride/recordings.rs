@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use tokio::sync::{broadcast, mpsc, Mutex};
 use tokio::time::{timeout_at, Instant};
-use fliets_workout::{
+use fiets_workout::{
     record::{Measurement, RecordingStart},
     recorder::{
         JournalErrors, LiveUpdate, RecorderInputs, RecordingJournal, RecordingLinks,
