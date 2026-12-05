@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSBluetoothAlwaysUsageDescription</key>
-  <string>Velo uses Bluetooth to connect to your smart trainer.</string>
+  <string>Fliets uses Bluetooth to connect to your smart trainer.</string>
 </dict>
 </plist>

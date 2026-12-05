@@ -30,11 +30,11 @@ paths:
   structs and `ipc/`. `bluetooth/` and `ride/` never import from `app/`, `commands/` or
   `ipc/`; they return their own `{Thing}Error` and take callbacks such as `ErrorSink`. The "layering" step of
   `devtools/verify_backend.sh` checks this.
-- `crates/velo-ftms` (FTMS protocol), `crates/velo-workout` (workout and `Target`) and
-  `crates/velo-store` (the SQLite database) are libraries the app crate depends on. They don't
-  depend on Tauri or on the app crate (the compiler enforces the last one). `velo-ftms` and
-  `velo-workout` don't depend on each other; `velo-store` may depend on `velo-workout` (for the
-  types it stores), never on `velo-ftms`. Test doubles another crate needs live in
+- `crates/fliets-ftms` (FTMS protocol), `crates/fliets-workout` (workout and `Target`) and
+  `crates/fliets-store` (the SQLite database) are libraries the app crate depends on. They don't
+  depend on Tauri or on the app crate (the compiler enforces the last one). `fliets-ftms` and
+  `fliets-workout` don't depend on each other; `fliets-store` may depend on `fliets-workout` (for the
+  types it stores), never on `fliets-ftms`. Test doubles another crate needs live in
   their `testing` module behind `#[cfg(any(test, feature = "testing"))]`. They are compiled
   outside `cfg(test)` then, so they can't `unwrap` either.
 - Crate items are `pub` API now, so the compiler no longer warns about unused `pub` items in
@@ -77,22 +77,22 @@ paths:
 - Don't hold a state lock across long BLE operations if other commands need the same lock.
 - Avoid `Box::leak`.
 
-## Database (`crates/velo-store`)
+## Database (`crates/fliets-store`)
 
-- Only `velo-store` uses `rusqlite`, SQL or the stored formats (`verify_backend.sh` checks
+- Only `fliets-store` uses `rusqlite`, SQL or the stored formats (`verify_backend.sh` checks
   the first). The rest of the code gets domain types and `StoreError`, never a connection or
   a storage DTO. Why it is built this way: the Database section of `docs/ARCHITECTURE.md`.
 - Every access goes through `Database::read`/`write` (`database.rs`): one transaction per
-  call, on the `velo-db` worker thread, retried by a `RetryPolicy` (`Interactive` for
+  call, on the `fliets-db` worker thread, retried by a `RetryPolicy` (`Interactive` for
   commands, `Background` for the recorder). Don't open a second connection.
 - A write op may run more than once (a commit that failed with an I/O error may have gone
   through), so make it idempotent: `ON CONFLICT ... DO NOTHING`, an insert-or-update, an
   `UPDATE` of one row.
-- Velo isn't released yet, so there are no migrations: `schema.rs` creates the one schema
-  version, which is changed in place, with the fixture `tests/fixtures/velo.v1.db` rebuilt to
+- Fliets isn't released yet, so there are no migrations: `schema.rs` creates the one schema
+  version, which is changed in place, with the fixture `tests/fixtures/fliets.v1.db` rebuilt to
   match. From the first release on a released schema is never edited: a change is a migration
   with the next version, tested from a fixture database of every older version
-  (`tests/fixtures/velo.v<N>.db`, opened in `lib.rs`'s tests).
+  (`tests/fixtures/fliets.v<N>.db`, opened in `lib.rs`'s tests).
 - A stored format is a frozen `mod vN` storage DTO in `codec/`, separate from the domain type:
   every field and variant has an explicit `rename` (not the Rust name, not camelCase), and
   structs use `deny_unknown_fields`. A released `vN` is never edited (until the first release
@@ -101,7 +101,7 @@ paths:
   a golden file in `tests/fixtures/` that must keep decoding.
 - The database lives in the app data folder, which the bundle identifier (`dev.ligr` in
   `tauri.conf.json`) decides. Changing it makes every rider's data look lost unless the old
-  folder is moved along. Debug builds use `velo-dev.db`, so `tauri dev` never touches the
+  folder is moved along. Debug builds use `fliets-dev.db`, so `tauri dev` never touches the
   real file.
 - A recording's `distance_m` is the trainer's total as reported, and a trainer may start again
   from 0 after a reconnect. A ride's distance is the sum of the series' increases, not its last
@@ -114,8 +114,8 @@ paths:
   code besides `AppError` that uses serde (`verify_backend.sh` checks it). A domain type never
   goes over the wire as it is: the wire type mirrors it (`IntensityDto` for `Intensity`) and
   converts from it with an explicit `From` (or into it, for a command argument), so renaming a
-  domain type or variant breaks the build instead of the frontend. `velo-ftms` and
-  `velo-workout` have no serde at all.
+  domain type or variant breaks the build instead of the frontend. `fliets-ftms` and
+  `fliets-workout` have no serde at all.
 - Wire structs derive `Serialize` with `#[serde(rename_all = "camelCase")]` (see
   `ipc/device.rs`). Command arguments arrive camelCase from JS and Tauri maps them to
   snake_case parameter names automatically. A test pins each type's JSON.
@@ -124,12 +124,12 @@ paths:
 ## BLE / FMS
 
 - Protocol details (byte order, field layouts, control point) are in `.claude/rules/bluetooth.md`.
-- UUIDs belong in `crates/velo-ftms/src/uuids.rs`. Byte parsing helpers belong in its
+- UUIDs belong in `crates/fliets-ftms/src/uuids.rs`. Byte parsing helpers belong in its
   `byte_utility.rs`.
 
 ## File layout (top-to-bottom reading order)
 
-1. Imports grouped: std, external crates (including `velo_ftms` and `velo_workout`),
+1. Imports grouped: std, external crates (including `fliets_ftms` and `fliets_workout`),
    `crate::`/`super::`. Prefer `use` over inline paths
    when a symbol is used more than once.
 2. Constants.

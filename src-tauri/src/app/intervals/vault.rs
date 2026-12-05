@@ -3,9 +3,9 @@
 
 use async_trait::async_trait;
 use thiserror::Error;
-use velo_intervals::api::AccessToken;
+use fliets_intervals::api::AccessToken;
 
-const SERVICE: &str = "dev.ligr.velo";
+const SERVICE: &str = "dev.ligr.fliets";
 const ACCOUNT: &str = "intervals.icu";
 
 #[derive(Debug, Error)]
@@ -13,7 +13,7 @@ const ACCOUNT: &str = "intervals.icu";
 pub struct VaultError(String);
 
 /**
- * Keeps the one token Velo has.
+ * Keeps the one token Fliets has.
  */
 #[async_trait]
 pub trait TokenVault: Send + Sync {

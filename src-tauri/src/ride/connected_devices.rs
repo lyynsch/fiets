@@ -1,13 +1,13 @@
 use btleplug::platform::Peripheral;
 use tokio::sync::watch;
-use velo_ftms::gatt::GattPeripheral;
+use fliets_ftms::gatt::GattPeripheral;
 
 use crate::bluetooth::discovery::DeviceKind;
 
 use super::{heart_rate_monitor::HeartRateMonitor, trainer::Trainer};
 
 /**
- * A device Velo uses, as the device list sees it: `Trainer` and `HeartRateMonitor`.
+ * A device Fliets uses, as the device list sees it: `Trainer` and `HeartRateMonitor`.
  */
 pub trait ConnectedDevice {
     type Id;
@@ -66,8 +66,8 @@ mod tests {
 
     use tokio::sync::broadcast;
     use tokio::time::timeout;
-    use velo_ftms::heart_rate_service::HeartRateService;
-    use velo_ftms::testing::{heart_rate_service, FakePeripheral};
+    use fliets_ftms::heart_rate_service::HeartRateService;
+    use fliets_ftms::testing::{heart_rate_service, FakePeripheral};
 
     use super::*;
 

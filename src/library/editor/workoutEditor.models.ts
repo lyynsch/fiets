@@ -22,13 +22,13 @@ export interface WorkoutDraft {
   blocks: DraftBlock[];
 }
 
-/** What the backend accepts (`velo_workout::validation`), so a save that passes here goes through */
+/** What the backend accepts (`fliets_workout::validation`), so a save that passes here goes through */
 export const MAX_POWER = 10;
 export const CADENCE_MIN = 20;
 export const CADENCE_MAX = 200;
 export const MAX_REPEAT = 255;
 export const MAX_DURATION_MS = 24 * 60 * 60 * 1000;
-/** As `MAX_TAGS` and `MAX_TAG_CHARS` in `velo_store::workout_library` */
+/** As `MAX_TAGS` and `MAX_TAG_CHARS` in `fliets_store::workout_library` */
 export const MAX_TAGS = 20;
 export const MAX_TAG_LENGTH = 30;
 

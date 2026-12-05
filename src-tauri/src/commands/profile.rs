@@ -1,5 +1,5 @@
 use tauri::State;
-use velo_store::user_profiles::UserProfiles;
+use fliets_store::user_profiles::UserProfiles;
 
 use crate::{app::error::AppResult, ipc::profile::UserProfile};
 

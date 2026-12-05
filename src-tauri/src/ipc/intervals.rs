@@ -10,7 +10,7 @@ use crate::app::intervals::{IntervalsAccountStatus, IntervalsStatus};
 pub struct IntervalsStatusDto {
     /** Whether this build can connect at all */
     pub configured: bool,
-    /** The account Velo is connected to, null if none */
+    /** The account Fliets is connected to, null if none */
     pub account: Option<IntervalsAccountDto>,
     /** Waiting for the rider to sign in in the browser */
     pub connecting: bool,
@@ -19,9 +19,9 @@ pub struct IntervalsStatusDto {
     pub last_sync_at: Option<i64>,
     /** What went wrong last, until something goes through */
     pub error: Option<String>,
-    /** intervals.icu no longer accepts Velo's access: connect again */
+    /** intervals.icu no longer accepts Fliets's access: connect again */
     pub needs_reconnect: bool,
-    /** Planned rides on intervals.icu that Velo can't run */
+    /** Planned rides on intervals.icu that Fliets can't run */
     pub not_runnable: usize,
     /** Changes whenever the plans or the rides' uploads changed: read them again */
     pub revision: u64,

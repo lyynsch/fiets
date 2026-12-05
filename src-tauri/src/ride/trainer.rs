@@ -7,11 +7,11 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
-use velo_ftms::{
+use fliets_ftms::{
     control_point::ControlPointCommand, fitness_machine_service::FitnessMachineService,
     gatt::GattPeripheral, link_supervisor::supervise_link, machine_status::FitnessMachineStatus,
 };
-use velo_workout::target::{Target, TargetSink as _};
+use fliets_workout::target::{Target, TargetSink as _};
 
 use super::{
     connected_devices::ConnectedDevice,
@@ -187,9 +187,9 @@ impl<P: GattPeripheral> Trainer<P> {
     }
 
     /**
-     * Sends Reset, the only place Velo does (on exit, a disconnect, or a switch to another
+     * Sends Reset, the only place Fliets does (on exit, a disconnect, or a switch to another
      * trainer). It takes the trainer out of ERG and gives up
-     * control, so another app can take over. Skipped without control: then no target of Velo's
+     * control, so another app can take over. Skipped without control: then no target of Fliets's
      * is active, and requesting control just to reset could take it from another app. Waits at
      * most `RESET_TIMEOUT`.
      */
@@ -232,7 +232,7 @@ impl TrainerTasks {
 impl TrainerEvent {
     /**
      * Stopped or Paused by the User (`0x02`, either parameter) and Stopped by Safety Key
-     * (`0x03`) pause, Started or Resumed by the User (`0x04`) resumes. Velo's own control point
+     * (`0x03`) pause, Started or Resumed by the User (`0x04`) resumes. Fliets's own control point
      * writes aren't notified back to it (§4.17.1), so this can't loop.
      */
     fn from_status(status: FitnessMachineStatus) -> Option<TrainerEvent> {
@@ -278,12 +278,12 @@ async fn forward_events(
 mod tests {
     use tokio::task::AbortHandle;
     use tokio::time::{sleep, timeout, Instant};
-    use velo_ftms::connectivity::ConnectionError;
-    use velo_ftms::control_point::{ControlPointError, StopOrPause};
-    use velo_ftms::testing::{fitness_machine_service, Call, FakePeripheral};
-    use velo_ftms::uuids::{FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID};
-    use velo_workout::record::{Measurement, TrainerMeasurement};
-    use velo_workout::target::{Target, TargetSink};
+    use fliets_ftms::connectivity::ConnectionError;
+    use fliets_ftms::control_point::{ControlPointError, StopOrPause};
+    use fliets_ftms::testing::{fitness_machine_service, Call, FakePeripheral};
+    use fliets_ftms::uuids::{FMC_CONTROL_POINT_UUID, FMC_INDOOR_BIKE_DATA_UUID, FMC_STATUS_UUID};
+    use fliets_workout::record::{Measurement, TrainerMeasurement};
+    use fliets_workout::target::{Target, TargetSink};
 
     use super::*;
     use crate::ride::ride_data_provider::RideDataProviderError;

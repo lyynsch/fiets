@@ -5,7 +5,7 @@ use btleplug::platform::PeripheralId;
 use tokio::sync::mpsc::{channel, Sender};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-use velo_ftms::advertisement::{advertises_heart_rate_service, advertises_indoor_bike};
+use fliets_ftms::advertisement::{advertises_heart_rate_service, advertises_indoor_bike};
 
 use crate::bluetooth::device_context::{DeviceContext, DeviceEventSource, DeviceInfo};
 use crate::bluetooth::error::BluetoothError;
@@ -13,7 +13,7 @@ use crate::bluetooth::error::BluetoothError;
 static LOGGER_TARGET: &str = "Discovery";
 
 /**
- * Discovery: passes on the devices Velo can use among those `events` reports, FTMS indoor bikes
+ * Discovery: passes on the devices Fliets can use among those `events` reports, FTMS indoor bikes
  * and heart rate monitors (see `DiscoveredDevice::classify`).
  */
 #[derive(Debug, Clone)]
@@ -25,7 +25,7 @@ pub struct DeviceDiscovery<E: DeviceEventSource = DeviceContext> {
 }
 
 /**
- * What Velo can use a discovered device as, by what it advertises.
+ * What Fliets can use a discovered device as, by what it advertises.
  */
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceKind {
@@ -46,7 +46,7 @@ impl fmt::Display for DeviceKind {
 }
 
 /**
- * A device Velo can use, and what as.
+ * A device Fliets can use, and what as.
  */
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiscoveredDevice<Id = PeripheralId> {
@@ -194,7 +194,7 @@ mod tests {
     use btleplug::api::BDAddr;
     use tokio::sync::mpsc;
     use tokio::time::{sleep, timeout};
-    use velo_ftms::uuids::{FITNESS_MACHINE_SERVICE_UUID, HEART_RATE_SERVICE_UUID};
+    use fliets_ftms::uuids::{FITNESS_MACHINE_SERVICE_UUID, HEART_RATE_SERVICE_UUID};
 
     use super::*;
     use crate::bluetooth::testing::{FakeDeviceEvents, StartBehaviour};

@@ -27,7 +27,7 @@ export const IntervalsConnection = () => {
 
   const startConnecting = () =>
     connect.mutate(undefined, {
-      onError: (e) => showError('Velo was not connected to intervals.icu', e),
+      onError: (e) => showError('Fliets was not connected to intervals.icu', e),
     });
 
   if (error) {
@@ -48,7 +48,7 @@ export const IntervalsConnection = () => {
     return (
       <Row>
         <Text color="fg.muted">
-          {"This build of Velo can't connect to intervals.icu: it was built without a client id."}
+          {"This build of Fliets can't connect to intervals.icu: it was built without a client id."}
         </Text>
       </Row>
     );
@@ -58,7 +58,7 @@ export const IntervalsConnection = () => {
       <Row>
         <HStack gap={3}>
           <Spinner size="sm" />
-          <Text>Allow Velo in the browser window that opened…</Text>
+          <Text>Allow Fliets in the browser window that opened…</Text>
         </HStack>
         <HStack>
           <Button size="sm" variant="ghost" onClick={() => cancel.mutate()}>
@@ -104,7 +104,7 @@ export const IntervalsConnection = () => {
       </Stack>
       {status.needsReconnect ? (
         <Text color="fg.error">
-          {"intervals.icu no longer accepts Velo's access. Connect again to go on syncing."}
+          {"intervals.icu no longer accepts Fliets's access. Connect again to go on syncing."}
         </Text>
       ) : (
         <HStack gap={2} color="fg.muted" textStyle="sm">

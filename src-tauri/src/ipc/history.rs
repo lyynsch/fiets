@@ -1,9 +1,9 @@
 use serde::Serialize;
-use velo_store::workout_history::{
+use fliets_store::workout_history::{
     CompletedWorkout, HistoryEntry, RideLinks, UploadState, UploadStatus,
 };
-use velo_workout::record::RecordEnd;
-use velo_workout::stats::RideStats;
+use fliets_workout::record::RecordEnd;
+use fliets_workout::stats::RideStats;
 
 use super::recording::{IntensityChangeDto, PauseDto, SeriesDto};
 
@@ -205,10 +205,10 @@ impl From<RecordEnd> for WorkoutEnd {
 
 #[cfg(test)]
 mod tests {
-    use velo_store::planned_workouts::PlannedWorkoutId;
-    use velo_store::workout_history::CompletedWorkoutId;
-    use velo_store::workout_library::WorkoutId;
-    use velo_workout::{
+    use fliets_store::planned_workouts::PlannedWorkoutId;
+    use fliets_store::workout_history::CompletedWorkoutId;
+    use fliets_store::workout_library::WorkoutId;
+    use fliets_workout::{
         record::{Measurement, RecordBuilder, RecordingEvent, RecordingStart, TrainerMeasurement},
         runner::WorkoutEvent,
         workout_parser::{Block, Workout},

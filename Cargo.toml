@@ -3,10 +3,10 @@ resolver="2"
 
 members = [
     "src-tauri",
-    "crates/velo-ftms",
-    "crates/velo-intervals",
-    "crates/velo-store",
-    "crates/velo-workout",
+    "crates/fliets-ftms",
+    "crates/fliets-intervals",
+    "crates/fliets-store",
+    "crates/fliets-workout",
 ]
 
 # The app must not crash on errors: commands and background tasks return or report errors
@@ -18,7 +18,7 @@ panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 
-# Keep panic = "unwind" (the default) in every profile. velo-store's worker catches a panicking
+# Keep panic = "unwind" (the default) in every profile. fliets-store's worker catches a panicking
 # database job with catch_unwind and keeps going, and a spawned task ends alone instead of
 # taking the app down. With "abort" any panic would end the app.
 [profile.dev]

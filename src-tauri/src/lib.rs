@@ -13,8 +13,8 @@ use std::time::Duration;
 use log::LevelFilter;
 use tauri::{App, AppHandle, Manager, RunEvent};
 use tauri_plugin_log::{self, Target, TargetKind};
-use velo_workout::runner::Phase;
-use velo_store::{
+use fliets_workout::runner::Phase;
+use fliets_store::{
     error::StoreError, last_devices::LastDevices, recording_journal::WorkoutJournal,
     recovery::Recovery, Store,
 };
@@ -79,9 +79,9 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
  * touches the real one.
  */
 const DATABASE_FILE: &str = if cfg!(debug_assertions) {
-    "velo-dev.db"
+    "fliets-dev.db"
 } else {
-    "velo.db"
+    "fliets.db"
 };
 
 /**
@@ -291,7 +291,7 @@ fn follow_workout_ends(workout_state: &WorkoutState, intervals: IntervalsService
  */
 #[cfg(desktop)]
 fn focus_main_window(app: &AppHandle) {
-    log::info!("Velo was started again; showing the running one instead.");
+    log::info!("Fliets was started again; showing the running one instead.");
     let Some(window) = app.get_webview_window("main") else {
         log::warn!("There is no main window to show");
         return;

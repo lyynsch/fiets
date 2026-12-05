@@ -5,7 +5,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use velo_ftms::{
+use fliets_ftms::{
     connectivity::SubscriptionError, gatt::GattPeripheral, heart_rate::HeartRateMeasurement,
     heart_rate_service::HeartRateService, link_supervisor::supervise_link,
 };
@@ -172,10 +172,10 @@ mod tests {
     use std::time::Duration;
 
     use tokio::time::{sleep, timeout};
-    use velo_ftms::connectivity::ConnectionError;
-    use velo_ftms::testing::{heart_rate_service, Call, ConnectBehaviour, FakePeripheral};
-    use velo_ftms::uuids::HRC_MEASUREMENT_UUID;
-    use velo_workout::record::Measurement;
+    use fliets_ftms::connectivity::ConnectionError;
+    use fliets_ftms::testing::{heart_rate_service, Call, ConnectBehaviour, FakePeripheral};
+    use fliets_ftms::uuids::HRC_MEASUREMENT_UUID;
+    use fliets_workout::record::Measurement;
 
     use super::*;
 

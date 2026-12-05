@@ -35,32 +35,32 @@ if grep -rnE '\btauri\b|\b(app|commands|ipc)::' src-tauri/src/{bluetooth,ride}; 
     fail "bluetooth/ and ride/ must not use tauri or import from app/, commands/ or ipc/."
 fi
 # The wire types live in ipc/ alone (AppError serializes itself), so a domain type never goes
-# over the wire as it is. velo-store's serde is for its stored formats, velo-intervals' for
+# over the wire as it is. fliets-store's serde is for its stored formats, fliets-intervals' for
 # intervals.icu's JSON, not the wire.
-if grep -rnwE 'serde|Serialize|Deserialize' src-tauri/src crates/velo-ftms crates/velo-workout \
+if grep -rnwE 'serde|Serialize|Deserialize' src-tauri/src crates/fliets-ftms crates/fliets-workout \
         | grep -vE '^src-tauri/src/(ipc/|app/error\.rs)' | grep -v 'serde_json'; then
-    fail "Only src-tauri/src/ipc/ may use serde; velo-ftms and velo-workout must not."
+    fail "Only src-tauri/src/ipc/ may use serde; fliets-ftms and fliets-workout must not."
 fi
 if grep -rnE '\btauri\b' crates/; then
-    fail "crates/ (velo-ftms, velo-intervals, velo-store, velo-workout) must not use or depend on tauri."
+    fail "crates/ (fliets-ftms, fliets-intervals, fliets-store, fliets-workout) must not use or depend on tauri."
 fi
-# velo-intervals knows intervals.icu, nothing of the app's devices, workouts or database:
+# fliets-intervals knows intervals.icu, nothing of the app's devices, workouts or database:
 # workouts cross as .zwo text, rides as FIT files.
-if grep -rnE '\bvelo[-_](ftms|store|workout)\b' crates/velo-intervals; then
-    fail "crates/velo-intervals must not use or depend on velo-ftms, velo-store or velo-workout."
+if grep -rnE '\bvelo[-_](ftms|store|workout)\b' crates/fliets-intervals; then
+    fail "crates/fliets-intervals must not use or depend on fliets-ftms, fliets-store or fliets-workout."
 fi
-# Only velo-intervals and the app talk HTTP.
+# Only fliets-intervals and the app talk HTTP.
 if grep -rnw reqwest --include='*.rs' --include=Cargo.toml src-tauri crates \
-        | grep -v '^crates/velo-intervals/'; then
-    fail "Only crates/velo-intervals may use reqwest."
+        | grep -v '^crates/fliets-intervals/'; then
+    fail "Only crates/fliets-intervals may use reqwest."
 fi
-# velo-store is the only code that knows SQL. It doesn't use Bluetooth either.
+# fliets-store is the only code that knows SQL. It doesn't use Bluetooth either.
 if grep -rnw rusqlite --include='*.rs' --include=Cargo.toml src-tauri crates \
-        | grep -v '^crates/velo-store/'; then
-    fail "Only crates/velo-store may use rusqlite."
+        | grep -v '^crates/fliets-store/'; then
+    fail "Only crates/fliets-store may use rusqlite."
 fi
-if grep -rnE '\bvelo[-_]ftms\b' crates/velo-store; then
-    fail "crates/velo-store must not use or depend on velo-ftms."
+if grep -rnE '\bvelo[-_]ftms\b' crates/fliets-store; then
+    fail "crates/fliets-store must not use or depend on fliets-ftms."
 fi
 echo "ok"
 

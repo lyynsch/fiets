@@ -1,12 +1,12 @@
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 use thiserror::Error;
-use velo_ftms::{
+use fliets_ftms::{
     connectivity::{ConnectionError, SubscriptionError},
     control_point::ControlPointError,
     gatt::ServiceKind,
 };
-use velo_store::error::StoreError;
-use velo_workout::workout_parser::WorkoutParserError;
+use fliets_store::error::StoreError;
+use fliets_workout::workout_parser::WorkoutParserError;
 
 use crate::{
     app::intervals::IntervalsServiceError,
@@ -34,7 +34,7 @@ pub enum AppError {
     /** What the device is connected as already */
     #[error("This device is already connected as the {0}. Disconnect it first.")]
     DeviceInUse(DeviceKind),
-    #[error("Velo is shutting down.")]
+    #[error("Fliets is shutting down.")]
     ShuttingDown,
     #[error(transparent)]
     Bluetooth(#[from] BluetoothError),

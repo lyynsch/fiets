@@ -31,8 +31,8 @@ pub struct BluetoothDevice {
 }
 
 /**
- * The trainer and the heart rate monitor Velo uses (`get_devices_in_use`), each None without
- * one. A device's `is_connected` is false while its link is down and Velo reconnects it.
+ * The trainer and the heart rate monitor Fliets uses (`get_devices_in_use`), each None without
+ * one. A device's `is_connected` is false while its link is down and Fliets reconnects it.
  * `DevicesInUse` in src/device/device.models.ts.
  */
 #[derive(Serialize, Debug, Clone, PartialEq)]

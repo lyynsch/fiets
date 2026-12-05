@@ -33,7 +33,7 @@ pub enum BluetoothStatus {
     Unknown,
     /** No adapter, or the platform's Bluetooth service didn't answer */
     Unavailable,
-    /** The OS denied Velo access to Bluetooth */
+    /** The OS denied Fliets access to Bluetooth */
     Unauthorized,
 }
 
