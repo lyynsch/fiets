@@ -1,45 +1,79 @@
+<div align="center">
+
+<img src="assets/icon.svg" alt="" width="112">
+
 # Fiets
 
-Fiets is an app for indoor cycling on a smart bike trainer. It connects to the trainer
-and a heart rate monitor over Bluetooth, runs structured workouts by setting the trainer's
-target power block by block (ERG mode), records every ride, and keeps your plans and rides in
-step with [intervals.icu](https://intervals.icu).
+**Structured indoor cycling workouts on your smart trainer, on your own machine.**
 
-It runs entirely on your computer or phone: no account, no server, no tracking.
+Fiets connects to your trainer and heart rate monitor over Bluetooth, rides structured workouts
+in ERG mode, records every ride and keeps your plans in step with
+[intervals.icu](https://intervals.icu). No account, no server, no tracking.
 
-> **Status: early and unreleased.** Fiets is under active development and there are no
-> releases or installers yet. The Bluetooth code follows the specifications and is tested
-> against simulated devices. It has connected to a real trainer and heart rate strap (on
-> Android), but a whole ride on real hardware hasn't been checked yet. Expect rough edges,
-> and see [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platforms](https://img.shields.io/badge/platforms-Linux%20%C2%B7%20Android-lightgrey)
+![Status](https://img.shields.io/badge/status-early%20%26%20unreleased-orange)
+[![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://v2.tauri.app)
+[![Rust](https://img.shields.io/badge/Rust-1.89+-000000?logo=rust)](https://rustup.rs)
+
+<img src="docs/screenshots/desktop-ride.png" alt="The ride screen: power against target, interval and total time left, heart rate, cadence, a live chart of the workout and the intensity bar" width="900">
+
+</div>
+
+> [!WARNING]
+> **Early and unreleased.** Fiets is under active development and there are no releases or
+> installers yet. The Bluetooth code follows the specifications and is tested against
+> simulated devices. It has connected to a real trainer and heart rate strap (on Android), but
+> a whole ride on real hardware hasn't been checked yet. Expect rough edges, and see
+> [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
 
 ## Features
 
-- **Trainer control** over the standard Bluetooth **Fitness Machine Service (FTMS)**: power,
-  cadence and speed from the trainer, target power sent to it, kept and re-applied when the
-  connection drops and comes back. Pausing or resuming on the trainer pauses the workout.
-  Control is **ERG mode only**: the trainer must accept power targets. Between targets (free
-  ride, pause) it is set to a flat road; there is no slope simulation, resistance-level
-  workout or virtual shifting yet.
-- **Heart rate** from any monitor that uses the standard Bluetooth **Heart Rate Service**,
-  connected independently of the trainer.
-- **Reconnects at startup** to the trainer and heart rate monitor you used last time.
-- **Workout library**: import `.zwo`, `.mrc`, `.erg` or FIT workout files or build workouts in
-  the editor (steady blocks, ramps, intervals, free ride, repeat groups, cadence targets, power
-  in % of FTP). Each has a category, tags and a power profile. Search, filter and group the
-  library.
-- **Calendar**: plan workouts for a day, see planned workouts and completed rides together by
-  month or as a list, move plans, add notes, see what's done or missed.
-- **Riding**: power against target, interval and total time remaining, heart rate and cadence,
-  a live chart, pause and resume, and an intensity bar that scales the whole workout up or down
-  in 1 % steps (also with the arrow keys; Space pauses).
-- **Recording that doesn't lose rides**: the ride is written to disk every second, and a ride
-  interrupted by a crash or power cut is recovered the next time Fiets starts.
-- **Ride history and stats**: distance, average, maximum and normalized power, intensity factor,
-  TSS, work in kJ, heart rate and cadence, with a chart of the ride.
-- **intervals.icu** (optional): uploads your rides as FIT activities and syncs planned workouts
-  with your intervals.icu calendar in both directions.
-- Light and dark mode.
+| | |
+|---|---|
+| 🚴 **Trainer control** | Over the standard Bluetooth **Fitness Machine Service (FTMS)**: power, cadence and speed from the trainer, target power sent to it, kept and re-applied when the connection drops and comes back. Pausing or resuming on the trainer pauses the workout. |
+| ❤️ **Heart rate** | From any monitor that uses the standard Bluetooth **Heart Rate Service**, connected independently of the trainer. |
+| 🔁 **Reconnects at startup** | To the trainer and heart rate monitor you used last time. |
+| 📚 **Workout library** | Import `.zwo`, `.mrc`, `.erg` or FIT workout files or build workouts in the editor (steady blocks, ramps, intervals, free ride, repeat groups, cadence targets, power in % of FTP). Each has a category, tags and a power profile. Search, filter and group the library. |
+| 📅 **Calendar** | Plan workouts for a day, see planned workouts and completed rides together by month or as a list, move plans, add notes, see what's done or missed. |
+| ⏱️ **Riding** | Power against target, interval and total time remaining, heart rate and cadence, a live chart, pause and resume, and an intensity bar that scales the whole workout up or down in 1 % steps (also with the arrow keys; Space pauses). |
+| 💾 **Rides aren't lost** | The ride is written to disk every second, and a ride interrupted by a crash or power cut is recovered the next time Fiets starts. |
+| 📈 **Ride history and stats** | Distance, average, maximum and normalized power, intensity factor, TSS, work in kJ, heart rate and cadence, with a chart of the ride. |
+| ☁️ **intervals.icu** (optional) | Uploads your rides as FIT activities and syncs planned workouts with your intervals.icu calendar in both directions. |
+| 🌗 **Light and dark mode** | Follows the system, or switch it in the sidebar. |
+
+Control is **ERG mode only**: the trainer must accept power targets. Between targets (free
+ride, pause) it is set to a flat road; there is no slope simulation, resistance-level workout
+or virtual shifting yet.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/desktop-calendar.png" alt="The calendar by month, with planned workouts and completed rides"><br><sub><b>Calendar</b>: plans and rides by month, time ridden per week</sub></td>
+    <td width="50%"><img src="docs/screenshots/desktop-ride-details.png" alt="A completed ride's stats and power chart, opened from the calendar"><br><sub><b>Ride details</b>: stats, chart and intervals.icu upload</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/desktop-library.png" alt="The workout library as cards with power profiles, categories and tags"><br><sub><b>Library</b>: search, filter by category, duration and tags</sub></td>
+    <td><img src="docs/screenshots/desktop-editor.png" alt="The workout editor with a power chart preview and the blocks"><br><sub><b>Editor</b>: blocks, ramps and repeat groups in % of FTP</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/desktop-devices.png" alt="The device page with a connected trainer and heart rate monitor"><br><sub><b>Devices</b>: trainer and heart rate monitor, with live values</sub></td>
+    <td><img src="docs/screenshots/desktop-library-dark.png" alt="The workout library in dark mode"><br><sub><b>Dark mode</b></sub></td>
+  </tr>
+</table>
+
+On a phone, the sidebar becomes a bottom bar:
+
+<p align="center">
+  <img src="docs/screenshots/phone-ride.png" alt="The ride screen on a phone" width="19%">
+  <img src="docs/screenshots/phone-calendar.png" alt="The calendar as a list on a phone" width="19%">
+  <img src="docs/screenshots/phone-library.png" alt="The library on a phone" width="19%">
+  <img src="docs/screenshots/phone-workout.png" alt="A workout's blocks on a phone" width="19%">
+  <img src="docs/screenshots/phone-devices.png" alt="The device page on a phone, in dark mode" width="19%">
+</p>
+
+<sub>Screenshots taken with sample data.</sub>
 
 ## Requirements
 
