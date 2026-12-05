@@ -371,6 +371,8 @@ other crates and is the only one that uses `reqwest`.
 - **Known bugs and spec deviations are tracked in `KNOWN_ISSUES.md`.** Read the relevant section
   before changing an area. Remove an
   entry in the same commit that fixes it, and add new ones you find but don't fix.
+- **`PRIVACY.md` is the privacy policy linked from the intervals.icu app registration.** Update it
+  in the same commit when what the app stores, sends or asks intervals.icu for changes.
 
 ## Where to find more
 
