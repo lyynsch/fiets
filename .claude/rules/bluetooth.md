@@ -242,8 +242,9 @@ aren't in the repo either.
 
 ## Where this lives in the code
 
-The protocol is the `fliets-ftms` crate (`crates/fliets-ftms/src/`, Tauri-free). FTMS discovery
-(`src-tauri/src/bluetooth/discovery.rs`) and `RideController` (`src-tauri/src/ride/`) use it.
+The protocol is the `fliets-ftms` crate (`crates/fliets-ftms/src/`, Tauri-free). Discovery
+(`src-tauri/src/bluetooth/discovery.rs`) and the app's devices in `src-tauri/src/ride/` use it:
+the `Trainer` (`RideDataProvider`, `RideController`, `TargetWriter`) and the `HeartRateMonitor`.
 
 - Control point: `ControlPointCommand` (typed parameters, `to_payload`) and response parsing in
   `control_point.rs`. `ControlPointClient` (`control_point_client.rs`) implements the

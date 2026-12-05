@@ -75,10 +75,14 @@ FLIETS_INTERVALS_CLIENT_ID=<client id> npm run tauri dev
 ```
 
 Without it, everything else works, and the profile page says that this build can't connect to
-intervals.icu. To get a client id for your own build, register an OAuth application with
-intervals.icu (see the [API access thread](https://forum.intervals.icu/t/api-access-to-intervals-icu/609)
-on its forum) with the redirect URI `http://127.0.0.1/intervals/callback`. Fliets signs in with the
-authorization code flow and PKCE, so it needs no client secret.
+intervals.icu. Fliets has no approved client id of its own yet, so this part hasn't been tried
+against the real service. To get one for your own build, apply at
+[intervals.icu/oauth/apply](https://intervals.icu/oauth/apply) with the redirect URI
+`http://127.0.0.1/intervals/callback`. Fliets signs in with the authorization code flow and
+PKCE, so it needs no client secret.
+
+The access token is kept in the operating system's keychain. On Linux that needs a Secret
+Service such as GNOME Keyring or KWallet.
 
 ## Using Fliets
 
@@ -143,8 +147,8 @@ Each crate builds and tests without Tauri, e.g. `cargo test -p fliets-workout`.
 
 More detail:
 
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): the backend's structure, state,
-  concurrency, data flows and database design (diagram: [`docs/fliets.drawio.png`](docs/fliets.drawio.png))
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): the backend's structure (with a diagram of
+  how the parts connect), state, concurrency, data flows and database design
 - [`CLAUDE.md`](CLAUDE.md): a file-by-file map of the code and the project's conventions
 - [`.claude/rules/`](.claude/rules): coding conventions, and the FTMS protocol notes in
   [`bluetooth.md`](.claude/rules/bluetooth.md)

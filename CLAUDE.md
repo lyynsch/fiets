@@ -376,8 +376,10 @@ other crates and is the only one that uses `reqwest`.
 
 ## Where to find more
 
-- `docs/ARCHITECTURE.md`: backend structure, communication principles, state, concurrency,
-  data flows and the database's design decisions (no type-level detail)
+- `README.md`: what the app does, building it and the data it keeps, for users and contributors
+- `docs/ARCHITECTURE.md`: backend structure (with a diagram of how the parts connect),
+  communication principles, state, concurrency, data flows and the database's design decisions
+  (no type-level detail)
 - `.claude/rules/`: coding conventions, scoped to Rust or frontend files
 - `.claude/rules/bluetooth.md`: FTMS protocol guideline (byte order, Indoor Bike Data layout,
   control point, status), plus where the current code deviates from the spec
@@ -388,4 +390,3 @@ other crates and is the only one that uses `reqwest`.
 - `.claude/agents/`: subagents (rust-backend, react-frontend, ipc-reviewer)
 - `.claude/skills/add-tauri-command/`: checklist for adding a command end to end
 - `docs/TAURI_REACT_BEST_PRACTICES.md`: long-form background (large, read sections on demand)
-- `docs/fliets.drawio.png`: architecture diagram

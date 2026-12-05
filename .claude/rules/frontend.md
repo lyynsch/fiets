@@ -12,7 +12,8 @@ paths:
 - ESLint: `npm run lint`. Type-check with `npx tsc --noEmit`.
 - Named exports for components (`export const DevicePage = () => ...`). Each feature folder has
   an `index.ts` barrel (`src/device/`, `src/workout/`). `App.tsx` is the one default export.
-- Feature code is colocated by feature folder; model/type files use `*.models.ts`.
+- Feature code is colocated by feature folder; model/type files use `*.models.ts`. Keep pure
+  logic there and test it with Vitest in a `*.models.test.ts` beside it (`npm test`).
 - No `any`. Type `invoke<T>(...)` results instead of casting `unknown`.
 
 ## Chakra UI
@@ -35,6 +36,17 @@ paths:
   (`{ kind, message }`, `src/errors.ts`). `showError(title, e)` logs it and shows a toast. Use
   `errorMessage(e)` for the text alone and `kind` to branch.
 - Keep payload TS interfaces in sync with the Rust `Serialize` structs (camelCase fields).
+
+## Shared building blocks
+
+- Every page's root is `Page` (`src/layout/`: title, actions, content), so pages look alike.
+- Every delete of saved data goes through `ConfirmDelete` (`src/components/`), which says what
+  stays.
+- A date shown to the rider is written with `formatDate`/`formatDateTime` and `useDateFormat`
+  (`src/profile/`) in the profile's format, and entered with `DateField`. Only month and
+  weekday names on their own (the calendar's headings) come from `toLocaleDateString`.
+- UI state that should survive a restart (a chosen view) uses `useStoredState`
+  (`src/useStoredState.ts`), with a `fliets.` key.
 
 ## React
 
