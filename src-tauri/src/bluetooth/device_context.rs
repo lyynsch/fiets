@@ -1,23 +1,30 @@
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::{self, Display};
+use std::future::Future;
+use std::hash::Hash;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
 use async_trait::async_trait;
 use btleplug::api::{
     BDAddr, Central, CentralEvent, CentralState, Manager as _, Peripheral as ApiPeripheral,
     ScanFilter, Service,
 };
 use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
-use futures::StreamExt;
-use std::collections::{BTreeSet, HashMap};
-use std::fmt::{self, Display};
-use std::future::Future;
-use std::sync::Arc;
-use std::time::Duration;
+use futures::channel::mpsc::{unbounded, UnboundedSender};
+use futures::{Stream, StreamExt};
+use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::{watch, Mutex, RwLock};
-use tokio::time;
+use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use fliets_ftms::connectivity::{ConnectionError, CONNECT_TIMEOUT};
 use fliets_ftms::gatt::{discover_services, GattPeripheral};
+use fliets_ftms::link_supervisor::LinkDrops;
 
 use super::adapter_state::{follow_adapter_state, status_of, BluetoothStatus};
 use super::error::BluetoothError;
@@ -38,6 +45,18 @@ const SCAN_TIMEOUT: Duration = Duration::from_secs(5);
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /** How long `get_devices` scans before listing what it found. */
 const GET_DEVICES_SCAN_TIME: Duration = Duration::from_secs(8);
+/** How long after the adapter's events ended, or couldn't be had, they are asked for again. */
+const EVENTS_RETRY_INTERVAL: Duration = Duration::from_secs(15);
+/**
+ * How often a device's info is looked up for discovery at most. Its advertisements come many
+ * times a second, each an event, and on BlueZ each lookup is a D-Bus call. A sighting within
+ * this time of the last lookup is dropped: discovery only needs to know it's still there.
+ */
+const SIGHTING_INTERVAL: Duration = Duration::from_secs(2);
+/** Disconnect events kept for link supervisors that haven't read them yet */
+const LINK_DROP_BUFFER: usize = 16;
+
+type CentralEvents = Pin<Box<dyn Stream<Item = CentralEvent> + Send>>;
 
 /**
  * Try creating a device context with a bluetooth manager and the first central adapter.
@@ -121,15 +140,26 @@ pub async fn device_info(peripheral: &Peripheral) -> Result<DeviceInfo, Bluetoot
 }
 
 /**
- * The device info for a discovery event, None for other events.
+ * The device an event says was seen advertising: discovered, or seen again (an RSSI change or
+ * an advertisement's data). None for other events.
  */
-async fn discovered_device(central: &Adapter, event: CentralEvent) -> Option<DeviceInfo> {
-    let (CentralEvent::DeviceDiscovered(id) | CentralEvent::ServicesAdvertisement { id, .. }) =
-        event
-    else {
-        return None;
-    };
+fn sighting(event: CentralEvent) -> Option<PeripheralId> {
+    match event {
+        CentralEvent::DeviceDiscovered(id)
+        | CentralEvent::DeviceUpdated(id)
+        | CentralEvent::ManufacturerDataAdvertisement { id, .. }
+        | CentralEvent::ServiceDataAdvertisement { id, .. }
+        | CentralEvent::ServicesAdvertisement { id, .. } => Some(id),
+        CentralEvent::DeviceConnected(_)
+        | CentralEvent::DeviceDisconnected(_)
+        | CentralEvent::StateUpdate(_) => None,
+    }
+}
 
+/**
+ * What the adapter knows about the device `id`, None if it can't tell.
+ */
+async fn sighted_device(central: &Adapter, id: PeripheralId) -> Option<DeviceInfo> {
     let peripheral = match central.peripheral(&id).await {
         Ok(peripheral) => peripheral,
         Err(e) => {
@@ -161,7 +191,9 @@ pub struct DeviceInfo<Id = PeripheralId> {
 
 /**
  * The Bluetooth adapter: scanning, its events and its state, and connecting to a device.
- * Clones share the adapter and the scan state.
+ * One task reads the adapter's events for as long as the context lives (`follow_events`):
+ * the state for the Bluetooth status, sightings for discovery while it listens, and
+ * disconnects for the link supervisors (`link_drops`). Clones share all of it.
  */
 #[derive(Debug, Clone)]
 pub struct DeviceContext {
@@ -172,10 +204,13 @@ pub struct DeviceContext {
     pub central: Adapter,
 
     scan: Arc<ScanState>,
-    service_data_subs: Arc<Mutex<HashMap<String, Sender<DeviceInfo>>>>,
-    event_token: Arc<RwLock<CancellationToken>>,
-    // Cancels the task `watch_adapter_state` started.
-    state_token: Arc<RwLock<CancellationToken>>,
+    listeners: Arc<Mutex<HashMap<String, Sender<DeviceInfo>>>>,
+    // Whether sightings go to the listeners: from `start_event_listener` to `stop_event_listener`.
+    forwarding: Arc<AtomicBool>,
+    // Every peripheral the adapter reported disconnected.
+    link_drops: broadcast::Sender<PeripheralId>,
+    // Cancels the task `follow_events` started.
+    events_token: Arc<RwLock<CancellationToken>>,
 }
 
 impl DeviceContext {
@@ -184,9 +219,10 @@ impl DeviceContext {
             _manager: manager,
             central,
             scan: Arc::new(ScanState::default()),
-            service_data_subs: Arc::new(Mutex::new(HashMap::new())),
-            event_token: Arc::new(RwLock::new(CancellationToken::new())),
-            state_token: Arc::new(RwLock::new(CancellationToken::new())),
+            listeners: Arc::new(Mutex::new(HashMap::new())),
+            forwarding: Arc::new(AtomicBool::new(false)),
+            link_drops: broadcast::channel(LINK_DROP_BUFFER).0,
+            events_token: Arc::new(RwLock::new(CancellationToken::new())),
         }
     }
 
@@ -277,139 +313,193 @@ impl DeviceContext {
     }
 
     /**
-     * Add a listener for the events received by the DeviceContext
+     * Adds a listener for the devices seen while discovery listens. Replaces the one with the
+     * same `source`.
      */
     pub async fn add_event_listener(&self, source: String, listener: Sender<DeviceInfo>) {
-        let mut subs = self.service_data_subs.lock().await;
-        subs.insert(source, listener);
+        self.listeners.lock().await.insert(source, listener);
     }
 
     /**
-     * Starts a thread listening to the CentralEvents of the Adapter
+     * Starts scanning, and passes every device seen to the listeners until
+     * `stop_event_listener`. The event loop of `follow_events` sees them.
      */
     pub async fn start_event_listener(&self) -> Result<(), BluetoothError> {
         log::debug!(target: &CONTEXT_LOGGER_TARGET, "Start listening to events");
-
-        let token = CancellationToken::new();
-        // A listener that is still running would send every event twice.
-        let previous = std::mem::replace(&mut *self.event_token.write().await, token.clone());
-        previous.cancel();
-
-        let subs = self.service_data_subs.lock().await;
-        let consumers: Vec<Sender<DeviceInfo>> = subs.clone().into_values().collect();
-        drop(subs);
-
-        let mut events = time::timeout(SCAN_TIMEOUT, self.central.events())
-            .await
-            .map_err(|_| BluetoothError::Timeout)?
-            .map_err(|e| BluetoothError::Unknown(e.to_string()))?;
-
         if let Err(e) = self.start_scan().await {
             log::error!(target: &CONTEXT_LOGGER_TARGET, "Could not start scanning {:?}", e);
             return Err(e);
         }
-
-        let central = self.central.clone();
-        let subs = self.service_data_subs.clone();
-        tokio::spawn(async move {
-            loop {
-                let event = tokio::select! {
-                    _ = token.cancelled() => break,
-                    event = events.next() => event,
-                };
-                let Some(event) = event else {
-                    // The adapter's stream ended (bluetoothd restarted, say). Its listeners
-                    // get nothing more, so their channels close, and discovery stops.
-                    log::warn!(target: &CONTEXT_LOGGER_TARGET, "The adapter's events ended");
-                    remove_listeners(&mut *subs.lock().await, &consumers);
-                    break;
-                };
-
-                let Some(info) = discovered_device(&central, event).await else {
-                    continue;
-                };
-                // Never waits for a slow consumer: that would stall all central events.
-                for c in consumers.iter() {
-                    if let Err(e) = c.try_send(info.clone()) {
-                        log::debug!(target: &CONTEXT_LOGGER_TARGET, "Dropping device info: {e}");
-                    }
-                }
-            }
-            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Stopped listening for events");
-        });
-
+        self.forwarding.store(true, Ordering::SeqCst);
         Ok(())
     }
 
     pub async fn stop_event_listener(&self) {
-        let token = self.event_token.write().await;
-        token.cancel();
-        drop(token);
-
+        self.forwarding.store(false, Ordering::SeqCst);
         if let Err(e) = self.stop_scan().await {
             log::warn!(target: &CONTEXT_LOGGER_TARGET, "Could not stop scanning: {e}");
         }
     }
 
     /**
-     * Sets `status` to the adapter's state, and starts a task that keeps it up to date until
-     * the next call: from the adapter's events, and by reading it again every
-     * `REFRESH_INTERVAL` for changes without one (an unplugged adapter). The adapter stops scanning when Bluetooth is switched off, so when it
-     * comes back on, the task starts the scan again if discovery or `get_devices` still
-     * scans. Without the adapter's event stream the state would go stale, and a stale `Off`
-     * would block every command, so the status is `Unknown` then.
+     * The adapter's reports that the peripheral `id` disconnected, for its link supervisor.
+     * Reports missed because the reader fell behind count as one.
      */
-    pub async fn watch_adapter_state(&self, status: watch::Sender<BluetoothStatus>) {
+    pub fn link_drops(&self, id: PeripheralId) -> LinkDrops {
+        drops_of(self.link_drops.subscribe(), id)
+    }
+
+    /**
+     * Sets `status` to the adapter's state, and starts the task that reads the adapter's
+     * events until the next call. It keeps `status` up to date: from the adapter's events, and
+     * by reading the state again every `REFRESH_INTERVAL` for changes without one (an
+     * unplugged adapter). The adapter stops scanning when Bluetooth is switched off, so when it
+     * comes back on, the task starts the scan again if discovery or `get_devices` still scans.
+     * Without the adapter's event stream the state would go stale, and a stale `Off` would
+     * block every command, so the status is `Unknown` then, and the listeners' channels close
+     * (discovery stops) until the task gets the events again, `EVENTS_RETRY_INTERVAL` later.
+     */
+    pub async fn follow_events(&self, status: watch::Sender<BluetoothStatus>) {
         let token = CancellationToken::new();
-        let previous = std::mem::replace(&mut *self.state_token.write().await, token.clone());
+        let previous = std::mem::replace(&mut *self.events_token.write().await, token.clone());
         previous.cancel();
 
+        let events = self.subscribe(&status).await;
+        tokio::spawn(self.clone().run_events(events, status, token));
+    }
+
+    /**
+     * The adapter's events, and `status` set to its state. None, and `Unknown`, if the events
+     * can't be had.
+     */
+    async fn subscribe(&self, status: &watch::Sender<BluetoothStatus>) -> Option<CentralEvents> {
         // Subscribe before reading the state, so a change in between isn't lost.
         let events = match time::timeout(SCAN_TIMEOUT, self.central.events()).await {
             Ok(Ok(events)) => events,
             Ok(Err(e)) => {
-                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Can't follow the adapter's state: {e}");
+                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Can't follow the adapter's events: {e}");
                 status.send_replace(BluetoothStatus::Unknown);
-                return;
+                return None;
             }
             Err(_) => {
-                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Can't follow the adapter's state: getting its events timed out");
+                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Can't follow the adapter's events: getting them timed out");
                 status.send_replace(BluetoothStatus::Unknown);
-                return;
+                return None;
             }
         };
         let current = self.current_status().await;
         log::info!(target: &CONTEXT_LOGGER_TARGET, "Bluetooth is {current:?}");
         status.send_replace(current);
+        Some(events)
+    }
 
-        let states = events.filter_map(|event| async move {
-            match event {
-                CentralEvent::StateUpdate(state) => Some(state),
-                _ => None,
+    /**
+     * Reads `events` until they end, then gets them again after `EVENTS_RETRY_INTERVAL`, until
+     * `token` is cancelled.
+     */
+    async fn run_events(
+        self,
+        mut events: Option<CentralEvents>,
+        status: watch::Sender<BluetoothStatus>,
+        token: CancellationToken,
+    ) {
+        loop {
+            if let Some(events) = events.take() {
+                let (states, state_updates) = unbounded();
+                let follow = follow_adapter_state(
+                    state_updates,
+                    &status,
+                    &token,
+                    || self.current_status(),
+                    || self.scan_again(),
+                );
+                tokio::join!(follow, self.dispatch(events, states, &token));
+                if token.is_cancelled() {
+                    return;
+                }
+                // Discovery gets nothing more: its channel closes, and it stops.
+                self.listeners.lock().await.clear();
             }
-        });
-        let central = self.central.clone();
-        let scan = self.scan.clone();
-        let context = self.clone();
-        tokio::spawn(async move {
-            let refresh = || {
-                let context = context.clone();
-                async move { context.current_status().await }
+            tokio::select! {
+                _ = token.cancelled() => return,
+                _ = time::sleep(EVENTS_RETRY_INTERVAL) => {}
+            }
+            events = self.subscribe(&status).await;
+        }
+    }
+
+    /**
+     * Hands each event to whoever needs it, until the events end or `token` is cancelled: the
+     * state to `states`, a disconnect to `link_drops`, and a sighting, while discovery listens,
+     * to the listeners. Dropping `states` at the end tells the state's follower.
+     */
+    async fn dispatch(
+        &self,
+        mut events: CentralEvents,
+        states: UnboundedSender<CentralState>,
+        token: &CancellationToken,
+    ) {
+        let mut sightings = Sightings::default();
+        loop {
+            let event = tokio::select! {
+                _ = token.cancelled() => return,
+                event = events.next() => event,
             };
-            follow_adapter_state(states, &status, &token, refresh, || {
-                let central = central.clone();
-                let scan = scan.clone();
-                async move {
-                    let restarted = scan
-                        .restart(|| central.start_scan(ScanFilter::default()))
-                        .await;
-                    if let Err(e) = restarted {
-                        log::warn!(target: &CONTEXT_LOGGER_TARGET, "Could not scan again after Bluetooth came on: {e}");
+            let Some(event) = event else {
+                log::warn!(target: &CONTEXT_LOGGER_TARGET, "The adapter's events ended");
+                return;
+            };
+            match event {
+                CentralEvent::StateUpdate(state) => {
+                    // Only fails once the follower is gone, which ends this too.
+                    let _ = states.unbounded_send(state);
+                }
+                CentralEvent::DeviceDisconnected(id) => {
+                    log::debug!(target: &CONTEXT_LOGGER_TARGET, "{id} disconnected");
+                    // Nobody listening is fine.
+                    let _ = self.link_drops.send(id);
+                }
+                event => {
+                    if let Some(id) = sighting(event) {
+                        self.forward_sighting(id, &mut sightings).await;
                     }
                 }
-            })
+            }
+        }
+    }
+
+    /**
+     * Passes the device seen to the listeners while discovery listens, unless it was looked
+     * up within `SIGHTING_INTERVAL`. Never waits for a slow listener: that would stall every
+     * event, the disconnects among them.
+     */
+    async fn forward_sighting(&self, id: PeripheralId, sightings: &mut Sightings<PeripheralId>) {
+        if !self.forwarding.load(Ordering::SeqCst) || !sightings.look_up(&id, Instant::now()) {
+            return;
+        }
+        let Some(info) = sighted_device(&self.central, id).await else {
+            return;
+        };
+        let listeners: Vec<Sender<DeviceInfo>> =
+            self.listeners.lock().await.values().cloned().collect();
+        for listener in listeners {
+            if let Err(e) = listener.try_send(info.clone()) {
+                log::debug!(target: &CONTEXT_LOGGER_TARGET, "Dropping device info: {e}");
+            }
+        }
+    }
+
+    /**
+     * Starts the scan again if it has users, after Bluetooth came back on.
+     */
+    async fn scan_again(&self) {
+        let restarted = self
+            .scan
+            .restart(|| self.central.start_scan(ScanFilter::default()))
             .await;
-        });
+        if let Err(e) = restarted {
+            log::warn!(target: &CONTEXT_LOGGER_TARGET, "Could not scan again after Bluetooth came on: {e}");
+        }
     }
 
     /**
@@ -453,6 +543,11 @@ pub trait DeviceConnector: Send + Sync {
     async fn connect(&self, device_id: &str) -> Result<Self::Peripheral, BluetoothError>;
 
     /**
+     * The adapter's reports that `peripheral` disconnected, for its link supervisor.
+     */
+    fn link_drops(&self, peripheral: &Self::Peripheral) -> LinkDrops;
+
+    /**
      * The services of a connected device. An error if they couldn't be read, which says nothing
      * about the device.
      */
@@ -470,6 +565,10 @@ impl DeviceConnector for DeviceContext {
         self.try_connect_to_device(device_id).await
     }
 
+    fn link_drops(&self, peripheral: &Peripheral) -> LinkDrops {
+        DeviceContext::link_drops(self, ApiPeripheral::id(peripheral))
+    }
+
     async fn discover_services(
         &self,
         peripheral: &Peripheral,
@@ -479,11 +578,63 @@ impl DeviceConnector for DeviceContext {
 }
 
 /**
- * Removes the listeners in `served` from `subs`, so their channels close once `served` is
- * dropped too. A listener added since (a new channel for the same source) stays.
+ * The reports in `drops` about the peripheral `id`. Reports missed because the reader fell
+ * behind count as one: this peripheral's may have been among them.
  */
-fn remove_listeners<T>(subs: &mut HashMap<String, Sender<T>>, served: &[Sender<T>]) {
-    subs.retain(|_, sub| !served.iter().any(|s| s.same_channel(sub)));
+fn drops_of<Id>(drops: broadcast::Receiver<Id>, id: Id) -> LinkDrops
+where
+    Id: PartialEq + Clone + Send + 'static,
+{
+    Box::pin(futures::stream::unfold(
+        (drops, id),
+        |(mut drops, id)| async move {
+            loop {
+                match drops.recv().await {
+                    Ok(dropped) if dropped == id => return Some(((), (drops, id))),
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => return Some(((), (drops, id))),
+                    Err(RecvError::Closed) => return None,
+                }
+            }
+        },
+    ))
+}
+
+/**
+ * When each device was last looked up for discovery, so a device is looked up at most once
+ * per `SIGHTING_INTERVAL`, however often it advertises.
+ */
+#[derive(Debug)]
+struct Sightings<Id> {
+    looked_up: HashMap<Id, Instant>,
+}
+
+impl<Id> Default for Sightings<Id> {
+    fn default() -> Sightings<Id> {
+        Sightings {
+            looked_up: HashMap::new(),
+        }
+    }
+}
+
+impl<Id: Eq + Hash + Clone> Sightings<Id> {
+    /** Devices remembered at most; then those past their interval are forgotten. */
+    const LIMIT: usize = 1024;
+
+    /**
+     * Whether to look the device `id` seen at `now` up, and if so, remembers it.
+     */
+    fn look_up(&mut self, id: &Id, now: Instant) -> bool {
+        let recent = |at: &Instant| now.saturating_duration_since(*at) < SIGHTING_INTERVAL;
+        if self.looked_up.get(id).is_some_and(recent) {
+            return false;
+        }
+        if self.looked_up.len() >= Self::LIMIT {
+            self.looked_up.retain(|_, at| recent(at));
+        }
+        self.looked_up.insert(id.clone(), now);
+        true
+    }
 }
 
 /**
@@ -626,28 +777,63 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use tokio::sync::mpsc;
-    use tokio::time::Instant;
+    use std::sync::atomic::AtomicUsize;
 
     use super::*;
 
+    #[tokio::test]
+    async fn a_peripheral_gets_its_own_drops_only() {
+        let (sender, _) = broadcast::channel(8);
+        let mut drops = drops_of(sender.subscribe(), 1_u32);
+
+        sender.send(2).unwrap();
+        sender.send(1).unwrap();
+        drop(sender);
+
+        assert_eq!(drops.next().await, Some(()));
+        assert_eq!(
+            drops.next().await,
+            None,
+            "the other's drop and then the end"
+        );
+    }
+
+    #[tokio::test]
+    async fn missed_drops_count_as_one() {
+        let (sender, _) = broadcast::channel(2);
+        let mut drops = drops_of(sender.subscribe(), 1_u32);
+
+        for other in 2..6 {
+            sender.send(other).unwrap();
+        }
+        drop(sender);
+
+        assert_eq!(drops.next().await, Some(()));
+        assert_eq!(drops.next().await, None);
+    }
+
     #[test]
-    fn ended_events_remove_the_listeners_they_served_and_close_their_channels() {
-        let (served, served_rx) = mpsc::channel::<u8>(1);
-        let (newer, newer_rx) = mpsc::channel::<u8>(1);
-        let mut subs = HashMap::from([
-            ("discovery".to_string(), served.clone()),
-            ("other".to_string(), newer),
-        ]);
+    fn a_device_is_looked_up_once_per_interval() {
+        let mut sightings = Sightings::default();
+        let start = Instant::now();
 
-        remove_listeners(&mut subs, std::slice::from_ref(&served));
-        drop(served);
+        assert!(sightings.look_up(&1, start));
+        assert!(!sightings.look_up(&1, start + SIGHTING_INTERVAL / 2));
+        assert!(sightings.look_up(&2, start + SIGHTING_INTERVAL / 2));
+        assert!(sightings.look_up(&1, start + SIGHTING_INTERVAL));
+    }
 
-        assert_eq!(subs.keys().collect::<Vec<_>>(), ["other"]);
-        assert!(served_rx.is_closed());
-        assert!(!newer_rx.is_closed());
+    #[test]
+    fn devices_past_their_interval_are_forgotten_at_the_limit() {
+        let mut sightings = Sightings::default();
+        let start = Instant::now();
+        for id in 0..Sightings::<usize>::LIMIT {
+            sightings.look_up(&id, start);
+        }
+
+        assert!(sightings.look_up(&usize::MAX, start + SIGHTING_INTERVAL));
+
+        assert_eq!(sightings.looked_up.len(), 1);
     }
 
     #[tokio::test]

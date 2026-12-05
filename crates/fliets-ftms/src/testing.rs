@@ -359,6 +359,16 @@ impl FakePeripheral {
     }
 
     /**
+     * The link drops and comes back before anyone checks, and the notification streams don't
+     * end, as on a platform whose stream outlives the link. Nothing a check could see
+     * changes: only the OS's report of the drop tells. On a real device the subscriptions
+     * would be gone with the old link.
+     */
+    pub fn blip_link(&self) {
+        self.state().connected = true;
+    }
+
+    /**
      * The link comes back without a `connect` call, like an OS reconnect.
      */
     pub fn restore_link_silently(&self) {

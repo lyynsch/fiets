@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import { Toaster, toaster } from '@/components/ui/toaster';
 import { useFollowDevices } from '@/device';
 import { AppError, errorMessage } from '@/errors';
+import { useRecoveredRidesNotice } from '@/history';
 import { useFollowIntervals } from '@/intervals';
 import { AppShell } from '@/layout';
 
@@ -21,6 +22,8 @@ const App = () => {
   useFollowDevices();
   // INTERVALS_STATUS says when a sync changed the plans or the rides, whatever page is open.
   useFollowIntervals();
+  // The rides an earlier run was still recording or saving when it closed.
+  useRecoveredRidesNotice();
 
   // Errors from background tasks (APP_ERROR in src-tauri/src/app/events.rs) have no invoke to
   // reject, so they are shown here, whatever page is open. The backend holds those reported

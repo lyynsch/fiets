@@ -2,6 +2,8 @@
 //! measurements and the runner's events, and hands them to a `RecordingJournal` (the database
 //! in the app) about once a second. A workout never waits for the journal: while it fails,
 //! the recorder keeps everything in memory and tries again, less often the longer it fails.
+//! It keeps every event until the end, so a journal that lost the recording (its database
+//! was set aside) gets it again from the start.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -70,6 +72,15 @@ pub trait JournalError: std::error::Error + Send + 'static {
      * another reason (a database from a newer Fliets, say), in case someone fixes the cause.
      */
     fn is_transient(&self) -> bool;
+
+    /**
+     * Whether the journal has no recording by this id (any more): its database was set aside
+     * as damaged, and a new one took its place. `begin` files it again, after which the
+     * recorder sends every event from the start once more.
+     */
+    fn is_recording_missing(&self) -> bool {
+        false
+    }
 }
 
 /**
@@ -228,7 +239,8 @@ impl WorkoutRecorder {
             errors,
             clock: Instant::now(),
             builder: RecordBuilder::new(start.clone()),
-            pending: vec![],
+            events: vec![],
+            flushed: 0,
             next_seq: 0,
             begun: false,
             failures: 0,
@@ -304,8 +316,10 @@ struct Recorder<J: RecordingJournal> {
     errors: JournalErrors<J::Error>,
     clock: Instant,
     builder: RecordBuilder,
-    /** Collected, not in the journal yet, in `seq` order */
-    pending: Vec<StampedEvent>,
+    /** Every event collected, in `seq` order */
+    events: Vec<StampedEvent>,
+    /** How many of `events` the journal has; the rest are pending */
+    flushed: usize,
     next_seq: u64,
     begun: bool,
     /** Journal calls that failed in a row. Only the first of them is reported. */
@@ -408,7 +422,7 @@ impl<J: RecordingJournal> Recorder<J> {
         let seq = self.next_seq;
         self.next_seq += 1;
         self.send_live(seq, t_ms, &event);
-        self.pending.push(StampedEvent { seq, t_ms, event });
+        self.events.push(StampedEvent { seq, t_ms, event });
     }
 
     /**
@@ -440,7 +454,7 @@ impl<J: RecordingJournal> Recorder<J> {
 
     /**
      * The journal call to run next: `begin` until it succeeded, then `append` of everything
-     * pending. None when there is nothing to send.
+     * the journal doesn't have yet. None when there is nothing to send.
      */
     fn next_sync(&self) -> Option<InFlight<J::Error>> {
         let journal = Arc::clone(&self.journal);
@@ -450,11 +464,12 @@ impl<J: RecordingJournal> Recorder<J> {
                 Synced::Begun(journal.begin(&header).await)
             }));
         }
-        if self.pending.is_empty() {
+        let pending = self.events.get(self.flushed..).unwrap_or_default();
+        if pending.is_empty() {
             return None;
         }
         let recording_id = self.header.recording_id.clone();
-        let events = self.pending.clone();
+        let events = pending.to_vec();
         Some(Box::pin(async move {
             let result = journal.append(&recording_id, &events).await;
             Synced::Appended(events.len(), result)
@@ -474,7 +489,7 @@ impl<J: RecordingJournal> Recorder<J> {
             }
             Synced::Appended(sent, result) => {
                 if self.succeeded(result) {
-                    self.pending.drain(..sent.min(self.pending.len()));
+                    self.flushed = (self.flushed + sent).min(self.events.len());
                 }
                 false
             }
@@ -506,9 +521,21 @@ impl<J: RecordingJournal> Recorder<J> {
     /**
      * Whether the journal call succeeded. After a failure the next call waits (`retry_delay`).
      * Only the first failure of a streak is reported, and logged above debug level; the data
-     * stays here either way.
+     * stays here either way. A journal that lost the recording gets it filed again, with every
+     * event, after a short wait; that isn't reported, the database said why it was set aside.
      */
     fn succeeded(&mut self, result: Result<(), J::Error>) -> bool {
+        if let Err(e) = &result {
+            if e.is_recording_missing() {
+                let delay = retry_delay(self.failures, true);
+                log::warn!(target: LOGGER_TARGET, "The journal lost the recording, filing it again in {delay:?}: {e}");
+                self.begun = false;
+                self.flushed = 0;
+                self.next_call_at = Instant::now() + delay;
+                self.failures = self.failures.saturating_add(1);
+                return false;
+            }
+        }
         match result {
             Ok(()) => {
                 if self.failures > 0 {
@@ -884,6 +911,58 @@ mod tests {
 
             let record = journal.record(&id).unwrap();
             assert_eq!(record.recording.series.power_w.values(), [120]);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_journal_that_lost_the_recording_gets_it_again_from_the_start_unreported() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            let reported = Arc::new(Mutex::new(0));
+            let mut test = TestRecorder::start_reporting(journal.clone(), reported.clone());
+            test.measure(power(100)).await;
+            test.wait(1_500).await;
+            assert_eq!(seqs(&journal.events(&test.id)), [0, 1]);
+
+            journal.lose_recordings();
+            test.measure(power(110)).await;
+            test.wait(3_000).await;
+
+            assert_eq!(
+                seqs(&journal.events(&test.id)),
+                [0, 1, 2],
+                "filed again, with every event"
+            );
+            test.event(WorkoutEvent::Ended(Phase::Finished)).await;
+            let (journal, id) = test.finished().await;
+            let record = journal.record(&id).unwrap();
+            assert_eq!(record.recording.series.power_w.values(), [100, 110]);
+            assert_eq!(*reported.lock().unwrap(), 0);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_record_whose_recording_was_lost_at_the_end_is_filed_again() {
+        guard(async {
+            let journal = MemoryJournal::new();
+            let mut test = TestRecorder::start(journal.clone());
+            test.measure(power(120)).await;
+            test.wait(1_500).await;
+
+            journal.lose_recordings();
+            test.event(WorkoutEvent::Ended(Phase::Stopped)).await;
+            let (journal, id) = test.finished().await;
+
+            let record = journal.record(&id).unwrap();
+            assert_eq!(record.recording.series.power_w.values(), [120]);
+            assert_eq!(record.end, RecordEnd::Stopped);
+            let calls = journal.calls();
+            assert_eq!(
+                calls[calls.len() - 3..],
+                [JournalCall::Finish, JournalCall::Begin, JournalCall::Finish]
+            );
         })
         .await;
     }

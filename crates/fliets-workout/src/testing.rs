@@ -88,9 +88,12 @@ pub enum JournalFailure {
     /** `fail`: calling again may help */
     #[error("The journal failed, as the test told it to.")]
     Transient,
-    /** `fail_for_good`, or a recording it never began: calling again can't help */
+    /** `fail_for_good`: calling again can't help */
     #[error("The journal failed for good.")]
     Permanent,
+    /** A recording it never began, or lost (`lose_recordings`): `begin` files it again */
+    #[error("The journal has no such recording.")]
+    NoRecording,
 }
 
 #[derive(Debug, Default)]
@@ -127,6 +130,14 @@ impl MemoryJournal {
      */
     pub fn fail_for_good(&self, failing: bool) {
         self.lock().failing = failing.then_some(JournalFailure::Permanent);
+    }
+
+    /**
+     * Forgets every recording, as when the database file is set aside as damaged and a new
+     * one takes its place.
+     */
+    pub fn lose_recordings(&self) {
+        self.lock().recordings.clear();
     }
 
     /** Every call waits while `stalled`, as on a slow database. */
@@ -233,7 +244,7 @@ impl RecordingJournal for MemoryJournal {
         let mut state = self.lock();
         let Some(stored) = state.recordings.get_mut(recording_id) else {
             // As the database's foreign key would.
-            return Err(JournalFailure::Permanent);
+            return Err(JournalFailure::NoRecording);
         };
         for event in events {
             stored
@@ -252,7 +263,7 @@ impl RecordingJournal for MemoryJournal {
         self.call(JournalCall::Finish).await?;
         let mut state = self.lock();
         let Some(stored) = state.recordings.get_mut(recording_id) else {
-            return Err(JournalFailure::Permanent);
+            return Err(JournalFailure::NoRecording);
         };
         stored.events.clear();
         stored.record = Some(record.clone());
@@ -263,6 +274,10 @@ impl RecordingJournal for MemoryJournal {
 impl JournalError for JournalFailure {
     fn is_transient(&self) -> bool {
         *self == JournalFailure::Transient
+    }
+
+    fn is_recording_missing(&self) -> bool {
+        *self == JournalFailure::NoRecording
     }
 }
 
@@ -290,8 +305,8 @@ impl InspectJournal for MemoryJournal {
 /**
  * What every `RecordingJournal` must do, so `MemoryJournal` can stand in for the database: every
  * call can be repeated, appends keep each `seq` once, `finish` replaces the events by the
- * record, and an append to a recording it never began fails, for good. Asserts; for tests
- * only.
+ * record, and an append or a finish of a recording it never began fails, saying that the
+ * recording is missing. Asserts; for tests only.
  */
 pub async fn check_recording_journal<J: InspectJournal>(journal: &J) {
     let header = suite_header("Sweet spot");
@@ -341,9 +356,16 @@ pub async fn check_recording_journal<J: InspectJournal>(journal: &J) {
 
     let never_begun = journal.append(&RecordingId::random(), &events).await;
     assert!(
-        never_begun.is_err_and(|e| !e.is_transient()),
-        "an append to a recording never begun fails, and calling again can't help"
+        never_begun.is_err_and(|e| !e.is_transient() && e.is_recording_missing()),
+        "an append to a recording never begun fails, saying it is missing"
     );
+    if let Some(record) = &record {
+        let never_begun = journal.finish(&RecordingId::random(), record).await;
+        assert!(
+            never_begun.is_err_and(|e| !e.is_transient() && e.is_recording_missing()),
+            "finishing a recording never begun fails, saying it is missing"
+        );
+    }
 }
 
 fn suite_header(name: &str) -> JournalHeader {

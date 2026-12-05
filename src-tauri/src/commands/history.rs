@@ -1,9 +1,9 @@
-use tauri::State;
 use fliets_store::workout_history::{CompletedWorkoutId, WorkoutHistory};
 use fliets_workout::recorder::RecordingId;
+use tauri::State;
 
 use crate::{
-    app::error::AppResult,
+    app::{error::AppResult, recovered_rides::RecoveredRides},
     ipc::history::{CompletedWorkoutDetail, CompletedWorkoutSummary},
 };
 
@@ -61,4 +61,14 @@ pub async fn delete_completed_workout(
 ) -> AppResult<()> {
     history.delete(CompletedWorkoutId(id)).await?;
     Ok(())
+}
+
+/**
+ * How many rides the recovery at startup brought back, those an earlier run was recording when
+ * it ended (closed while the database failed, or killed). Waits for the recovery. Only the
+ * first call gets the number, later ones 0, so the rider is told once.
+ */
+#[tauri::command(async)]
+pub async fn take_recovered_rides(recovered: State<'_, RecoveredRides>) -> AppResult<usize> {
+    Ok(recovered.take().await)
 }

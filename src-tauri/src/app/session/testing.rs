@@ -6,12 +6,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use btleplug::api::Service;
-use tokio::sync::{broadcast, mpsc, watch};
-use tokio::time::{sleep, timeout};
-use uuid::Uuid;
 use fliets_ftms::connectivity::ConnectionError;
 use fliets_ftms::fitness_machine_service::FitnessMachineService;
 use fliets_ftms::gatt::GattPeripheral as _;
+use fliets_ftms::link_supervisor::{no_link_drops, LinkDrops};
 use fliets_ftms::testing::{fitness_machine_service, heart_rate_service, Call, FakePeripheral};
 use fliets_ftms::uuids::FMC_CONTROL_POINT_UUID;
 use fliets_store::workout_library::WorkoutLibrary;
@@ -23,6 +21,9 @@ use fliets_workout::{
     testing::MemoryJournal,
     workout_parser::{Block, Workout},
 };
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio::time::{sleep, timeout};
+use uuid::Uuid;
 
 use crate::{
     app::{
@@ -105,6 +106,10 @@ impl DeviceConnector for FakeConnector {
             .await
             .map_err(|e| BluetoothError::DeviceConnectionFailed(e.to_string()))?;
         Ok(peripheral.clone())
+    }
+
+    fn link_drops(&self, _peripheral: &FakePeripheral) -> LinkDrops {
+        no_link_drops()
     }
 
     async fn discover_services(
@@ -193,9 +198,14 @@ pub(crate) async fn connect_monitor_to(
  */
 pub(crate) async fn trainer_on(peripheral: &FakePeripheral) -> Trainer<FakePeripheral> {
     let fms = FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
-    Trainer::setup(fms, broadcast::channel(8).0, Arc::new(|_| {}))
-        .await
-        .unwrap()
+    Trainer::setup(
+        fms,
+        no_link_drops(),
+        broadcast::channel(8).0,
+        Arc::new(|_| {}),
+    )
+    .await
+    .unwrap()
 }
 
 pub(crate) fn no_discovery() -> Slot<DeviceDiscovery<FakeDeviceEvents>> {

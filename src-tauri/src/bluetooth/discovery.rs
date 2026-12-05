@@ -2,10 +2,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use btleplug::platform::PeripheralId;
+use fliets_ftms::advertisement::{advertises_heart_rate_service, advertises_indoor_bike};
 use tokio::sync::mpsc::{channel, Sender};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-use fliets_ftms::advertisement::{advertises_heart_rate_service, advertises_indoor_bike};
 
 use crate::bluetooth::device_context::{DeviceContext, DeviceEventSource, DeviceInfo};
 use crate::bluetooth::error::BluetoothError;
@@ -16,12 +16,14 @@ static LOGGER_TARGET: &str = "Discovery";
  * Discovery: passes on the devices Fliets can use among those `events` reports, FTMS indoor bikes
  * and heart rate monitors (see `DiscoveredDevice::classify`).
  */
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct DeviceDiscovery<E: DeviceEventSource = DeviceContext> {
     events: E,
     // Set while discovery runs. Held for the whole start and stop, so a stop waits for a start
     // in progress instead of finding no token and leaving the scan on.
     token: Arc<Mutex<Option<CancellationToken>>>,
+    // The running discovery's handler, told when it stops. Locked after `token`.
+    handler: Arc<Mutex<Option<Sender<DiscoveryEvent<E::Id>>>>>,
 }
 
 /**
@@ -45,6 +47,31 @@ impl fmt::Display for DeviceKind {
     }
 }
 
+// By hand: derive would require `E::Id: Clone`, but clones share the state.
+impl<E: DeviceEventSource> Clone for DeviceDiscovery<E> {
+    fn clone(&self) -> Self {
+        DeviceDiscovery {
+            events: self.events.clone(),
+            token: self.token.clone(),
+            handler: self.handler.clone(),
+        }
+    }
+}
+
+/**
+ * What discovery tells its handler.
+ */
+#[derive(Debug, Clone, PartialEq)]
+pub enum DiscoveryEvent<Id = PeripheralId> {
+    /** A device Fliets can use was seen advertising, for the first time or again */
+    Seen(DiscoveredDevice<Id>),
+    /**
+     * Discovery stopped: devices in range aren't seen any more until it starts again, which
+     * the next `Seen` shows
+     */
+    Stopped,
+}
+
 /**
  * A device Fliets can use, and what as.
  */
@@ -59,12 +86,13 @@ impl<E: DeviceEventSource> DeviceDiscovery<E> {
         DeviceDiscovery {
             events,
             token: Arc::new(Mutex::new(None)),
+            handler: Arc::new(Mutex::new(None)),
         }
     }
 
     pub async fn start(
         &self,
-        device_event_handler: Sender<DiscoveredDevice<E::Id>>,
+        device_event_handler: Sender<DiscoveryEvent<E::Id>>,
     ) -> Result<(), BluetoothError> {
         // Held until discovery runs. Starting is short: the event stream and starting the scan,
         // each bounded by `DeviceContext`.
@@ -90,9 +118,14 @@ impl<E: DeviceEventSource> DeviceDiscovery<E> {
             return Err(e);
         }
         *token_opt = Some(token.clone());
+        *self.handler.lock().await = Some(device_event_handler.clone());
 
         let t = token.child_token();
-        let (running, events) = (self.token.clone(), self.events.clone());
+        let (running, events, handler) = (
+            self.token.clone(),
+            self.events.clone(),
+            self.handler.clone(),
+        );
         tokio::spawn(async move {
             loop {
                 let device_info = tokio::select! {
@@ -103,14 +136,14 @@ impl<E: DeviceEventSource> DeviceDiscovery<E> {
                     // The events ended without a stop: stop, so the next start begins anew
                     // instead of finding the token and doing nothing.
                     log::warn!(target: &LOGGER_TARGET, "The device events ended, stopping discovery");
-                    stop_ended(&running, &token, &events).await;
+                    stop_ended(&running, &token, &events, &handler).await;
                     break;
                 };
                 log::debug!(target: &LOGGER_TARGET, "Got device info {:?}", device_info);
 
                 if let Some(device) = DiscoveredDevice::classify(device_info) {
                     log::info!(target: &LOGGER_TARGET, "Found {:?} {:?}", device.kind, device.info.id);
-                    if let Err(e) = device_event_handler.try_send(device) {
+                    if let Err(e) = device_event_handler.try_send(DiscoveryEvent::Seen(device)) {
                         log::warn!(target: &LOGGER_TARGET, "Dropping device info: {e}");
                     }
                 }
@@ -133,6 +166,19 @@ impl<E: DeviceEventSource> DeviceDiscovery<E> {
         token.cancel();
 
         self.events.stop_listening().await;
+        tell_stopped(&self.handler).await;
+    }
+}
+
+/**
+ * Tells the handler of the last start that discovery stopped. Never waits for it.
+ */
+async fn tell_stopped<Id>(handler: &Mutex<Option<Sender<DiscoveryEvent<Id>>>>) {
+    let Some(handler) = handler.lock().await.take() else {
+        return;
+    };
+    if let Err(e) = handler.try_send(DiscoveryEvent::Stopped) {
+        log::warn!(target: &LOGGER_TARGET, "Could not tell that discovery stopped: {e}");
     }
 }
 
@@ -143,6 +189,7 @@ async fn stop_ended<E: DeviceEventSource>(
     running: &Mutex<Option<CancellationToken>>,
     token: &CancellationToken,
     events: &E,
+    handler: &Mutex<Option<Sender<DiscoveryEvent<E::Id>>>>,
 ) {
     let mut running = running.lock().await;
     // Not cancelled: still the running discovery's token, since a start never replaces it.
@@ -152,6 +199,7 @@ async fn stop_ended<E: DeviceEventSource>(
     token.cancel();
     running.take();
     events.stop_listening().await;
+    tell_stopped(handler).await;
 }
 
 /**
@@ -192,9 +240,9 @@ mod tests {
     use std::time::Duration;
 
     use btleplug::api::BDAddr;
+    use fliets_ftms::uuids::{FITNESS_MACHINE_SERVICE_UUID, HEART_RATE_SERVICE_UUID};
     use tokio::sync::mpsc;
     use tokio::time::{sleep, timeout};
-    use fliets_ftms::uuids::{FITNESS_MACHINE_SERVICE_UUID, HEART_RATE_SERVICE_UUID};
 
     use super::*;
     use crate::bluetooth::testing::{FakeDeviceEvents, StartBehaviour};
@@ -214,7 +262,7 @@ mod tests {
             events.advertise(advertising(2, INDOOR_BIKE));
 
             // The treadmill came first.
-            assert_eq!(found.recv().await.unwrap().info.id, 2);
+            assert_eq!(seen(&mut found).await, 2);
         })
         .await;
     }
@@ -229,7 +277,7 @@ mod tests {
             events.advertise(advertising_services(1, vec![]));
             events.advertise(advertising_services(2, vec![HEART_RATE_SERVICE_UUID]));
 
-            assert_eq!(found.recv().await.unwrap().info.id, 2);
+            assert_eq!(seen(&mut found).await, 2);
         })
         .await;
     }
@@ -258,10 +306,10 @@ mod tests {
             events.advertise(advertising(1, INDOOR_BIKE));
             events.advertise(advertising(2, INDOOR_BIKE));
             sleep(Duration::from_millis(10)).await;
-            assert_eq!(found.recv().await.unwrap().info.id, 1);
+            assert_eq!(seen(&mut found).await, 1);
             events.advertise(advertising(3, INDOOR_BIKE));
 
-            assert_eq!(found.recv().await.unwrap().info.id, 3);
+            assert_eq!(seen(&mut found).await, 3);
         })
         .await;
     }
@@ -311,6 +359,23 @@ mod tests {
             until(|| events.listener_closed()).await;
             assert_eq!(events.stops(), 1);
             assert!(!events.is_listening());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_handler_is_told_when_discovery_stops_or_its_events_end() {
+        guard(async {
+            let (discovery, events) = discovery();
+            let (handler, mut found) = mpsc::channel(8);
+            discovery.start(handler.clone()).await.unwrap();
+            discovery.stop().await;
+            assert_eq!(found.recv().await, Some(DiscoveryEvent::Stopped));
+
+            discovery.start(handler).await.unwrap();
+            events.end_events();
+
+            assert_eq!(found.recv().await, Some(DiscoveryEvent::Stopped));
         })
         .await;
     }
@@ -367,7 +432,7 @@ mod tests {
             discovery.start(handler).await.unwrap();
             events.advertise(advertising(1, INDOOR_BIKE));
 
-            assert_eq!(found.recv().await.unwrap().info.id, 1);
+            assert_eq!(seen(&mut found).await, 1);
             assert_eq!(events.starts(), 2);
             discovery.stop().await;
             assert_eq!(events.stops(), 2, "one stop for each start");
@@ -386,7 +451,7 @@ mod tests {
             discovery.start(handler).await.unwrap();
             events.advertise(advertising(1, INDOOR_BIKE));
 
-            assert_eq!(found.recv().await.unwrap().info.id, 1);
+            assert_eq!(seen(&mut found).await, 1);
             assert_eq!(events.starts(), 2);
         })
         .await;
@@ -420,6 +485,18 @@ mod tests {
             address: BDAddr::default(),
             services,
             service_data: HashMap::new(),
+        }
+    }
+
+    /**
+     * The id of the next device seen, skipping that discovery stopped.
+     */
+    async fn seen(found: &mut mpsc::Receiver<DiscoveryEvent<u32>>) -> u32 {
+        loop {
+            match found.recv().await.unwrap() {
+                DiscoveryEvent::Seen(device) => return device.info.id,
+                DiscoveryEvent::Stopped => {}
+            }
         }
     }
 
