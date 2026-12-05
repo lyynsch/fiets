@@ -15,6 +15,7 @@ import {
 import { FormEvent, KeyboardEvent, ReactNode, useEffect, useRef, useState } from 'react';
 import { LuPencil } from 'react-icons/lu';
 import { errorMessage, showError } from '@/errors';
+import { IntervalsConnection } from '@/intervals/IntervalsConnection';
 import { Page } from '@/layout';
 import {
   DATE_FORMATS,
@@ -165,6 +166,9 @@ const ProfileFields = ({ saved }: { saved: UserProfile }) => {
             />
           )}
         </ProfileRow>
+      </Section>
+      <Section title="intervals.icu">
+        <IntervalsConnection />
       </Section>
     </Stack>
   );

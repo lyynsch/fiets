@@ -1,5 +1,7 @@
 use serde::Serialize;
-use velo_store::workout_history::{CompletedWorkout, HistoryEntry, RideLinks};
+use velo_store::workout_history::{
+    CompletedWorkout, HistoryEntry, RideLinks, UploadState, UploadStatus,
+};
 use velo_workout::record::RecordEnd;
 use velo_workout::stats::RideStats;
 
@@ -29,6 +31,44 @@ pub struct CompletedWorkoutSummary {
     pub workout_id: Option<i64>,
     /** The plan it was ridden for, null if none or once deleted */
     pub planned_workout_id: Option<i64>,
+    /** Its upload to intervals.icu, null if it was never meant to go there */
+    pub upload: Option<UploadDto>,
+}
+
+/**
+ * Where a ride's upload to intervals.icu stands. `RideUpload` in
+ * src/history/history.models.ts.
+ */
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadDto {
+    pub status: UploadStatusDto,
+    /** intervals.icu's activity, once uploaded (if it said) */
+    pub activity_id: Option<String>,
+    /** Why the last attempt failed */
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UploadStatusDto {
+    Pending,
+    Uploaded,
+    Failed,
+}
+
+impl From<UploadState> for UploadDto {
+    fn from(upload: UploadState) -> UploadDto {
+        UploadDto {
+            status: match upload.status {
+                UploadStatus::Pending => UploadStatusDto::Pending,
+                UploadStatus::Uploaded => UploadStatusDto::Uploaded,
+                UploadStatus::Failed => UploadStatusDto::Failed,
+            },
+            activity_id: upload.activity_id,
+            error: upload.error,
+        }
+    }
 }
 
 /**
@@ -96,6 +136,7 @@ impl From<HistoryEntry> for CompletedWorkoutSummary {
             workout_ms: entry.elapsed_ms.saturating_sub(entry.paused_ms),
             workout_id: workout_id(entry.links),
             planned_workout_id: planned_workout_id(entry.links),
+            upload: entry.upload.map(UploadDto::from),
         }
     }
 }
@@ -141,6 +182,7 @@ impl From<CompletedWorkout> for CompletedWorkoutDetail {
                 workout_ms: record.workout_ms(),
                 workout_id: workout_id(completed.links),
                 planned_workout_id: planned_workout_id(completed.links),
+                upload: completed.upload.map(UploadDto::from),
             },
             ftp: recording.ftp_w,
             stats: RideStats::of(&record).into(),
@@ -188,6 +230,11 @@ mod tests {
                 workout_id: Some(WorkoutId(4)),
                 planned_workout_id: Some(PlannedWorkoutId(5)),
             },
+            upload: Some(UploadState {
+                status: UploadStatus::Uploaded,
+                activity_id: Some("i123".into()),
+                error: None,
+            }),
         });
 
         assert_eq!(
@@ -203,6 +250,7 @@ mod tests {
                 "workoutMs": 45_000,
                 "workoutId": 4,
                 "plannedWorkoutId": 5,
+                "upload": { "status": "uploaded", "activityId": "i123", "error": null },
             })
         );
     }
@@ -218,10 +266,11 @@ mod tests {
             elapsed_ms: 60_000,
             paused_ms: 0,
             links: RideLinks::default(),
+            upload: None,
         });
 
         let json = serde_json::to_value(summary).unwrap();
-        for key in ["workoutName", "workoutId", "plannedWorkoutId"] {
+        for key in ["workoutName", "workoutId", "plannedWorkoutId", "upload"] {
             assert_eq!(json[key], serde_json::Value::Null, "{key}");
         }
     }
@@ -249,6 +298,7 @@ mod tests {
             id: CompletedWorkoutId(3),
             workout_name: Some("Steady".into()),
             links: RideLinks::default(),
+            upload: None,
             record,
         }))
         .unwrap();

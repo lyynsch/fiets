@@ -13,6 +13,7 @@ use std::time::Duration;
 use log::LevelFilter;
 use tauri::{App, AppHandle, Manager, RunEvent};
 use tauri_plugin_log::{self, Target, TargetKind};
+use velo_workout::runner::Phase;
 use velo_store::{
     error::StoreError, last_devices::LastDevices, recording_journal::WorkoutJournal,
     recovery::Recovery, Store,
@@ -23,7 +24,8 @@ use app::{
         manage_channels, AppErrorChannel, BluetoothStatusChannel, MeasurementChannel,
         RecordingChannel,
     },
-    emitters::spawn_emitters,
+    emitters::{spawn_emitters, spawn_intervals_emitter},
+    intervals::IntervalsService,
     reconnects::Reconnects,
     session::{self, reconnect_last_devices, set_up_bluetooth, TrainerSlots},
     state::Slot,
@@ -35,6 +37,10 @@ use commands::{
         connect_to_device, connect_to_heart_rate_monitor, disconnect_from_device,
         disconnect_from_heart_rate_monitor, get_bluetooth_status, get_devices, get_devices_in_use,
         get_reconnect_status, start_device_discovery, stop_device_discovery, stop_reconnecting,
+    },
+    intervals::{
+        cancel_connect_intervals, connect_intervals, disconnect_intervals, get_intervals_status,
+        sync_intervals, upload_completed_workout,
     },
     history::{
         delete_completed_workout, find_completed_workout, get_completed_workout,
@@ -140,6 +146,7 @@ pub fn run() {
             app.manage(store.history.clone());
             app.manage(store.recovery.clone());
             app.manage(store.last_devices.clone());
+            app.manage(IntervalsService::for_app(store.intervals.clone()));
             app.manage(Recordings::new(RecorderSetup {
                 journal: Arc::new(store.journal.clone()),
                 measurements: app.state::<MeasurementChannel>().sender.clone(),
@@ -155,6 +162,13 @@ pub fn run() {
                     }
                 }
             });
+
+            // Uploads the rides and keeps the plans in step with intervals.icu, once connected.
+            // A ride that ends is saved within a few seconds, then uploaded.
+            let intervals = app.state::<IntervalsService>().inner().clone();
+            spawn_intervals_emitter(app.handle(), &intervals);
+            follow_workout_ends(&app.state::<WorkoutState>(), intervals.clone());
+            tauri::async_runtime::spawn(intervals.run());
 
             // Set up Bluetooth eagerly, which also starts following its status. While it fails,
             // the app keeps running and it is tried again, as is every Bluetooth command. Then
@@ -228,6 +242,12 @@ pub fn run() {
             get_completed_workout,
             find_completed_workout,
             delete_completed_workout,
+            get_intervals_status,
+            connect_intervals,
+            cancel_connect_intervals,
+            disconnect_intervals,
+            sync_intervals,
+            upload_completed_workout,
             take_pending_app_errors
         ])
         .build(tauri::generate_context!());
@@ -242,6 +262,26 @@ pub fn run() {
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             on_exit(handle);
+        }
+    });
+}
+
+/**
+ * Tells intervals.icu's uploads when a workout ends, so its ride goes up once it is saved.
+ */
+fn follow_workout_ends(workout_state: &WorkoutState, intervals: IntervalsService) {
+    let mut progress = workout_state.progress_changes();
+    tauri::async_runtime::spawn(async move {
+        let mut was_active = false;
+        while progress.changed().await.is_ok() {
+            let active = progress
+                .borrow_and_update()
+                .as_ref()
+                .is_some_and(|p| matches!(p.phase, Phase::Running | Phase::Paused));
+            if was_active && !active {
+                intervals.rides_changed();
+            }
+            was_active = active;
         }
     });
 }

@@ -159,6 +159,44 @@ impl WorkoutPlan {
 }
 
 /**
+ * Whether two workouts set the same targets for the same times, however their blocks write it:
+ * an interval block or its steps one by one, a warm-up or a ramp, powers that differ by a
+ * rounding (0.2 % of FTP at most).
+ */
+pub fn same_targets(a: &[Block], b: &[Block]) -> bool {
+    /** An FTP that makes 0.1 % of it 1 W */
+    const FTP: u16 = 1_000;
+    const TOLERANCE_W: u16 = 2;
+    let (a, b) = (
+        coalesced(WorkoutPlan::new(a, FTP)),
+        coalesced(WorkoutPlan::new(b, FTP)),
+    );
+    a.len() == b.len()
+        && a.iter().zip(&b).all(|(a, b)| {
+            let same_target = match (a.target, b.target) {
+                (Target::Power(x), Target::Power(y)) => x.abs_diff(y) <= TOLERANCE_W,
+                (Target::Free, Target::Free) => true,
+                _ => false,
+            };
+            same_target && a.start == b.start && a.end == b.end && a.cadence == b.cadence
+        })
+}
+
+/** The plan's segments, back-to-back ones with the same target and cadence as one */
+fn coalesced(plan: WorkoutPlan) -> Vec<Segment> {
+    let mut segments: Vec<Segment> = Vec::with_capacity(plan.segments.len());
+    for segment in plan.segments {
+        match segments.last_mut() {
+            Some(last) if last.target == segment.target && last.cadence == segment.cadence => {
+                last.end = segment.end;
+            }
+            _ => segments.push(segment),
+        }
+    }
+    segments
+}
+
+/**
  * `floor(ftp × fraction)`. The `as` cast saturates: negative fractions and NaN give 0, huge
  * ones give `u16::MAX`.
  */
@@ -172,6 +210,36 @@ mod tests {
 
     use super::*;
     use crate::workout_parser::WorkoutParser;
+
+    #[test]
+    fn the_same_targets_written_differently_are_the_same() {
+        let steady = |seconds: u64, power: f64| Block::SteadyState {
+            duration_ms: seconds * 1_000,
+            power,
+            cadence: None,
+        };
+        let interval = Block::Interval {
+            repeat: 2,
+            on_power: 1.05,
+            on_duration_ms: 60_000,
+            on_cadence: None,
+            off_power: 0.5,
+            off_duration_ms: 60_000,
+            off_cadence: None,
+        };
+        let steps = [
+            steady(60, 1.05),
+            steady(60, 0.5),
+            steady(60, 1.049_999),
+            steady(30, 0.5),
+            steady(30, 0.5),
+        ];
+
+        assert!(same_targets(std::slice::from_ref(&interval), &steps));
+        assert!(!same_targets(std::slice::from_ref(&interval), &steps[..4]));
+        assert!(!same_targets(&[interval], &[steady(240, 0.8)]));
+        assert!(!same_targets(&[steady(60, 0.8)], &[steady(60, 0.81)]));
+    }
 
     #[test]
     fn intervals_alternate_on_and_off_on_one_clock() {

@@ -1,0 +1,93 @@
+//! Where the intervals.icu token is kept: the OS keychain (Keychain on macOS, Credential
+//! Manager on Windows, the Secret Service on Linux), never the database or a file.
+
+use async_trait::async_trait;
+use thiserror::Error;
+use velo_intervals::api::AccessToken;
+
+const SERVICE: &str = "dev.ligr.velo";
+const ACCOUNT: &str = "intervals.icu";
+
+#[derive(Debug, Error)]
+#[error("The system keychain failed: {0}")]
+pub struct VaultError(String);
+
+/**
+ * Keeps the one token Velo has.
+ */
+#[async_trait]
+pub trait TokenVault: Send + Sync {
+    async fn load(&self) -> Result<Option<AccessToken>, VaultError>;
+    async fn save(&self, token: &AccessToken) -> Result<(), VaultError>;
+    /** Deleting a token that isn't there is fine */
+    async fn delete(&self) -> Result<(), VaultError>;
+}
+
+/**
+ * The OS keychain. Its calls block, so they run on tokio's blocking threads.
+ */
+pub struct KeyringVault;
+
+#[async_trait]
+impl TokenVault for KeyringVault {
+    async fn load(&self) -> Result<Option<AccessToken>, VaultError> {
+        blocking(|entry| match entry.get_password() {
+            Ok(token) => Ok(Some(AccessToken::new(token))),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e),
+        })
+        .await
+    }
+
+    async fn save(&self, token: &AccessToken) -> Result<(), VaultError> {
+        let token = token.clone();
+        blocking(move |entry| entry.set_password(token.secret())).await
+    }
+
+    async fn delete(&self) -> Result<(), VaultError> {
+        blocking(|entry| match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e),
+        })
+        .await
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    call: impl FnOnce(&keyring::Entry) -> keyring::Result<T> + Send + 'static,
+) -> Result<T, VaultError> {
+    tokio::task::spawn_blocking(move || {
+        let entry = keyring::Entry::new(SERVICE, ACCOUNT)?;
+        call(&entry)
+    })
+    .await
+    .map_err(|e| VaultError(e.to_string()))?
+    .map_err(|e| VaultError(e.to_string()))
+}
+
+/**
+ * A vault in memory, for tests.
+ */
+#[cfg(test)]
+#[derive(Default)]
+pub struct MemoryVault {
+    token: std::sync::Mutex<Option<AccessToken>>,
+}
+
+#[cfg(test)]
+#[async_trait]
+impl TokenVault for MemoryVault {
+    async fn load(&self) -> Result<Option<AccessToken>, VaultError> {
+        Ok(self.token.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone())
+    }
+
+    async fn save(&self, token: &AccessToken) -> Result<(), VaultError> {
+        *self.token.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token.clone());
+        Ok(())
+    }
+
+    async fn delete(&self) -> Result<(), VaultError> {
+        *self.token.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        Ok(())
+    }
+}

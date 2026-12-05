@@ -35,13 +35,24 @@ if grep -rnE '\btauri\b|\b(app|commands|ipc)::' src-tauri/src/{bluetooth,ride}; 
     fail "bluetooth/ and ride/ must not use tauri or import from app/, commands/ or ipc/."
 fi
 # The wire types live in ipc/ alone (AppError serializes itself), so a domain type never goes
-# over the wire as it is. velo-store's serde is for its stored formats, not the wire.
+# over the wire as it is. velo-store's serde is for its stored formats, velo-intervals' for
+# intervals.icu's JSON, not the wire.
 if grep -rnwE 'serde|Serialize|Deserialize' src-tauri/src crates/velo-ftms crates/velo-workout \
         | grep -vE '^src-tauri/src/(ipc/|app/error\.rs)' | grep -v 'serde_json'; then
     fail "Only src-tauri/src/ipc/ may use serde; velo-ftms and velo-workout must not."
 fi
 if grep -rnE '\btauri\b' crates/; then
-    fail "crates/ (velo-ftms, velo-store, velo-workout) must not use or depend on tauri."
+    fail "crates/ (velo-ftms, velo-intervals, velo-store, velo-workout) must not use or depend on tauri."
+fi
+# velo-intervals knows intervals.icu, nothing of the app's devices, workouts or database:
+# workouts cross as .zwo text, rides as FIT files.
+if grep -rnE '\bvelo[-_](ftms|store|workout)\b' crates/velo-intervals; then
+    fail "crates/velo-intervals must not use or depend on velo-ftms, velo-store or velo-workout."
+fi
+# Only velo-intervals and the app talk HTTP.
+if grep -rnw reqwest --include='*.rs' --include=Cargo.toml src-tauri crates \
+        | grep -v '^crates/velo-intervals/'; then
+    fail "Only crates/velo-intervals may use reqwest."
 fi
 # velo-store is the only code that knows SQL. It doesn't use Bluetooth either.
 if grep -rnw rusqlite --include='*.rs' --include=Cargo.toml src-tauri crates \

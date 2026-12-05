@@ -50,6 +50,7 @@ Tauri-free library crates.
 | `velo-ftms` | The Bluetooth GATT protocols: the Fitness Machine Service (control point, Indoor Bike Data, status) and the Heart Rate Service, the shared link handling and reconnecting | btleplug |
 | `velo-workout` | Workouts without hardware: parsing a workout file, the plan, the runner that sets targets over time, recording a ride | nothing app-specific |
 | `velo-store` | The local SQLite database: the only code that knows SQL and the stored formats | rusqlite, `velo-workout`'s types |
+| `velo-intervals` | intervals.icu: OAuth sign-in, the calendar's planned workouts, uploading rides, and the rules that keep plans and calendar in step | reqwest; workouts only as .zwo text, rides as FIT bytes |
 | `src-tauri` | The app: wiring, state, commands, events, device and ride handling | everything above, Tauri |
 
 The app crate is layered:
@@ -221,6 +222,36 @@ database fails it keeps everything in memory and tries again less often. At the 
 the completed record in place of the journal. If the app dies, the next start rebuilds the
 record from the journal with the same code the recorder uses. A workout never waits for the
 database.
+
+### intervals.icu
+
+Connecting is OAuth 2 with PKCE (no client secret in the app): the browser opens intervals.icu's
+sign-in, comes back to a listener on 127.0.0.1, and the code is traded for a token. intervals.icu
+issues no refresh token; the token lives in the OS keychain, never in the database. The
+database keeps the account (whose the links are), each plan's link to its event, and the
+upload queue.
+
+One background loop (`IntervalsService::run`) does all the network work, one round at a time:
+the uploads every minute, and the plans every 30 minutes, after connecting, a few seconds
+after a plan or library change, and when the rider asks. A ride that ends wakes it too. The
+frontend follows `INTERVALS_STATUS`; a new `revision` in it means a round changed the plans or
+the uploads, and the frontend reloads them.
+
+| Question | Decision | Why |
+|---|---|---|
+| What is uploaded | Every ride started since connecting; older ones when the rider asks | Connecting shouldn't flood the account with the history; one button covers the rest. |
+| Upload format | FIT, written by `velo-workout` (a record per second, pauses as timer events, indoor cycling) | What intervals.icu reads best, compact, and no dependency. |
+| Upload duplicates | The queue row says uploaded; intervals.icu also recognizes the same file | A retry after a lost answer finds the activity already there. |
+| A ride for a plan | Uploaded with the plan's event as `paired_event_id` | intervals.icu marks its planned workout done. |
+| Workouts both ways | As .zwo: Velo writes one (`to_zwo`) and lists events with `ext=zwo` | One format Velo already parses; one call lists the calendar with its workouts (the default rate limit is 100 calls a day per rider). |
+| Which events | Ride sports with steps Velo can run; others are counted and left alone | Velo can't ride a run, an HR-only or a text-only workout. |
+| A workout from intervals.icu | The plan's own copy (`plan_only`), not in the library | The library stays the rider's; rides keep the name they were ridden under. |
+| The same workout written differently | Compared by targets over time (`same_targets`), not by blocks | intervals.icu writes its own .zwo; a moved plan shouldn't lose its library workout. |
+| What changed | Per plan, what both sides last agreed on: the day, a fingerprint of name and .zwo, the event's `updated` | A change on either side shows without a change log. |
+| A conflict | intervals.icu wins | It is where a coach plans, and its change is the one the rider can't see in Velo. |
+| Deletes | Deleted in Velo: the event id waits in a table until deleted there. Deleted there: the plan goes, its rides stay | Both ways, and a delete survives a failed round. |
+| Days | The rider's time zone: an event's day is a plan at the start of that day | That is how the calendar makes plans. |
+| Notes | Stay in Velo | intervals.icu's description of a planned workout is its workout text. |
 
 ## Database
 

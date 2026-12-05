@@ -12,6 +12,8 @@ export interface PlannedWorkout {
   note: string | null;
   /** Unix ms */
   createdAt: number;
+  /** The planned workout on intervals.icu it is kept in step with */
+  intervalsEventId: number | null;
   /** The earliest first */
   rides: CompletedWorkoutSummary[];
 }

@@ -5,7 +5,7 @@ import { SELECTED_WORKOUT_KEY } from '@/workout/useWorkoutLibrary';
 import { SelectedWorkout } from '@/workout/workoutLibrary.models';
 import { PlannedWorkout } from './plan.models';
 
-const PLANS_KEY = ['plannedWorkouts'];
+export const PLANS_KEY = ['plannedWorkouts'];
 
 /**
  * The plans from `from` up to `to` (unix ms), the earliest first (`list_planned_workouts`). A

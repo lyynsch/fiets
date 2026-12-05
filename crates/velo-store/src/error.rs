@@ -79,6 +79,9 @@ pub enum StoreError {
     /** A recording's journal that doesn't start with `Started`, so it can't be rebuilt */
     #[error("The journal of recording {0} has no start, so it can't be recovered.")]
     JournalWithoutStart(i64),
+    /** Asked for the intervals.icu account while Velo has none */
+    #[error("Velo isn't connected to intervals.icu.")]
+    IntervalsNotConnected,
 }
 
 /**
@@ -129,7 +132,8 @@ impl StoreError {
             | StoreError::CompletedWorkoutNotFound(_)
             | StoreError::PlannedWorkoutNotFound(_)
             | StoreError::PlannedWorkoutDeleted(_)
-            | StoreError::JournalWithoutStart(_) => false,
+            | StoreError::JournalWithoutStart(_)
+            | StoreError::IntervalsNotConnected => false,
         }
     }
 
