@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use velo_workout::{intensity::Intensity, runner::Phase, workout_parser::Block};
+use fliets_workout::{intensity::Intensity, runner::Phase, workout_parser::Block};
 
 use crate::ride::workout::WorkoutProgress;
 

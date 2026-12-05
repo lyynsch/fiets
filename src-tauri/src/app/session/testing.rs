@@ -9,13 +9,13 @@ use btleplug::api::Service;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
-use velo_ftms::connectivity::ConnectionError;
-use velo_ftms::fitness_machine_service::FitnessMachineService;
-use velo_ftms::gatt::GattPeripheral as _;
-use velo_ftms::testing::{fitness_machine_service, heart_rate_service, Call, FakePeripheral};
-use velo_ftms::uuids::FMC_CONTROL_POINT_UUID;
-use velo_store::workout_library::WorkoutLibrary;
-use velo_workout::{
+use fliets_ftms::connectivity::ConnectionError;
+use fliets_ftms::fitness_machine_service::FitnessMachineService;
+use fliets_ftms::gatt::GattPeripheral as _;
+use fliets_ftms::testing::{fitness_machine_service, heart_rate_service, Call, FakePeripheral};
+use fliets_ftms::uuids::FMC_CONTROL_POINT_UUID;
+use fliets_store::workout_library::WorkoutLibrary;
+use fliets_workout::{
     plan::WorkoutPlan,
     record::Measurement,
     runner::{WorkoutHandle, WorkoutStatus},
@@ -241,9 +241,9 @@ pub(crate) fn library() -> (tempfile::TempDir, WorkoutLibrary) {
     (dir, store.library)
 }
 
-pub(crate) fn store() -> (tempfile::TempDir, velo_store::Store) {
+pub(crate) fn store() -> (tempfile::TempDir, fliets_store::Store) {
     let dir = tempfile::tempdir().unwrap();
-    let store = velo_store::Store::open(dir.path().join("velo.db"), Arc::new(|_| {}));
+    let store = fliets_store::Store::open(dir.path().join("fliets.db"), Arc::new(|_| {}));
     (dir, store)
 }
 

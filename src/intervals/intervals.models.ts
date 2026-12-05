@@ -4,7 +4,7 @@ import { RideUpload } from '@/history/history.models';
 export interface IntervalsStatus {
   /** Whether this build can connect at all */
   configured: boolean;
-  /** The account Velo is connected to, null if none */
+  /** The account Fliets is connected to, null if none */
   account: IntervalsAccount | null;
   /** Waiting for the rider to sign in in the browser */
   connecting: boolean;
@@ -13,9 +13,9 @@ export interface IntervalsStatus {
   lastSyncAt: number | null;
   /** What went wrong last, until something goes through */
   error: string | null;
-  /** intervals.icu no longer accepts Velo's access: connect again */
+  /** intervals.icu no longer accepts Fliets's access: connect again */
   needsReconnect: boolean;
-  /** Planned rides on intervals.icu that Velo can't run */
+  /** Planned rides on intervals.icu that Fliets can't run */
   notRunnable: number;
   /** Changes whenever the plans or the rides' uploads changed */
   revision: number;
@@ -47,11 +47,11 @@ export const uploadAction = (upload: RideUpload | null, connected: boolean): Upl
   return upload.status === 'failed' ? 'retry' : null;
 };
 
-/** The planned rides Velo left on intervals.icu, as a sentence; null for none */
+/** The planned rides Fliets left on intervals.icu, as a sentence; null for none */
 export const notRunnableText = (count: number): string | null => {
   if (count === 0) {
     return null;
   }
   const rides = count === 1 ? '1 planned ride' : `${count} planned rides`;
-  return `${rides} on intervals.icu ${count === 1 ? 'has' : 'have'} no steps Velo can ride. They stay there and aren't in Velo's calendar.`;
+  return `${rides} on intervals.icu ${count === 1 ? 'has' : 'have'} no steps Fliets can ride. They stay there and aren't in Fliets's calendar.`;
 };

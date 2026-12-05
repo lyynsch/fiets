@@ -3,8 +3,8 @@ use std::sync::Arc;
 use tauri::{App, Manager};
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::sync::{broadcast, watch};
-use velo_store::error::ErrorSink as StoreErrorSink;
-use velo_workout::{record::Measurement, recorder::LiveUpdate};
+use fliets_store::error::ErrorSink as StoreErrorSink;
+use fliets_workout::{record::Measurement, recorder::LiveUpdate};
 
 use crate::{
     bluetooth::{adapter_state::BluetoothStatus, discovery::DiscoveredDevice},

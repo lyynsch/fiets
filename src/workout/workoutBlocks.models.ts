@@ -35,7 +35,7 @@ export type FreeRide = {
   cadence: number | null;
 };
 
-/** `blocks` back to back, `repeat` times. Velo doesn't put one group inside another. */
+/** `blocks` back to back, `repeat` times. Fliets doesn't put one group inside another. */
 export type RepeatGroup = {
   type: 'repeat';
   repeat: number;

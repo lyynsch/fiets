@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use velo_ftms::gatt::GattPeripheral;
-use velo_workout::recorder::{RecordFallback, RecordingJournal};
+use fliets_ftms::gatt::GattPeripheral;
+use fliets_workout::recorder::{RecordFallback, RecordingJournal};
 
 use crate::{
     app::state::Slot,
@@ -107,8 +107,8 @@ mod tests {
 
     use tokio::sync::mpsc;
     use tokio::time::sleep;
-    use velo_ftms::testing::{Call, ConnectBehaviour, FakePeripheral};
-    use velo_workout::{record::RecordEnd, runner::Phase, testing::MemoryJournal};
+    use fliets_ftms::testing::{Call, ConnectBehaviour, FakePeripheral};
+    use fliets_workout::{record::RecordEnd, runner::Phase, testing::MemoryJournal};
 
     use super::*;
     use crate::app::error::AppError;

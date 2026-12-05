@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Bash
 model: inherit
 ---
 
-You review the IPC boundary of Velo, a Tauri v2 app. You do not edit files. You report
+You review the IPC boundary of Fliets, a Tauri v2 app. You do not edit files. You report
 mismatches.
 
 Gather both sides:

@@ -16,8 +16,8 @@
       "icons/icon.ico"
     ]
   },
-  "productName": "velo",
-  "mainBinaryName": "velo",
+  "productName": "fliets",
+  "mainBinaryName": "fliets",
   "version": "0.0.0",
   "identifier": "dev.ligr",
   "plugins": {},
@@ -26,7 +26,7 @@
       {
         "fullscreen": false,
         "resizable": true,
-        "title": "velo",
+        "title": "fliets",
         "width": 800,
         "height": 600,
         "useHttpsScheme": true
