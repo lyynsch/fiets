@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import { Toaster, toaster } from '@/components/ui/toaster';
 import { useFollowDevices } from '@/device';
 import { AppError, errorMessage } from '@/errors';
+import { useFollowIntervals } from '@/intervals';
 import { AppShell } from '@/layout';
 
 const showBackgroundError = (error: AppError) => {
@@ -18,6 +19,8 @@ const showBackgroundError = (error: AppError) => {
 const App = () => {
   // DEVICES_UPDATED only sends changes, so the list is kept while the device page is closed.
   useFollowDevices();
+  // INTERVALS_STATUS says when a sync changed the plans or the rides, whatever page is open.
+  useFollowIntervals();
 
   // Errors from background tasks (APP_ERROR in src-tauri/src/app/events.rs) have no invoke to
   // reject, so they are shown here, whatever page is open. The backend holds those reported

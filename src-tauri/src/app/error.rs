@@ -9,6 +9,7 @@ use velo_store::error::StoreError;
 use velo_workout::workout_parser::WorkoutParserError;
 
 use crate::{
+    app::intervals::IntervalsServiceError,
     bluetooth::{discovery::DeviceKind, error::BluetoothError},
     ride::{ride_controller::RideControllerError, workout::WorkoutError},
 };
@@ -52,6 +53,9 @@ pub enum AppError {
     /** The database failed: unavailable, or a read or write that didn't go through */
     #[error(transparent)]
     Storage(#[from] StoreError),
+    /** Connecting to intervals.icu, or a call to it, failed */
+    #[error(transparent)]
+    Intervals(IntervalsServiceError),
 }
 
 impl AppError {
@@ -74,6 +78,7 @@ impl AppError {
             AppError::WorkoutParser(_) => "workoutParser",
             AppError::Workout(_) => "workout",
             AppError::Storage(_) => "storage",
+            AppError::Intervals(_) => "intervals",
         }
     }
 }
@@ -87,6 +92,16 @@ impl From<WorkoutError> for AppError {
         match error {
             WorkoutError::NoTrainer => AppError::NoTrainer,
             error => AppError::Workout(error),
+        }
+    }
+}
+
+impl From<IntervalsServiceError> for AppError {
+    /** A database failure is one, wherever it happened */
+    fn from(error: IntervalsServiceError) -> Self {
+        match error {
+            IntervalsServiceError::Storage(error) => AppError::Storage(error),
+            error => AppError::Intervals(error),
         }
     }
 }
@@ -168,7 +183,8 @@ mod tests {
             | AppError::RideController(_)
             | AppError::WorkoutParser(_)
             | AppError::Workout(_)
-            | AppError::Storage(_) => (),
+            | AppError::Storage(_)
+            | AppError::Intervals(_) => (),
         };
         vec![
             AppError::BluetoothUnavailable(BluetoothError::NoAdapter),
@@ -185,6 +201,7 @@ mod tests {
             AppError::WorkoutParser(WorkoutParserError::MissingWorkoutRoot),
             AppError::Workout(WorkoutError::NotRunning),
             AppError::Storage(StoreError::WorkerGone),
+            AppError::Intervals(IntervalsServiceError::NotConfigured),
         ]
     }
 

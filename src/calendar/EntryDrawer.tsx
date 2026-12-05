@@ -1,4 +1,5 @@
 import {
+  Badge,
   Button,
   CloseButton,
   Drawer,
@@ -11,6 +12,7 @@ import {
   Textarea,
 } from '@chakra-ui/react';
 import { useState } from 'react';
+import { LuRefreshCw } from 'react-icons/lu';
 import { useNavigate } from 'react-router-dom';
 import { ConfirmDelete } from '@/components/ConfirmDelete';
 import { DateField } from '@/components/DateField';
@@ -18,6 +20,7 @@ import { errorMessage, showError } from '@/errors';
 import { END_LABELS } from '@/history/history.models';
 import { RideStatsGrid } from '@/history/RideStats';
 import { useCompletedWorkout, useDeleteCompletedWorkout } from '@/history/useHistory';
+import { RideUpload } from '@/intervals/RideUpload';
 import { fromDateInput, toDateInput } from '@/plan/plan.models';
 import {
   useDeletePlannedWorkout,
@@ -106,8 +109,14 @@ const PlanDetails = ({ entry: { plan, status }, onSelect, onClose }: PlanDetails
       <Drawer.Header>
         <Stack gap={2}>
           <Drawer.Title>{plan.workoutName ?? DELETED_WORKOUT}</Drawer.Title>
-          <Flex>
+          <Flex gap={2}>
             <StatusBadge status={status} />
+            {plan.intervalsEventId !== null && (
+              <Badge variant="outline" title="Kept in step with intervals.icu's calendar">
+                <LuRefreshCw />
+                intervals.icu
+              </Badge>
+            )}
           </Flex>
         </Stack>
       </Drawer.Header>
@@ -160,7 +169,11 @@ const PlanDetails = ({ entry: { plan, status }, onSelect, onClose }: PlanDetails
       <Drawer.Footer>
         <ConfirmDelete
           title="Delete this plan?"
-          description="The rides done for it stay in the calendar."
+          description={
+            plan.intervalsEventId === null
+              ? 'The rides done for it stay in the calendar.'
+              : "It is deleted from intervals.icu's calendar too. The rides done for it stay in the calendar."
+          }
           onConfirm={deletePlan}>
           <Button variant="outline" colorPalette="red" loading={remove.isPending}>
             Delete
@@ -204,6 +217,7 @@ const RideDetails = ({ id, onClose }: { id: number; onClose: () => void }) => {
         {error && <Text color="fg.error">{errorMessage(error)}</Text>}
         {ride && (
           <Stack gap={6}>
+            <RideUpload ride={ride} />
             <RideStatsGrid ride={ride} />
             <RecordingChart series={ride.series} />
           </Stack>

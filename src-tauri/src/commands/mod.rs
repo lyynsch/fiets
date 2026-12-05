@@ -1,6 +1,7 @@
 pub mod app_errors;
 pub mod device;
 pub mod history;
+pub mod intervals;
 pub mod library;
 pub mod plan;
 pub mod profile;

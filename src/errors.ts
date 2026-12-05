@@ -15,7 +15,8 @@ export type AppErrorKind =
   | 'rideController'
   | 'workoutParser'
   | 'workout'
-  | 'storage';
+  | 'storage'
+  | 'intervals';
 
 /** What every backend command rejects with. */
 export interface AppError {

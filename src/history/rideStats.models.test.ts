@@ -28,6 +28,7 @@ const ride = (stats: Partial<RideStats> = {}): CompletedWorkoutDetail => ({
   workoutMs: 2_580_000,
   workoutId: 1,
   plannedWorkoutId: null,
+  upload: null,
   ftp: 250,
   stats: { ...NO_STATS, ...stats },
   pauses: [],

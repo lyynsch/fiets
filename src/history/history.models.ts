@@ -28,6 +28,17 @@ export interface CompletedWorkoutSummary {
   workoutId: number | null;
   /** The plan it was ridden for, null if none or once deleted */
   plannedWorkoutId: number | null;
+  /** Its upload to intervals.icu, null if it was never meant to go there */
+  upload: RideUpload | null;
+}
+
+/** `UploadDto` in src-tauri/src/ipc/history.rs: where a ride's upload to intervals.icu stands */
+export interface RideUpload {
+  status: 'pending' | 'uploaded' | 'failed';
+  /** intervals.icu's activity, once uploaded (if it said) */
+  activityId: string | null;
+  /** Why the last attempt failed */
+  error: string | null;
 }
 
 /** `RideStatsDto`: what a ride amounts to over its workout time, null for what wasn't sent */

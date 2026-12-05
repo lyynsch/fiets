@@ -5,7 +5,7 @@ use velo_store::workout_library::{WorkoutId, WorkoutLabels, WorkoutLibrary};
 use velo_workout::workout_parser::{Block, Workout};
 
 use crate::{
-    app::{error::AppResult, session},
+    app::{error::AppResult, intervals::IntervalsService, session},
     ipc::{
         library::{SelectedWorkout, WorkoutCategoryDto, WorkoutDetail, WorkoutSummary},
         workout::BlockDto,
@@ -59,6 +59,7 @@ pub async fn update_workout(
     category: Option<WorkoutCategoryDto>,
     tags: Vec<String>,
     library: State<'_, WorkoutLibrary>,
+    intervals: State<'_, IntervalsService>,
 ) -> AppResult<WorkoutSummary> {
     let entry = library
         .update(
@@ -67,6 +68,8 @@ pub async fn update_workout(
             &labels(category, tags),
         )
         .await?;
+    // Its plans on intervals.icu get the new blocks.
+    intervals.sync_soon();
     Ok(entry.into())
 }
 
@@ -96,8 +99,10 @@ pub async fn rename_workout(
     id: i64,
     name: String,
     library: State<'_, WorkoutLibrary>,
+    intervals: State<'_, IntervalsService>,
 ) -> AppResult<WorkoutSummary> {
     let entry = library.rename(WorkoutId(id), &name).await?;
+    intervals.sync_soon();
     Ok(entry.into())
 }
 

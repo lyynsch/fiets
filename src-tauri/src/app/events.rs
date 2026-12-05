@@ -28,3 +28,8 @@ pub const BLUETOOTH_STATUS: &str = "bluetooth_status";
  * stopped. Payload: `ReconnectStatus`.
  */
 pub const RECONNECT_STATUS: &str = "reconnect_status";
+/**
+ * The intervals.icu connection changed: connected or not, syncing, an error, or a sync that
+ * changed the plans or the rides' uploads (a new `revision`). Payload: `IntervalsStatus`.
+ */
+pub const INTERVALS_STATUS: &str = "intervals_status";

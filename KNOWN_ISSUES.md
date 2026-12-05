@@ -158,3 +158,31 @@ Why it is built this way, and what it protects against: the Database section of
   which then shuts its device down (Reset for a trainer) instead of setting it. One that takes
   longer is still running when the exit hook's 3 s end the process, and the OS drops the link
   then. A trainer only gets a target after setup, so it isn't left in ERG.
+
+## intervals.icu
+
+- **Not verified against intervals.icu.** The client (`crates/velo-intervals/src/client.rs`)
+  follows the OpenAPI spec at `https://intervals.icu/api/v1/docs` and the forum's API and OAuth
+  threads, and is tested against JSON samples and `FakeIntervals`, but no call has reached the
+  real service. Check, with a real account: the token exchange (`/api/oauth/token` with
+  `code_verifier` and no secret), that listing events with `ext=zwo` carries
+  `workout_file_base64` (on the event or in its `workout`; else each workout is downloaded on
+  its own, one call each), the upload response's activity id, that `paired_event_id` marks the
+  plan done, and that `PUT` of an event changes only the fields sent.
+- **Velo has no OAuth client id yet.** Apply at `https://intervals.icu/oauth/apply` with the
+  redirect URI `http://127.0.0.1/intervals/callback` (the forum says the port of a 127.0.0.1
+  redirect is ignored, so the listener takes any free one; not verified), and build with
+  `VELO_INTERVALS_CLIENT_ID`. Until intervals.icu approves the app, signing in fails. An app
+  starts at 100 API calls a day per rider: a sync is one call, plus one per change.
+- **The keychain isn't there everywhere.** On Linux the token needs a Secret Service (GNOME
+  Keyring, KWallet); without one, connecting fails with the keychain's error. The `keyring`
+  crate has no Android backend, which the mobile work has to add.
+- **A plan's workout changed in Velo outside the synced days isn't pushed.** The sync looks at
+  plans from two weeks back to half a year ahead, plus those linked to listed events or moved.
+  A library edit of a workout planned further away reaches intervals.icu once the plan comes
+  into that range.
+- **An event changed from a ride to another sport deletes its plan in Velo,** as Velo can't run
+  it any more. A ride already done for it stays.
+- **Plans from intervals.icu can't be saved to the library,** nor edited in the editor: their
+  workout is the plan's own copy.
+
