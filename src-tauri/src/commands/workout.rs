@@ -1,6 +1,6 @@
 use tauri::State;
-use velo_store::recording_journal::WorkoutJournal;
-use velo_workout::runner::Command;
+use fliets_store::recording_journal::WorkoutJournal;
+use fliets_workout::runner::Command;
 
 use crate::{
     app::{error::AppResult, session, state::Slot},

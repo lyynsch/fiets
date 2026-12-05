@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use btleplug::{api::Peripheral as ApiPeripheral, platform::Peripheral};
 use tauri::State;
-use velo_store::last_devices::LastDevices;
+use fliets_store::last_devices::LastDevices;
 
 use crate::{
     app::{

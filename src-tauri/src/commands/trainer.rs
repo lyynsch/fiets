@@ -1,5 +1,5 @@
 use tauri::State;
-use velo_workout::target::Target;
+use fliets_workout::target::Target;
 
 use crate::{
     app::{

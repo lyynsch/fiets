@@ -1,7 +1,7 @@
 use tauri::{AppHandle, Emitter as _, Manager as _};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc::Receiver, watch};
-use velo_ftms::gatt::GattPeripheral;
+use fliets_ftms::gatt::GattPeripheral;
 
 use crate::{
     bluetooth::discovery::DiscoveredDevice,
@@ -274,10 +274,10 @@ mod tests {
     use tokio::sync::{broadcast, mpsc};
     use tokio::time::{sleep, timeout};
     use uuid::Uuid;
-    use velo_ftms::fitness_machine_service::FitnessMachineService;
-    use velo_ftms::heart_rate_service::HeartRateService;
-    use velo_ftms::testing::{fitness_machine_service, heart_rate_service, FakePeripheral};
-    use velo_ftms::uuids::{FITNESS_MACHINE_SERVICE_UUID, HEART_RATE_SERVICE_UUID};
+    use fliets_ftms::fitness_machine_service::FitnessMachineService;
+    use fliets_ftms::heart_rate_service::HeartRateService;
+    use fliets_ftms::testing::{fitness_machine_service, heart_rate_service, FakePeripheral};
+    use fliets_ftms::uuids::{FITNESS_MACHINE_SERVICE_UUID, HEART_RATE_SERVICE_UUID};
 
     use super::*;
     use crate::bluetooth::device_context::DeviceInfo;

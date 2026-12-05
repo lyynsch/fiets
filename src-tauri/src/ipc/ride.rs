@@ -1,5 +1,5 @@
 use serde::Serialize;
-use velo_workout::record::{Measurement, TrainerMeasurement};
+use fliets_workout::record::{Measurement, TrainerMeasurement};
 
 /**
  * One Indoor Bike Data record (RIDE_DATA). A value the trainer didn't send is None, not 0.

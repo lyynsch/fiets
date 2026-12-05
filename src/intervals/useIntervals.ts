@@ -41,7 +41,7 @@ const useStatusMutation = (command: string) => {
   });
 };
 
-/** Signs in in the browser; settles once the rider allowed Velo, refused, or gave up */
+/** Signs in in the browser; settles once the rider allowed Fliets, refused, or gave up */
 export const useConnectIntervals = () => useStatusMutation('connect_intervals');
 
 export const useDisconnectIntervals = () => useStatusMutation('disconnect_intervals');

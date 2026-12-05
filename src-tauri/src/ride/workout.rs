@@ -6,8 +6,8 @@ use thiserror::Error;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::{watch, Mutex};
-use velo_ftms::gatt::GattPeripheral;
-use velo_workout::{
+use fliets_ftms::gatt::GattPeripheral;
+use fliets_workout::{
     intensity::Intensity,
     plan::WorkoutPlan,
     recorder::RecordingJournal,
@@ -442,7 +442,7 @@ mod tests {
     use std::time::Duration;
 
     use tokio::time::{sleep, timeout};
-    use velo_workout::{
+    use fliets_workout::{
         record::{Measurement, RecordEnd, TrainerMeasurement},
         runner::PAUSE_TARGET,
         target::Target,
@@ -868,7 +868,7 @@ mod tests {
     }
 
     /// The one recording the journal has.
-    fn state_recording_id(journal: &MemoryJournal) -> velo_workout::recorder::RecordingId {
+    fn state_recording_id(journal: &MemoryJournal) -> fliets_workout::recorder::RecordingId {
         let ids = journal.recording_ids();
         assert_eq!(ids.len(), 1, "{ids:?}");
         ids[0].clone()

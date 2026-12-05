@@ -5,7 +5,7 @@ use thiserror::Error;
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use velo_ftms::{
+use fliets_ftms::{
     connectivity::{ConnectionError, SubscriptionError},
     fitness_machine_service::FitnessMachineService,
     gatt::GattPeripheral,

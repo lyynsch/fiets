@@ -2,7 +2,7 @@ use thiserror::Error;
 
 /**
  * Failures of the Bluetooth adapter: setting it up, scanning, and finding and connecting to a
- * device. Failures on a connected device's link are `velo_ftms`'s `ConnectionError`.
+ * device. Failures on a connected device's link are `fliets_ftms`'s `ConnectionError`.
  */
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum BluetoothError {
@@ -10,7 +10,7 @@ pub enum BluetoothError {
     ManagerUnavailable(String),
     #[error("No Bluetooth adapter found.")]
     NoAdapter,
-    #[error("Velo is not allowed to use Bluetooth. Allow it in the system settings.")]
+    #[error("Fliets is not allowed to use Bluetooth. Allow it in the system settings.")]
     PermissionDenied,
     #[error("Could not start scanning for devices.")]
     StartScanFailed,

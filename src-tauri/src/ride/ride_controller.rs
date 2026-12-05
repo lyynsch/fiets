@@ -2,14 +2,14 @@ use async_trait::async_trait;
 use btleplug::platform::Peripheral;
 use thiserror::Error;
 use tokio::sync::RwLock;
-use velo_ftms::{
+use fliets_ftms::{
     connectivity::ConnectionError,
     control_point::{ControlPointCommand, ControlPointError},
     feature::{FitnessMachineFeatures, SupportedPowerRange, SupportedResistanceRange},
     fitness_machine_service::FitnessMachineService,
     gatt::GattPeripheral,
 };
-use velo_workout::target::Target;
+use fliets_workout::target::Target;
 
 use super::target::TrainerControl;
 
@@ -49,7 +49,7 @@ pub struct RideController<P: GattPeripheral = Peripheral> {
 }
 
 /**
- * What the trainer reported about the targets Velo sets: power, and the resistance level it
+ * What the trainer reported about the targets Fliets sets: power, and the resistance level it
  * releases to. A field is None if it couldn't be read (or doesn't apply), and targets are sent
  * unchecked then. The trainer rejects them if they don't fit.
  */
@@ -255,8 +255,8 @@ async fn read_target_limits<P: GattPeripheral>(fms: &FitnessMachineService<P>) -
 
 #[cfg(test)]
 mod tests {
-    use velo_ftms::testing::{fitness_machine_service, Call, FakePeripheral};
-    use velo_ftms::uuids::{
+    use fliets_ftms::testing::{fitness_machine_service, Call, FakePeripheral};
+    use fliets_ftms::uuids::{
         FMC_CONTROL_POINT_UUID, FMC_FEATURES_UUID, FMC_SUPPORTED_POWER_RANGE_UUID,
         FMC_SUPPORTED_RESISTANCE_RANGE_UUID,
     };
@@ -449,7 +449,7 @@ mod tests {
 
     #[test]
     fn unsupported_and_invalid_targets_are_rejections() {
-        use velo_ftms::control_point::FMControlPointOpCode::TargetPower;
+        use fliets_ftms::control_point::FMControlPointOpCode::TargetPower;
 
         for error in [
             RideControllerError::PowerOutOfRange(40_000),

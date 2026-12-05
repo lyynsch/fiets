@@ -1,6 +1,6 @@
 use tauri::State;
-use velo_store::workout_history::{CompletedWorkoutId, WorkoutHistory};
-use velo_workout::recorder::RecordingId;
+use fliets_store::workout_history::{CompletedWorkoutId, WorkoutHistory};
+use fliets_workout::recorder::RecordingId;
 
 use crate::{
     app::error::AppResult,

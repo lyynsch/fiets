@@ -6,7 +6,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep_until, timeout, Instant};
 use tokio_util::sync::CancellationToken;
-use velo_workout::target::{Target, TargetSink};
+use fliets_workout::target::{Target, TargetSink};
 
 use super::ride_controller::RideControllerError;
 

@@ -16,8 +16,8 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use velo_ftms::connectivity::{ConnectionError, CONNECT_TIMEOUT};
-use velo_ftms::gatt::{discover_services, GattPeripheral};
+use fliets_ftms::connectivity::{ConnectionError, CONNECT_TIMEOUT};
+use fliets_ftms::gatt::{discover_services, GattPeripheral};
 
 use super::adapter_state::{follow_adapter_state, status_of, BluetoothStatus};
 use super::error::BluetoothError;
@@ -444,7 +444,7 @@ impl DeviceContext {
 /**
  * Connects to a device by its id (`BluetoothDevice::id`) and discovers its services:
  * `DeviceContext` in the app, a fake in tests. Which service the device is used for is the
- * caller's choice (`velo_ftms::gatt::GattService::find`).
+ * caller's choice (`fliets_ftms::gatt::GattService::find`).
  */
 #[async_trait]
 pub trait DeviceConnector: Send + Sync {
