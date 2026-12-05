@@ -14,13 +14,15 @@ Before changing code:
 
 While working:
 - Put features in their own folder (`src/<feature>/`) with an `index.ts` barrel, and register
-  routes in `src/routing.tsx`.
+  routes in `src/routing.tsx`. Pages use `Page` as their root; deletes go through
+  `ConfirmDelete`; dates through the profile's `formatDate` (`.claude/rules/frontend.md`).
 - Data from Rust goes through `@tanstack/react-query`. Listen to events with `useTauriEvent` / `useLatestEvent` (`src/useTauriEvent.ts`), which unlisten on unmount.
 - Show command errors to the user (Chakra toast/alert) instead of only `console.log`.
-- Keep components small. Move IPC calls into hooks (`use<Thing>.ts`) when reused.
+- Keep components small. Move IPC calls into hooks (`use<Thing>.ts`) when reused, and pure
+  logic into `*.models.ts` with a Vitest test beside it.
 
 Verify before reporting back:
-- `npx tsc --noEmit` and `npm run lint` must pass for touched files.
+- `npx tsc --noEmit`, `npm run lint` (for touched files) and `npm test` must pass.
 - If the UI depends on a Rust command that isn't registered in `generate_handler!`, say so.
 
 Report: files changed, any Rust-side contract you assumed, and verification output.

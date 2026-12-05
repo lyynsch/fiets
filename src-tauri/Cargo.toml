@@ -1,10 +1,10 @@
 [package]
 name = "fliets"
 version = "0.0.0"
-description = "A Tauri App"
-authors = ["you"]
-license = ""
-repository = ""
+description = "Controls smart bike trainers over Bluetooth and runs structured workouts"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -65,7 +65,7 @@ fliets-workout = { path = "../crates/fliets-workout", features = ["testing"] }
 custom-protocol = ["tauri/custom-protocol"]
 
 [lib]
-name = "app_lib"
+name = "fliets_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [lints]

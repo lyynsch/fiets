@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use thiserror::Error;
 use fliets_intervals::api::AccessToken;
 
-const SERVICE: &str = "dev.ligr.fliets";
+const SERVICE: &str = "dev.fliets";
 const ACCOUNT: &str = "intervals.icu";
 
 #[derive(Debug, Error)]

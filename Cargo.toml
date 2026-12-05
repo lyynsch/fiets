@@ -9,6 +9,12 @@ members = [
     "crates/fliets-workout",
 ]
 
+# Shared by every crate ([package] ... .workspace = true)
+[workspace.package]
+authors = ["Lyn"]
+license = "MIT"
+repository = "https://github.com/lyynsch/fliets"
+
 # The app must not crash on errors: commands and background tasks return or report errors
 # instead of panicking (see .claude/rules/rust.md). Tests may unwrap (clippy.toml).
 [workspace.lints.clippy]

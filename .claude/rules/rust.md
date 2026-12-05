@@ -30,18 +30,21 @@ paths:
   structs and `ipc/`. `bluetooth/` and `ride/` never import from `app/`, `commands/` or
   `ipc/`; they return their own `{Thing}Error` and take callbacks such as `ErrorSink`. The "layering" step of
   `devtools/verify_backend.sh` checks this.
-- `crates/fliets-ftms` (FTMS protocol), `crates/fliets-workout` (workout and `Target`) and
-  `crates/fliets-store` (the SQLite database) are libraries the app crate depends on. They don't
-  depend on Tauri or on the app crate (the compiler enforces the last one). `fliets-ftms` and
-  `fliets-workout` don't depend on each other; `fliets-store` may depend on `fliets-workout` (for the
-  types it stores), never on `fliets-ftms`. Test doubles another crate needs live in
+- `crates/fliets-ftms` (FTMS protocol), `crates/fliets-workout` (workout and `Target`),
+  `crates/fliets-store` (the SQLite database) and `crates/fliets-intervals` (intervals.icu) are
+  libraries the app crate depends on. They don't depend on Tauri or on the app crate (the
+  compiler enforces the last one). `fliets-ftms` and `fliets-workout` don't depend on each other;
+  `fliets-store` may depend on `fliets-workout` (for the types it stores), never on
+  `fliets-ftms`. `fliets-intervals` depends on none of them (workouts cross as .zwo text, rides
+  as FIT bytes) and is the only crate that uses `reqwest`. Test doubles another crate needs live in
   their `testing` module behind `#[cfg(any(test, feature = "testing"))]`. They are compiled
   outside `cfg(test)` then, so they can't `unwrap` either.
 - Crate items are `pub` API now, so the compiler no longer warns about unused `pub` items in
   them. Delete what the app stops using.
 - Commands go in `commands/<area>.rs` and stay thin. Logic that combines several services
   (setting up or replacing the trainer) goes in `app/session/`, in the file for its area
-  (`devices.rs`, `workouts.rs`, `shutdown.rs`).
+  (`devices.rs`, `last_devices.rs`, `workouts.rs`, `shutdown.rs`). intervals.icu's work runs in
+  `app/intervals/` (`IntervalsService`).
 
 ## Errors
 
@@ -99,7 +102,7 @@ paths:
   the `v1`s change in place, with their golden files). A change is a new version
   that the previous one converts into on read; rows aren't rewritten in bulk. Each version has
   a golden file in `tests/fixtures/` that must keep decoding.
-- The database lives in the app data folder, which the bundle identifier (`dev.ligr` in
+- The database lives in the app data folder, which the bundle identifier (`dev.fliets` in
   `tauri.conf.json`) decides. Changing it makes every rider's data look lost unless the old
   folder is moved along. Debug builds use `fliets-dev.db`, so `tauri dev` never touches the
   real file.

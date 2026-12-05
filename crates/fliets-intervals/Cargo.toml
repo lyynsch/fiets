@@ -3,6 +3,9 @@ name = "fliets-intervals"
 version = "0.0.0"
 description = "intervals.icu: signing in (OAuth), the calendar's planned workouts, uploading rides"
 edition = "2021"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
 
 [dependencies]

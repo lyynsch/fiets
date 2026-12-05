@@ -32,6 +32,13 @@ target/
 
 # MSVC Windows builds of rustc generate these, which store debugging information
 *.pdb
+
+# Local environment and keys (e.g. FLIETS_INTERVALS_CLIENT_ID, signing keys), never committed
+.env
+.env.*
+*.pem
+*.key
+
 # Claude Code (personal, not shared)
 .claude/settings.local.json
 CLAUDE.local.md

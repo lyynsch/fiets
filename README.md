@@ -1,7 +1,180 @@
-# Tauri + React + Typescript
+# Fliets
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+Fliets is a desktop app for indoor cycling on a smart bike trainer. It connects to the trainer
+and a heart rate monitor over Bluetooth, runs structured workouts by setting the trainer's
+target power block by block (ERG mode), records every ride, and keeps your plans and rides in
+step with [intervals.icu](https://intervals.icu).
 
-## Recommended IDE Setup
+It runs entirely on your computer: no account, no server, no tracking.
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+> **Status: early and unreleased.** Fliets is under active development and there are no
+> releases or installers yet. The Bluetooth code follows the specifications and is tested
+> against simulated devices, but it has not been verified on a real trainer or heart rate
+> strap yet. Expect rough edges, and see [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
+
+## Features
+
+- **Trainer control** over the standard Bluetooth **Fitness Machine Service (FTMS)**: power,
+  cadence and speed from the trainer, target power sent to it, kept and re-applied when the
+  connection drops and comes back. Pausing or resuming on the trainer pauses the workout.
+- **Heart rate** from any monitor that uses the standard Bluetooth **Heart Rate Service**,
+  connected independently of the trainer.
+- **Reconnects at startup** to the trainer and heart rate monitor you used last time.
+- **Workout library**: import Zwift-style `.zwo` files or build workouts in the editor (steady
+  blocks, ramps, intervals, free ride, repeat groups, cadence targets, power in % of FTP).
+  Each has a category, tags and a power profile. Search, filter and group the library.
+- **Calendar**: plan workouts for a day, see planned workouts and completed rides together by
+  month or as a list, move plans, add notes, see what's done or missed.
+- **Riding**: power against target, interval and total time remaining, heart rate and cadence,
+  a live chart, pause and resume, and an intensity bar that scales the whole workout up or down
+  in 1 % steps (also with the arrow keys; Space pauses).
+- **Recording that doesn't lose rides**: the ride is written to disk every second, and a ride
+  interrupted by a crash or power cut is recovered the next time Fliets starts.
+- **Ride history and stats**: distance, average, maximum and normalized power, intensity factor,
+  TSS, work in kJ, heart rate and cadence, with a chart of the ride.
+- **intervals.icu** (optional): uploads your rides as FIT activities and syncs planned workouts
+  with your intervals.icu calendar in both directions.
+- Light and dark mode.
+
+## Requirements
+
+- A smart trainer that supports **FTMS** (most current trainers do; older ANT+-only or
+  proprietary-Bluetooth trainers don't) and, optionally, a Bluetooth heart rate monitor.
+- A computer with Bluetooth Low Energy.
+- Fliets is developed on **Linux**. It is built on cross-platform libraries and should run on
+  macOS and Windows, but neither has been tested yet. Mobile (Android, iOS) is planned.
+
+## Building from source
+
+Since there are no releases yet, you need to build Fliets yourself.
+
+### Prerequisites
+
+- [Rust](https://rustup.rs) 1.89 or newer
+- [Node.js](https://nodejs.org) 18 or newer, with npm
+- The system packages Tauri needs on your platform: see
+  [Tauri's prerequisites](https://v2.tauri.app/start/prerequisites/)
+- On Linux also D-Bus headers and BlueZ for Bluetooth, for example on Debian/Ubuntu
+  `sudo apt install libdbus-1-dev pkg-config bluez`, or on Fedora
+  `sudo dnf install dbus-devel pkgconf-pkg-config bluez`
+
+### Run
+
+```sh
+npm install
+npm run tauri dev      # run with hot reload (uses its own database, fliets-dev.db)
+npm run tauri build    # build an optimized app and installers into target/release/bundle/
+```
+
+### intervals.icu
+
+Connecting to intervals.icu needs an OAuth client id, compiled in at build time:
+
+```sh
+FLIETS_INTERVALS_CLIENT_ID=<client id> npm run tauri dev
+```
+
+Without it, everything else works, and the profile page says that this build can't connect to
+intervals.icu. Fliets has no approved client id of its own yet, so this part hasn't been tried
+against the real service. To get one for your own build, apply at
+[intervals.icu/oauth/apply](https://intervals.icu/oauth/apply) with the redirect URI
+`http://127.0.0.1/intervals/callback`. Fliets signs in with the authorization code flow and
+PKCE, so it needs no client secret.
+
+The access token is kept in the operating system's keychain. On Linux that needs a Secret
+Service such as GNOME Keyring or KWallet.
+
+## Using Fliets
+
+1. **Profile**: set your FTP and weight first. Workouts are written in % of FTP, so the FTP
+   decides the watts you ride.
+2. **Devices**: turn Bluetooth on and open the device page. Fliets searches while the page is
+   open; pick your trainer and your heart rate monitor. Most heart rate straps only advertise
+   while you wear them.
+3. **Library**: import a `.zwo` file or create a workout.
+4. **Ride** a workout from the library, or plan it on the **calendar** and ride it from there.
+   The ride screen shows your targets; the trainer holds the power for you.
+5. After the ride, its summary and stats are in the calendar, and it is uploaded to
+   intervals.icu if you connected it.
+
+### Workout files
+
+Fliets reads Zwift's `.zwo` XML format (example: [`assets/workouts/sample.xml`](assets/workouts/sample.xml)).
+Supported blocks: `SteadyState`, `Ramp`, `Warmup`, `Cooldown`, `IntervalsT`, `FreeRide` and
+`MaxEffort` (ridden as free ride), with optional `Cadence` / `CadenceResting`. Text events are
+ignored; a file with any other block is rejected with its line number.
+
+## Your data
+
+Everything is stored locally in a SQLite database in the app's data folder:
+
+| Platform | Folder |
+|---|---|
+| Linux | `~/.local/share/dev.fliets/` |
+| macOS | `~/Library/Application Support/dev.fliets/` |
+| Windows | `%APPDATA%\dev.fliets\` |
+
+The intervals.icu access token is kept in the operating system's keychain, never in a file.
+What Fliets stores and sends is described in the [privacy policy](PRIVACY.md).
+
+## Development
+
+| Task | Command |
+|---|---|
+| Run the app (Vite + Rust, hot reload) | `npm run tauri dev` |
+| Type-check and build the frontend | `npm run build` |
+| Lint the frontend | `npm run lint` |
+| Frontend tests (Vitest) | `npm test` |
+| Check / lint Rust | `cargo check` / `cargo clippy` |
+| Rust tests | `cargo test` |
+| All backend checks, incl. architecture rules | `devtools/verify_backend.sh` |
+
+### How it's built
+
+- **Frontend** (`src/`): React 18, TypeScript and Vite, with Chakra UI v3, TanStack Query,
+  React Router and Recharts.
+- **Backend** (`src-tauri/`): a [Tauri v2](https://v2.tauri.app) app in Rust on `tokio`. Only
+  its command and app layers know Tauri; the domain logic lives in four crates that don't:
+
+| Crate | What it does |
+|---|---|
+| [`fliets-ftms`](crates/fliets-ftms) | The Bluetooth protocols over `btleplug`: FTMS (control point, Indoor Bike Data, status) and the Heart Rate Service, with link supervision and reconnects |
+| [`fliets-workout`](crates/fliets-workout) | Parsing `.zwo`, turning workouts into timed targets, the runner, the recorder, ride stats and FIT export |
+| [`fliets-store`](crates/fliets-store) | The SQLite database: library, plans, history, profile, crash recovery |
+| [`fliets-intervals`](crates/fliets-intervals) | intervals.icu: OAuth, calendar, uploads and the sync rules |
+
+Each crate builds and tests without Tauri, e.g. `cargo test -p fliets-workout`.
+
+More detail:
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): the backend's structure (with a diagram of
+  how the parts connect), state, concurrency, data flows and database design
+- [`CLAUDE.md`](CLAUDE.md): a file-by-file map of the code and the project's conventions
+- [`.claude/rules/`](.claude/rules): coding conventions, and the FTMS protocol notes in
+  [`bluetooth.md`](.claude/rules/bluetooth.md)
+- [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md): known bugs and deviations from the specifications
+
+### Testing without hardware
+
+Most of the Bluetooth stack is tested against fakes: a simulated FTMS trainer that checks
+requests against the specification, a fake GATT peripheral that can drop its link, and scripted
+adapter states. The database is tested against real SQLite files, including a test that kills a
+recording process and checks that at most about a second of the ride is lost. Anything that
+needs a real trainer or strap can't be covered this way; reports from real hardware are very
+welcome.
+
+The FTMS specification isn't in the repository, as it is Bluetooth SIG proprietary. Download
+"Fitness Machine Service 1.0" from the
+[Bluetooth SIG](https://www.bluetooth.com/specifications/specs/) and save it as
+`docs/FTMS_v1.0.pdf` if you work on the protocol.
+
+## Contributing
+
+Bug reports, hardware test results and pull requests are welcome in
+[GitHub issues](https://github.com/lyynsch/fliets/issues). If your trainer or strap behaves
+oddly, say which model it is and include the log that `npm run tauri dev` prints in the
+terminal if you can.
+
+## License
+
+Fliets is released under the [MIT License](LICENSE).

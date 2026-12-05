@@ -3,6 +3,9 @@ name = "fliets-store"
 version = "0.0.0"
 description = "The local SQLite database: workouts, the user profile and completed workouts"
 edition = "2021"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
 # rusqlite 0.41
 rust-version = "1.89"
 publish = false
