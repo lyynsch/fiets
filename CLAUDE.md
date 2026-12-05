@@ -336,7 +336,17 @@ other crates and is the only one that uses `reqwest`.
   `<FormControl>`, `as={...}`). Use the v3 API (`colorPalette`, `disabled`, `gap`, `Field.Root`,
   `asChild`). Color mode comes from `next-themes` via `src/components/ui/color-mode.tsx`.
 - TanStack Query is `@tanstack/react-query` (v5). The legacy v3 `react-query` package is gone.
-- Tauri v1 → v2 migration: permissions live in `src-tauri/capabilities/migrated.json`.
+- Permissions live in `src-tauri/capabilities/main.json`: only what the frontend uses (core,
+  opening a file, opening a link). A new plugin call from JS needs its permission there.
+- The CSP (`app.security.csp` in `tauri.conf.json`) applies to the built app only; `tauri dev`
+  loads the Vite server without it. Styles need `'unsafe-inline'` (Chakra's emotion adds
+  `<style>` tags at runtime), so `style-src` is left out of Tauri's nonce injection
+  (`dangerousDisableAssetCspModification`), which would otherwise switch `'unsafe-inline'` off.
+  Something new loaded from outside the app (an image, a font, a request from the webview) needs
+  its source added there.
+- The app icon's source is `assets/icon.svg`. Render it to a 1024 px PNG and run
+  `npx tauri icon <png>` to regenerate `src-tauri/icons/` (keep only the files listed in
+  `tauri.conf.json` plus the Windows `Square*`/`StoreLogo` ones until mobile is set up).
 - Commands return `AppResult<T>` (`app/error.rs`). Module errors are `thiserror` enums that convert
   into `AppError` with `?`. The frontend reads `errorMessage(e)` from `src/errors.ts`.
   Background tasks report errors as the `APP_ERROR` event. `cargo clippy` denies
