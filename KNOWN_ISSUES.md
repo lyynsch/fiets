@@ -14,6 +14,10 @@ have drifted.
 Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 `.claude/rules/bluetooth.md`.
 
+- **A Thinkrider trainer's Supported Resistance Level Range is 3 bytes.** It sends
+  `[01, C8, 01]` (min 1, max 200, increment 1, a byte each) instead of three 16-bit values, so
+  reading the range fails with a warning and a resistance trainer isn't released to its lowest
+  level. ERG mode doesn't need it. Accepting the short form means guessing its units.
 - **Not verified on a trainer.** The control point, status and Indoor Bike Data code follows the
   spec and is tested against byte fixtures and `fiets_ftms::testing::SimulatedTrainer`, but not
   against real hardware yet. Resistance Level is read as s16 per GSS. Check it against captured
@@ -39,6 +43,34 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   link drops. Using one peripheral as both would need two `GattLink`s on it, and a device with
   both kinds in the IPC and the UI.
 
+## Android
+
+- **Tried on one phone only (a Pixel 9a, 2026-12-05).** Working there: the permission dialog,
+  scanning, connecting a trainer (a Thinkrider) and a heart rate monitor, Request Control and
+  Indoor Bike Data. Not tried yet: a ride, the state following Bluetooth on/off, the page clear
+  of the system bars and the keyboard, the token surviving a restart, signing in, and importing
+  a `.zwo` from the file picker. How to look at the logs: "Debugging on Android" in
+  `README.md`.
+- **btleplug's Android backend needs working around.** Its `subscribe` writes the notification
+  value to the CCCD even for a characteristic that only indicates, so `fiets-ftms`'s `gatt.rs`
+  writes the indication value after it (without it the trainer never answered the control
+  point). A failed call leaves its Java exception pending, which ends the app at the thread's
+  next call into Java, so `DeviceContext` clears it (`cleared`); calls `fiets-ftms` makes don't,
+  and a scan is only started while Bluetooth is on and allowed, as it throws otherwise.
+- **The debug APK needs a JDK 21.** Gradle fails to configure `buildSrc` under JDK 25.
+- **btleplug's Java half is compiled from the Cargo registry.** `app/build.gradle.kts` asks
+  `cargo metadata` where btleplug and jni-utils are and adds their Java sources, so the Gradle
+  build needs `cargo` on the PATH and the crates downloaded.
+- **Nothing keeps a ride going in the background.** The screen stays on during a ride
+  (`app/screen.rs`), but only while Fiets is in front: when the rider switches apps or locks
+  the phone, Android may throttle or stop Fiets, as there is no foreground service.
+- **The Android project is held at the Android Gradle Plugin 8.** Tauri CLI 2.13 generates it
+  for AGP 9, which the Tauri 2.4-era plugins' Android libraries don't build with
+  (`tauri-plugin-fs`: `targetSdk` in a library). Moving to AGP 9 means updating `tauri` and
+  its plugins first.
+- **The version is a placeholder.** Android refuses `0.0.0`, so `tauri.conf.json` says `0.0.1`
+  until the first release picks one.
+
 ## Bluetooth status
 
 - **Not verified on any platform.** The status (`bluetooth/adapter_state.rs`,
@@ -50,11 +82,13 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   warning and is harmless. The macOS permission check (`unknown_status`, behind
   `cfg(target_vendor = "apple")`) has never been compiled: CI doesn't exist and development
   is on Linux. Build it on a Mac before relying on it.
-- **Android never reports the state.** btleplug's droidplug `adapter_state()` always returns
-  `Unknown` and sends no `StateUpdate`, so the status stays `unknown` and commands aren't
-  stopped while Bluetooth is off. The planned fix, with the mobile work: a Kotlin Tauri plugin
-  that reads `BluetoothAdapter` state, listens for `ACTION_STATE_CHANGED`, and also handles
-  the runtime permissions (`unauthorized`) and the "turn on Bluetooth" request.
+- **Android doesn't offer to turn Bluetooth on.** `BluetoothPlugin.kt` reports the state and
+  asks for the permissions, but while Bluetooth is off the rider turns it on themselves
+  (`BluetoothAdapter.ACTION_REQUEST_ENABLE` would ask).
+- **Android asks for the permissions once per run.** `PlatformBluetooth::request_access` asks
+  at the first setup only, so the retry every 15 s doesn't show the dialog again and again.
+  After a denial the status is `unauthorized` until the rider allows Bluetooth in the system
+  settings (followed on resume) or starts Fiets again; nothing in the UI asks again.
 - **Windows reports a disabled radio as `unknown`.** btleplug maps `RadioState::Disabled`
   (switched off by firmware or a hardware switch) to `Unknown`, so the status shows
   `unknown` and commands try anyway. Telling it apart needs the `windows` crate's `Radio`
@@ -184,8 +218,12 @@ Why it is built this way, and what it protects against: the Database section of
   `FIETS_INTERVALS_CLIENT_ID`. Until intervals.icu approves the app, signing in fails. An app
   starts at 100 API calls a day per rider: a sync is one call, plus one per change.
 - **The keychain isn't there everywhere.** On Linux the token needs a Secret Service (GNOME
-  Keyring, KWallet); without one, connecting fails with the keychain's error. The `keyring`
-  crate has no Android backend, which the mobile work has to add.
+  Keyring, KWallet); without one, connecting fails with the keychain's error.
+- **Signing in on Android goes through 127.0.0.1 too.** The browser comes back to the same
+  loopback listener as on desktop. Android may freeze Fiets while the browser is in front; the
+  browser's request then waits until the rider switches back to Fiets, which answers it and
+  finishes signing in. A deep link (`tauri-plugin-deep-link`) would bring Fiets forward by
+  itself, but its redirect URI has to be registered with intervals.icu beside the 127.0.0.1 one.
 - **A plan's workout changed in Fiets outside the synced days isn't pushed.** The sync looks at
   plans from two weeks back to half a year ahead, plus those linked to listed events or moved.
   A library edit of a workout planned further away reaches intervals.icu once the plan comes

@@ -257,16 +257,6 @@ pub(crate) fn store() -> (tempfile::TempDir, fiets_store::Store) {
     (dir, store)
 }
 
-pub(crate) fn workout_file(
-    dir: &tempfile::TempDir,
-    file_name: &str,
-    xml: &str,
-) -> std::path::PathBuf {
-    let path = dir.path().join(file_name);
-    std::fs::write(&path, xml).unwrap();
-    path
-}
-
 /**
  * Records into a `MemoryJournal`, without measurements.
  */

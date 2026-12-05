@@ -12,6 +12,10 @@ pub enum BluetoothError {
     NoAdapter,
     #[error("Fiets is not allowed to use Bluetooth. Allow it in the system settings.")]
     PermissionDenied,
+    /** Only Android checks before scanning; elsewhere the status stops commands first. */
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    #[error("Bluetooth is turned off. Turn it on and try again.")]
+    Off,
     #[error("Could not start scanning for devices.")]
     StartScanFailed,
     #[error("Could not stop scanning for devices.")]

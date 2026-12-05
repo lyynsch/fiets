@@ -2,6 +2,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::time::Duration;
 
+#[cfg(not(target_os = "android"))]
 use btleplug::api::CentralState;
 use futures::{Stream, StreamExt};
 #[cfg(target_vendor = "apple")]
@@ -41,6 +42,7 @@ pub enum BluetoothStatus {
  * The status for an adapter state. btleplug reports every CoreBluetooth state other than on
  * and off as `Unknown`, denied access among them, so on Apple platforms it asks CoreBluetooth.
  */
+#[cfg(not(target_os = "android"))]
 pub fn status_of(state: CentralState) -> BluetoothStatus {
     match state {
         CentralState::PoweredOn => BluetoothStatus::On,
@@ -60,13 +62,13 @@ pub fn status_after_failed_setup(error: &BluetoothError) -> BluetoothStatus {
 }
 
 /**
- * Publishes the status for each of the adapter's `states`, and the one `refresh` reads every
+ * Publishes each of the adapter's `statuses`, and the one `refresh` reads every
  * `REFRESH_INTERVAL`, until the stream ends or `token` is cancelled. Calls `powered_on` when
  * Bluetooth comes on after it was anything else. When the stream ends, nothing tells the state
  * any more, so the status becomes `Unknown`.
  */
 pub async fn follow_adapter_state<F, Fut, R, RFut>(
-    states: impl Stream<Item = CentralState>,
+    statuses: impl Stream<Item = BluetoothStatus>,
     status: &watch::Sender<BluetoothStatus>,
     token: &CancellationToken,
     mut refresh: R,
@@ -77,14 +79,14 @@ pub async fn follow_adapter_state<F, Fut, R, RFut>(
     R: FnMut() -> RFut,
     RFut: Future<Output = BluetoothStatus>,
 {
-    let mut states = pin!(states);
+    let mut statuses = pin!(statuses);
     let mut refreshes = interval_at(Instant::now() + REFRESH_INTERVAL, REFRESH_INTERVAL);
     refreshes.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         let new_status = tokio::select! {
             _ = token.cancelled() => return,
-            state = states.next() => match state {
-                Some(state) => status_of(state),
+            status = statuses.next() => match status {
+                Some(status) => status,
                 None => break,
             },
             _ = refreshes.tick() => refresh().await,
@@ -122,7 +124,7 @@ fn unknown_status() -> BluetoothStatus {
     }
 }
 
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(not(any(target_vendor = "apple", target_os = "android")))]
 fn unknown_status() -> BluetoothStatus {
     BluetoothStatus::Unknown
 }
@@ -173,12 +175,12 @@ mod tests {
             let token = CancellationToken::new();
             let follow = follow_adapter_state(events, &status, &token, no_refresh, || async {});
             let check = async {
-                states.unbounded_send(CentralState::PoweredOff).unwrap();
+                states.unbounded_send(BluetoothStatus::Off).unwrap();
                 published
                     .wait_for(|s| *s == BluetoothStatus::Off)
                     .await
                     .unwrap();
-                states.unbounded_send(CentralState::PoweredOn).unwrap();
+                states.unbounded_send(BluetoothStatus::On).unwrap();
                 published
                     .wait_for(|s| *s == BluetoothStatus::On)
                     .await
@@ -197,9 +199,9 @@ mod tests {
     async fn coming_back_on_calls_powered_on_once() {
         guard(async {
             let states = [
-                CentralState::PoweredOff,
-                CentralState::PoweredOn,
-                CentralState::PoweredOn,
+                BluetoothStatus::Off,
+                BluetoothStatus::On,
+                BluetoothStatus::On,
             ];
             let (status, _published) = watch::channel(BluetoothStatus::On);
             let mut powered_on = 0;
@@ -228,7 +230,7 @@ mod tests {
             let mut powered_on = 0;
 
             follow_adapter_state(
-                stream::iter([CentralState::PoweredOn]),
+                stream::iter([BluetoothStatus::On]),
                 &status,
                 &CancellationToken::new(),
                 no_refresh,
@@ -250,7 +252,7 @@ mod tests {
             let (status, _published) = watch::channel(BluetoothStatus::On);
 
             follow_adapter_state(
-                stream::iter([CentralState::PoweredOff]),
+                stream::iter([BluetoothStatus::Off]),
                 &status,
                 &CancellationToken::new(),
                 no_refresh,

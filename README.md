@@ -43,7 +43,8 @@ It runs entirely on your computer: no account, no server, no tracking.
   proprietary-Bluetooth trainers don't) and, optionally, a Bluetooth heart rate monitor.
 - A computer with Bluetooth Low Energy.
 - Fiets is developed on **Linux**. It is built on cross-platform libraries and should run on
-  macOS and Windows, but neither has been tested yet. Mobile (Android, iOS) is planned.
+  macOS and Windows, but neither has been tested yet. Android is in progress (its Rust half
+  builds, but it hasn't run on a phone yet); iOS is planned.
 
 ## Building from source
 
@@ -128,7 +129,9 @@ Everything is stored locally in a SQLite database in the app's data folder:
 | macOS | `~/Library/Application Support/dev.fiets/` |
 | Windows | `%APPDATA%\dev.fiets\` |
 
-The intervals.icu access token is kept in the operating system's keychain, never in a file.
+The intervals.icu access token is kept in the operating system's keychain, never in a file. On
+Android, which has no keychain, it is encrypted with a key in Android's Keystore and kept in
+the app's private data.
 What Fiets stores and sends is described in the [privacy policy](PRIVACY.md).
 
 ## Development
@@ -142,6 +145,18 @@ What Fiets stores and sends is described in the [privacy policy](PRIVACY.md).
 | Check / lint Rust | `cargo check` / `cargo clippy` |
 | Rust tests | `cargo test` |
 | All backend checks, incl. architecture rules | `devtools/verify_backend.sh` |
+
+### Debugging on Android
+
+Building the APK needs a JDK 21 (`JAVA_HOME`), the Android SDK (`ANDROID_HOME`) and its NDK
+(`NDK_HOME`): `npm run tauri android build -- --debug --apk --target aarch64`. With the phone
+connected over USB (developer options → USB debugging):
+
+- `npm run tauri android dev` installs and starts the app with hot reload.
+- `adb logcat | grep -iE 'fiets|btleplug|AndroidRuntime|DEBUG'` shows the Rust log, a Java
+  crash's stack trace (`AndroidRuntime`) and a native one (`DEBUG`).
+- `chrome://inspect` in Chrome on the computer opens DevTools for the app's page in a debug
+  build: the frontend's console, which also gets the Rust log, and its network calls.
 
 ### How it's built
 

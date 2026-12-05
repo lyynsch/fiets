@@ -89,21 +89,38 @@ const EntryRow = ({ entry, onSelect }: { entry: CalendarEntry; onSelect: () => v
 
   return (
     <Flex alignItems="center" gap={3} borderBottomWidth="1px" paddingY={1}>
+      {/* A narrow window shows the day above the workout, which needs the row's width. */}
       <Button
         variant="ghost"
         flex={1}
         minWidth={0}
+        height="auto"
+        minHeight={10}
+        paddingY={{ base: 2, md: 0 }}
         justifyContent="flex-start"
-        gap={3}
         onClick={onSelect}>
-        <Text width="9rem" flexShrink={0} textAlign="start" color="fg.muted" fontWeight="normal">
-          {formatDayWithWeekday(new Date(entry.at), dateFormat)}
-        </Text>
-        <StatusIcon status={status} />
-        <Text truncate>{entryName(entry)}</Text>
-        <Text truncate flex={1} textAlign="start" color="fg.muted" fontWeight="normal">
-          {entryDetail(entry)}
-        </Text>
+        <Flex
+          direction={{ base: 'column', md: 'row' }}
+          alignItems={{ base: 'stretch', md: 'center' }}
+          gap={{ base: 1, md: 3 }}
+          flex={1}
+          minWidth={0}>
+          <Text
+            width={{ md: '9rem' }}
+            flexShrink={0}
+            textAlign="start"
+            color="fg.muted"
+            fontWeight="normal">
+            {formatDayWithWeekday(new Date(entry.at), dateFormat)}
+          </Text>
+          <Flex alignItems="center" gap={3} flex={1} minWidth={0}>
+            <StatusIcon status={status} />
+            <Text truncate>{entryName(entry)}</Text>
+            <Text truncate flex={1} textAlign="start" color="fg.muted" fontWeight="normal">
+              {entryDetail(entry)}
+            </Text>
+          </Flex>
+        </Flex>
       </Button>
       <StatusBadge status={status} />
       <Box width="4.5rem">

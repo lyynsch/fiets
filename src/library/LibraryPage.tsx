@@ -90,7 +90,7 @@ export const LibraryPage = () => {
   );
 
   const actions = (
-    <HStack gap={2}>
+    <HStack gap={2} wrap="wrap">
       <SegmentGroup.Root
         value={view}
         onValueChange={(e) => e.value && isView(e.value) && setView(e.value)}>

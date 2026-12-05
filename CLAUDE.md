@@ -14,7 +14,12 @@ rides and keeps the planned workouts in step with its calendar, both ways.
   section of `docs/ARCHITECTURE.md`) and `fiets-intervals` (intervals.icu over `reqwest`: OAuth,
   the calendar, uploads, the sync rules). `tokio` async throughout.
 - Frontend: React 18 + TypeScript + Vite in `src/`, Chakra UI v3, TanStack Query, React Router 6
-- Mobile is planned (`#[cfg_attr(mobile, tauri::mobile_entry_point)]` is already in `lib.rs`)
+- Android in progress, barely tried on a phone: `src-tauri/gen/android` is Tauri's Android
+  project (committed, held at AGP 8; `MainActivity.kt` starts btleplug and pads the page by
+  the system bars, `BluetoothPlugin.kt`,
+  `TokenVaultPlugin.kt` and `ScreenPlugin.kt` are the app's Kotlin plugins,
+  `app/build.gradle.kts` compiles btleplug's and jni-utils' Java from the Cargo registry). See
+  the Android section of `KNOWN_ISSUES.md`. iOS is planned.
 
 ## Commands
 
@@ -35,6 +40,7 @@ can't connect).
 | Lint Rust | `cargo clippy` |
 | Rust tests | `cargo test` |
 | Frontend tests (Vitest, pure `*.models.ts` logic) | `npm test` |
+| Android APK (needs a JDK 21, the SDK and NDK: `ANDROID_HOME`, `NDK_HOME`) | `npm run tauri android build -- --debug --apk --target aarch64` |
 
 Verify a change with `cargo check` (Rust) or `npx tsc --noEmit` (TS) at minimum. BLE features
 can't be exercised without a real trainer. Say so rather than claiming they were tested; the
@@ -80,7 +86,13 @@ src-tauri/src/
                    frontend listens and takes them), recovered_rides.rs (RecoveredRides: how
                    many rides the startup's recovery brought back, taken once), reconnects.rs (Reconnects: the reconnect
                    at startup per kind, searching or gave up, a watch for RECONNECT_STATUS;
-                   stop: the rider connected, disconnected or stopped it), error.rs (AppError, serialized as
+                   stop: the rider connected, disconnected or stopped it),
+                   screen.rs (keep_screen_on_while_riding: the screen kept on while a workout
+                   runs or is paused, through a ScreenAwake: keepawake on desktop),
+                   android.rs (Android only: a Tauri plugin per Kotlin one (one each, or the last wins), the
+                   PlatformBluetooth for bluetooth/android.rs, the Keystore TokenVault and the
+                   ScreenAwake),
+                   error.rs (AppError, serialized as
                    { kind, message }), state.rs (Slot<T>;
                    begin_change/close: what the exit waits for),
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
@@ -114,7 +126,8 @@ src-tauri/src/
                    RideStatsDto and the series as in the live recording),
                    profile.rs (UserProfile with the weight in kg, the date format and the weight unit),
                    intervals.rs (IntervalsStatusDto); a ride's UploadDto in history.rs and a
-                   plan's intervalsEventId in plan.rs
+                   plan's intervalsEventId in plan.rs; android.rs: what the Kotlin plugins
+                   answer and take
   bluetooth/       BLE discovery/connection (DeviceContext: follow_events, the one task that
                    reads the adapter's events for the app's life (asked for again when they
                    end): the state to the status follower, sightings (each device looked up at
@@ -122,6 +135,10 @@ src-tauri/src/
                    link_drops), adapter_state.rs (BluetoothStatus
                    on/off/unknown/unavailable/unauthorized, followed from that task, which
                    also restarts the scan when Bluetooth comes back on),
+                   android.rs (Android only: initBluetooth, which MainActivity calls to start
+                   btleplug, the runtime whose threads are attached to the JVM, and
+                   PlatformBluetooth: the state and permissions btleplug doesn't handle there;
+                   on Android its status changes reach that task beside btleplug's events),
                    discovery.rs (DeviceDiscovery of FTMS indoor bikes and heart rate
                    monitors: DiscoveryEvent::Seen(DiscoveredDevice { kind: DeviceKind, info })
                    and Stopped, on top of a
@@ -253,8 +270,9 @@ src/
                    /device, /workout (only through Ride, not in the sidebar), /profile
                    (children of App.tsx, which shows them in the AppShell)
   layout/          AppShell (collapsible Sidebar + the page in Chakra's Container: its gutters
-                   4/6/8, the same space above and below; while a workout runs only /workout,
-                   without the sidebar), Page (title, actions + content;
+                   4/6/8, the same space above and below; a narrow window (a phone) has the
+                   BottomNav instead; while a workout runs only /workout, without either;
+                   navItems.ts: the pages both list), Page (title, actions + content;
                    every page's root, so they all look alike)
   calendar/        CalendarPage: the plans and the rides together (calendarEntries: a ride
                    ridden for a plan shown is shown with it), as MonthView (weeks Mon-Sun, time

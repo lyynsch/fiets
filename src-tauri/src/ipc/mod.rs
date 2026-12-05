@@ -3,6 +3,8 @@
 //! contract; changing one here does, and needs the same change in the frontend's models. Only
 //! `app/` and `commands/` use it.
 
+#[cfg(any(target_os = "android", test))]
+pub mod android;
 pub mod device;
 pub mod history;
 pub mod intervals;

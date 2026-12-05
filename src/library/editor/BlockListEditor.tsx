@@ -348,12 +348,12 @@ const StepCard = ({
     borderColor={problem ? 'border.error' : active ? 'border.emphasized' : undefined}
     transition="border-color 0.15s">
     <Card.Body gap={3}>
-      <Flex alignItems="center" gap={3}>
+      <Flex alignItems="center" columnGap={3} rowGap={2} wrap="wrap">
         {handle}
         <Text textStyle="sm" fontWeight="semibold" color="fg.muted" minWidth="6">
           {number}
         </Text>
-        <NativeSelect.Root size="sm" width="36">
+        <NativeSelect.Root size="sm" width="36" flexShrink={0}>
           <NativeSelect.Field
             aria-label={`Type of block ${number}`}
             value={step.type}
