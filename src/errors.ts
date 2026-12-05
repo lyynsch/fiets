@@ -13,7 +13,7 @@ export type AppErrorKind =
   | 'subscription'
   | 'controlPoint'
   | 'rideController'
-  | 'workoutParser'
+  | 'workoutFile'
   | 'workout'
   | 'storage'
   | 'intervals';

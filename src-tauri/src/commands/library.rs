@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use tauri::State;
+use fiets_store::user_profiles::UserProfiles;
 use fiets_store::workout_library::{WorkoutId, WorkoutLabels, WorkoutLibrary};
 use fiets_workout::workout_parser::{Block, Workout};
 
@@ -14,15 +15,17 @@ use crate::{
 };
 
 /**
- * Adds a workout file to the library. A file imported before isn't added again; the workout
- * that is already there comes back.
+ * Adds a workout file (.zwo, .mrc, .erg or FIT) to the library. A file imported before isn't
+ * added again; the workout that is already there comes back. Powers in watts need the
+ * profile's FTP.
  */
 #[tauri::command(async)]
 pub async fn import_workout(
     file: &Path,
+    profiles: State<'_, UserProfiles>,
     library: State<'_, WorkoutLibrary>,
 ) -> AppResult<WorkoutSummary> {
-    let entry = session::import_workout(file, &library).await?;
+    let entry = session::import_workout(file, &profiles, &library).await?;
     Ok(entry.into())
 }
 

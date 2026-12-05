@@ -7,7 +7,9 @@ use fiets_store::error::StoreError;
 use fiets_store::planned_workouts::{PlannedWorkoutId, PlannedWorkouts};
 use fiets_store::workout_library::{LibraryEntry, WorkoutId, WorkoutLibrary};
 use fiets_workout::recorder::RecordingJournal;
-use fiets_workout::workout_parser::{Workout, WorkoutParser, WorkoutParserError};
+use fiets_store::user_profiles::UserProfiles;
+use fiets_workout::workout_file::{read_workout_file, WorkoutFileError};
+use fiets_workout::workout_parser::Workout;
 
 use crate::{
     app::{error::AppResult, state::Slot},
@@ -39,21 +41,27 @@ pub async fn start_workout<P: GattPeripheral, J: RecordingJournal>(
 }
 
 /**
- * Adds a workout file to the library, or finds it there from an earlier import. The file is
- * read once: the parser and the library get the same bytes, so the library recognizes the file
- * by exactly what was parsed. A file that doesn't parse isn't stored. Without a `<name>` the
- * workout is named after the file.
+ * Adds a workout file (.zwo, .mrc, .erg or FIT) to the library, or finds it there from an
+ * earlier import. The file is read once: the parser and the library get the same bytes, so the
+ * library recognizes the file by exactly what was parsed. A file that doesn't parse isn't
+ * stored. Without a name of its own the workout is named after the file. Powers in watts
+ * become fractions of the profile's FTP, as it is at the import.
  */
-pub async fn import_workout(file: &Path, library: &WorkoutLibrary) -> AppResult<LibraryEntry> {
-    let xml = tokio::fs::read_to_string(file)
+pub async fn import_workout(
+    file: &Path,
+    profiles: &UserProfiles,
+    library: &WorkoutLibrary,
+) -> AppResult<LibraryEntry> {
+    let bytes = tokio::fs::read(file)
         .await
-        .map_err(WorkoutParserError::from)?;
+        .map_err(WorkoutFileError::from)?;
     let file_name = file
         .file_stem()
         .map_or_else(|| "Workout".into(), |stem| stem.to_string_lossy());
-    let workout = WorkoutParser::new().parse(&xml, &file_name)?;
+    let ftp = profiles.get().await?.and_then(|profile| profile.ftp_w);
+    let workout = read_workout_file(&bytes, &file_name, ftp)?;
 
-    let entry = library.import(xml.as_bytes(), &workout).await?;
+    let entry = library.import(&bytes, &workout).await?;
     log::info!(target: &LOGGER_TARGET, "Imported {} as workout {}", file.display(), entry.id.0);
     Ok(entry)
 }
@@ -127,9 +135,11 @@ mod tests {
     use tokio::time::sleep;
     use fiets_ftms::testing::FakePeripheral;
     use fiets_ftms::uuids::FMC_INDOOR_BIKE_DATA_UUID;
+    use fiets_store::user_profiles::{DateFormat, UserProfile, WeightUnit};
     use fiets_workout::{
         runner::Phase,
         testing::{MemoryJournal, RecordingSink},
+        workout_parser::{Block, WorkoutParser},
     };
 
     use super::*;
@@ -142,51 +152,104 @@ mod tests {
 
     #[tokio::test]
     async fn importing_a_file_adds_it_to_the_library_once() {
-        let (dir, library) = library();
+        let (dir, store) = store();
         let file = workout_file(&dir, "sweet-spot.zwo", SAMPLE);
 
-        let first = import_workout(&file, &library).await.unwrap();
-        let again = import_workout(&file, &library).await.unwrap();
+        let first = import_workout(&file, &store.profiles, &store.library)
+            .await
+            .unwrap();
+        let again = import_workout(&file, &store.profiles, &store.library)
+            .await
+            .unwrap();
 
         assert_eq!(first.name, "sweet-spot", "the sample has an empty <name/>");
         assert_eq!(again, first);
-        assert_eq!(library.list().await.unwrap(), vec![first]);
+        assert_eq!(store.library.list().await.unwrap(), vec![first]);
+    }
+
+    #[tokio::test]
+    async fn an_erg_files_watts_are_a_fraction_of_the_profiles_ftp() {
+        let (dir, store) = store();
+        let file = workout_file(
+            &dir,
+            "threshold.erg",
+            "[COURSE HEADER]\nMINUTES WATTS\n[END COURSE HEADER]\n\
+             [COURSE DATA]\n0 250\n10 250\n[END COURSE DATA]\n",
+        );
+
+        let error = import_workout(&file, &store.profiles, &store.library)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), "workoutFile", "no FTP yet");
+
+        store
+            .profiles
+            .save(&UserProfile {
+                name: String::new(),
+                weight_g: None,
+                ftp_w: Some(200),
+                date_format: DateFormat::System,
+                weight_unit: WeightUnit::Kg,
+            })
+            .await
+            .unwrap();
+        let entry = import_workout(&file, &store.profiles, &store.library)
+            .await
+            .unwrap();
+
+        assert_eq!(entry.name, "threshold");
+        assert_eq!(
+            store.library.get(entry.id).await.unwrap().blocks,
+            vec![Block::SteadyState {
+                duration_ms: 600_000,
+                power: 1.25,
+                cadence: None
+            }]
+        );
     }
 
     #[tokio::test]
     async fn a_file_that_does_not_parse_is_not_stored() {
-        let (dir, library) = library();
+        let (dir, store) = store();
         let file = workout_file(&dir, "broken.zwo", "<workout_file><workout>");
 
-        let error = import_workout(&file, &library).await.unwrap_err();
+        let error = import_workout(&file, &store.profiles, &store.library)
+            .await
+            .unwrap_err();
 
-        assert_eq!(error.kind(), "workoutParser");
-        assert!(library.list().await.unwrap().is_empty());
+        assert_eq!(error.kind(), "workoutFile");
+        assert!(store.library.list().await.unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn a_missing_file_is_a_read_error() {
-        let (dir, library) = library();
+        let (dir, store) = store();
 
-        let error = import_workout(&dir.path().join("gone.zwo"), &library)
+        let gone = dir.path().join("gone.zwo");
+        let error = import_workout(&gone, &store.profiles, &store.library)
             .await
             .unwrap_err();
 
         assert!(matches!(
             error,
-            AppError::WorkoutParser(WorkoutParserError::ReadFailed(_))
+            AppError::WorkoutFile(WorkoutFileError::ReadFailed(_))
         ));
     }
 
     #[tokio::test]
     async fn a_selected_workout_is_the_one_the_next_start_runs() {
-        let (dir, library) = library();
-        let entry = import_workout(&workout_file(&dir, "sample.zwo", SAMPLE), &library)
-            .await
-            .unwrap();
+        let (dir, store) = store();
+        let library = &store.library;
+        let entry = import_workout(
+            &workout_file(&dir, "sample.zwo", SAMPLE),
+            &store.profiles,
+            library,
+        )
+        .await
+        .unwrap();
         let workout_state = WorkoutState::default();
 
-        let selected = select_workout(entry.id, &library, &workout_state)
+        let selected = select_workout(entry.id, library, &workout_state)
             .await
             .unwrap();
 

@@ -1,4 +1,4 @@
-use std::{io, str::FromStr};
+use std::str::FromStr;
 
 use roxmltree::{Document, Node};
 use thiserror::Error;
@@ -7,9 +7,6 @@ static LOGGER_TARGET: &str = "WorkoutParser";
 
 #[derive(Debug, Error)]
 pub enum WorkoutParserError {
-    /** The caller reads the file (`import_workout`), the parser only its text. */
-    #[error("Could not read the workout file: {0}")]
-    ReadFailed(#[from] io::Error),
     #[error("The workout file is not valid XML: {0}")]
     InvalidXml(#[from] roxmltree::Error),
     #[error("The workout file has no <workout> element.")]

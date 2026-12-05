@@ -3,7 +3,8 @@
 Desktop app (Tauri v2) for controlling smart bike trainers over Bluetooth LE. It connects to a
 trainer via the **Fitness Machine Service (FMS)** and, beside it, to a heart rate monitor via the
 **Heart Rate Service (HRS)**, streams ride data (power, cadence, speed) and the heart rate to the
-UI, and runs structured workouts (Zwift `.zwo`-style XML, see `assets/workouts/sample.xml`) by
+UI, and runs structured workouts (imported from Zwift `.zwo` XML, see `assets/workouts/sample.xml`,
+`.mrc`/`.erg` course files or FIT workout files) by
 setting target power block by block. Connected to **intervals.icu** (OAuth), it uploads the
 rides and keeps the planned workouts in step with its calendar, both ways.
 
@@ -64,7 +65,7 @@ src-tauri/src/
                    device every 5 s for 2 min, reports each search to Reconnects and ends it
                    when stopped),
                    workouts.rs (import_workout (reads the file once for the parser and the
-                   library), select_workout, select_planned_workout (the plan's workout,
+                   library, with the profile's FTP for watts), select_workout, select_planned_workout (the plan's workout,
                    ridden for the plan), start_workout (also starts the recording),
                    stop_running_workout), shutdown.rs (shutdown: closes the device slots, waits up
                    to 2 s for a connect in progress and for the recordings, then hands the
@@ -169,6 +170,11 @@ crates/
   fiets-workout/  target.rs (Target, TargetSink), WorkoutParser (a file's text -> Workout
                    { name, blocks }; a Block has optional cadence targets, Repeat is a repeat
                    group; rejects powers that aren't finite numbers),
+                   workout_file.rs (read_workout_file: any format, told apart by content,
+                   WorkoutFileError), erg.rs (parse_erg: .mrc in % of FTP, .erg in watts of the
+                   file's FTP or the rider's; steps and ramps), fit_workout.rs (decode_workout:
+                   a FIT workout file's steps, power ranges at their middle, repeat steps as
+                   repeat groups, nested ones written out; its own reader, CRC checked),
                    validation.rs (validate_blocks: the rules for a workout from the editor),
                    WorkoutPlan (blocks -> target segments with their cadence at absolute
                    offsets, repeat groups unrolled; same_targets: two workouts however written),
