@@ -68,7 +68,8 @@ src-tauri/src/
   e2e.rs           (feature `e2e`) the e2e server: build_app on tauri::test's mock runtime with the database the
                    tests give, intervals.icu unconfigured (IntervalsService::unconfigured, MemoryVault), no
                    Bluetooth at startup; POST /invoke runs a command through Tauri's IPC (get_ipc_response),
-                   GET /events?after=<seq> the events emitted since; bin/fiets-e2e.rs <port> <database file>
+                   GET /events?after=<seq> the events emitted since; examples/fiets-e2e.rs <port> <database file> (an example, so the
+                   bundler doesn't package it)
   app/             the app layer, with commands/ the only code that uses Tauri:
                    channels.rs (mpsc channel structs managed as state, and MeasurementChannel:
                    the broadcast the trainer and the heart rate monitor publish their

@@ -8,7 +8,7 @@ import path from 'node:path';
 export const ROOT = path.resolve(import.meta.dirname, '../..');
 
 /** The e2e server, built by `globalSetup.ts` */
-export const SERVER_BINARY = path.join(ROOT, 'target', 'debug', 'fiets-e2e');
+export const SERVER_BINARY = path.join(ROOT, 'target', 'debug', 'examples', 'fiets-e2e');
 
 const READY_TIMEOUT_MS = 15_000;
 

@@ -88,10 +88,10 @@ jobs:
       - run: npm ci
       - name: Write the keystore
         run: echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
-      # The runner image has the SDK (ANDROID_HOME) and an NDK.
-      - run: npm run tauri android build -- --apk --target aarch64
+      # The runner image has the SDK (ANDROID_HOME) and an NDK, in variables of the machine that
+      # ${{ env }} doesn't see, so the shell passes it on.
+      - run: NDK_HOME="$ANDROID_NDK_LATEST_HOME" npm run tauri android build -- --apk --target aarch64
         env:
-          NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
           FIETS_INTERVALS_CLIENT_ID: ${{ secrets.FIETS_INTERVALS_CLIENT_ID }}
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
