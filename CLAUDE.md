@@ -292,7 +292,7 @@ src/
                    ridden for a plan shown is shown with it), as MonthView (weeks Mon-Sun, time
                    ridden per week; each entry with its workout's power profile, a plan not yet
                    ridden dragged to today or a later day (@dnd-kit), its time of day kept,
-                   shown there before the reload) or ListView (upcoming, today, past; show earlier), the
+                   shown there before the reload) or ListView (upcoming, today, past; show earlier; the profiles too), the
                    view remembered, the list in a narrow window; EntryDrawer: a plan (ride,
                    move, note, delete, copy its own workout from intervals.icu to the library) or a ride (stats, chart, ride again, delete);
                    PlanDialog: plan a library workout for a day
