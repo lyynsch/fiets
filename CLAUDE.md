@@ -43,10 +43,15 @@ can't connect).
 | Frontend tests (Vitest, pure `*.models.ts` logic) | `npm test` |
 | E2E tests (Playwright: the UI in Chromium against the real backend) | `npm run test:e2e` |
 | Android APK (needs a JDK 21, the SDK and NDK: `ANDROID_HOME`, `NDK_HOME`) | `npm run tauri android build -- --debug --apk --target aarch64` |
+| Release (bump `version` in `tauri.conf.json`, `package.json` and `src-tauri/Cargo.toml` first) | `git tag v<version> && git push origin v<version>` |
 
 CI (`.github/workflows/ci.yml`, on every pull request and push to main) runs the frontend's lint,
 unit tests and build, `devtools/verify_backend.sh` and the e2e tests on Ubuntu; keep it and the
-script in step rather than repeating the script's steps in the workflow.
+script in step rather than repeating the script's steps in the workflow. A pushed `v*` tag runs
+`.github/workflows/release.yml`: a draft GitHub release with the Linux bundles (.deb, .rpm,
+.AppImage) and a signed arm64 APK, built with the repository secrets
+`FIETS_INTERVALS_CLIENT_ID` and `ANDROID_KEYSTORE_BASE64`/`_PASSWORD` (the APK's signing key,
+kept outside the repo; losing it means riders must uninstall to update). Publish the draft by hand.
 
 Verify a change with `cargo check` (Rust) or `npx tsc --noEmit` (TS) at minimum. BLE features
 can't be exercised without a real trainer. Say so rather than claiming they were tested; the
@@ -243,8 +248,8 @@ crates/
                    as one transaction under a RetryPolicy, catch its panics; opening checks the
                    application id and quick_check, sets a damaged file aside, applies WAL/
                    synchronous=FULL/foreign keys, creates the tables), schema.rs (the one
-                   schema version, created in one transaction with user_version; no migrations
-                   until the first release; planned_workouts beside completed_workouts, which
+                   schema version, created in one transaction with user_version; released with
+                   v0.1.0, so a change is a migration (none yet); planned_workouts beside completed_workouts, which
                    link a plan; a workout's name only in workouts),
                    retry.rs (RetryPolicy: Interactive, Background), error.rs (StoreError,
                    is_transient, CodecError; ErrorSink for files set aside), codec/ (Codec

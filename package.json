@@ -4,7 +4,7 @@
   "description": "Controls smart bike trainers over Bluetooth and runs structured workouts",
   "license": "MIT",
   "repository": "github:lyynsch/fiets",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
