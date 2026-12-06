@@ -63,6 +63,20 @@ pub async fn create_workout(
 }
 
 /**
+ * Adds a copy of a workout to the library: a plan's own workout from intervals.icu, which isn't
+ * in the library, or a library one. The plan keeps its own workout, still kept in step with
+ * intervals.icu.
+ */
+#[tauri::command(async)]
+pub async fn copy_workout_to_library(
+    id: i64,
+    library: State<'_, WorkoutLibrary>,
+) -> AppResult<WorkoutSummary> {
+    let entry = library.copy_to_library(WorkoutId(id)).await?;
+    Ok(entry.into())
+}
+
+/**
  * Replaces a library workout's name, blocks, category and tags, under the same rules as
  * `create_workout`. A selected or running workout goes on as it was; its plans ride the new
  * blocks. An imported workout whose blocks change is no longer its file's, so importing the

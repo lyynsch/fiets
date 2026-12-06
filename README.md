@@ -109,18 +109,19 @@ npm run tauri build    # build an optimized app and installers into target/relea
 
 ### intervals.icu
 
-Connecting to intervals.icu needs an OAuth client id, compiled in at build time:
+Connecting to intervals.icu needs an OAuth client id, compiled in at build time. Put it in a
+`.env` at the repo root (copy `.env.example`; `.env` is gitignored), or set it for one build:
 
 ```sh
 FIETS_INTERVALS_CLIENT_ID=<client id> npm run tauri dev
 ```
 
 Without it, everything else works, and the profile page says that this build can't connect to
-intervals.icu. Fiets has no approved client id of its own yet, so this part hasn't been tried
-against the real service. To get one for your own build, apply at
+intervals.icu. To get a client id for your own build, apply at
 [intervals.icu/oauth/apply](https://intervals.icu/oauth/apply) with the redirect URI
-`http://127.0.0.1/intervals/callback`. Fiets signs in with the authorization code flow and
-PKCE, so it needs no client secret.
+`http://127.0.0.1:41827/intervals/callback` (that port exactly: Fiets listens on it while you
+sign in). Fiets signs in with the authorization code flow and PKCE, so it needs no client
+secret.
 
 The access token is kept in the operating system's keychain. On Linux that needs a Secret
 Service such as GNOME Keyring or KWallet.

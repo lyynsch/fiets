@@ -12,10 +12,11 @@ import {
   Textarea,
 } from '@chakra-ui/react';
 import { useState } from 'react';
-import { LuRefreshCw } from 'react-icons/lu';
+import { LuLibrary, LuRefreshCw } from 'react-icons/lu';
 import { useNavigate } from 'react-router-dom';
 import { ConfirmDelete } from '@/components/ConfirmDelete';
 import { DateField } from '@/components/DateField';
+import { toaster } from '@/components/ui/toaster';
 import { errorMessage, showError } from '@/errors';
 import { END_LABELS } from '@/history/history.models';
 import { RideStatsGrid } from '@/history/RideStats';
@@ -29,6 +30,7 @@ import {
 } from '@/plan/usePlannedWorkouts';
 import { formatDateTime, useDateFormat } from '@/profile';
 import { RecordingChart } from '@/workout/RecordingChart';
+import { useCopyWorkoutToLibrary } from '@/workout/useWorkoutLibrary';
 import { CalendarEntry, DELETED_WORKOUT, EntrySelection, formatDuration } from './calendar.models';
 import { StatusBadge } from './EntryStatus';
 
@@ -79,7 +81,11 @@ const PlanDetails = ({ entry: { plan, status }, onSelect, onClose }: PlanDetails
   const reschedule = useReschedulePlannedWorkout();
   const setNote = useSetPlannedWorkoutNote();
   const remove = useDeletePlannedWorkout();
+  const copy = useCopyWorkoutToLibrary();
   const [note, setNoteDraft] = useState(plan.note ?? '');
+  /** The library's copy of the plan's own workout, once made from this drawer */
+  const [copiedId, setCopiedId] = useState<number | null>(null);
+  const openCopy = (id: number) => navigate(`/library?workout=${id}`);
 
   const moveTo = (value: string) => {
     const plannedFor = fromDateInput(value);
@@ -97,6 +103,19 @@ const PlanDetails = ({ entry: { plan, status }, onSelect, onClose }: PlanDetails
       { id: plan.id, note },
       { onError: (e) => showError('Failed to save the note', e) }
     );
+
+  const copyToLibrary = (workoutId: number) =>
+    copy.mutate(workoutId, {
+      onSuccess: (workout) => {
+        setCopiedId(workout.id);
+        toaster.create({
+          type: 'success',
+          title: `${workout.name} is in the library`,
+          action: { label: 'Open', onClick: () => openCopy(workout.id) },
+        });
+      },
+      onError: (e) => showError('Failed to copy the workout to the library', e),
+    });
 
   const deletePlan = () =>
     remove.mutate(plan.id, {
@@ -147,6 +166,31 @@ const PlanDetails = ({ entry: { plan, status }, onSelect, onClose }: PlanDetails
               Save note
             </Button>
           </Field.Root>
+          {plan.workoutId !== null && !plan.workoutInLibrary && (
+            <Stack gap={2} alignItems="flex-start">
+              <Heading as="h3" size="sm">
+                Workout
+              </Heading>
+              <Text color="fg.muted" textStyle="sm">
+                {
+                  "This plan's workout came from intervals.icu and isn't in your library. A copy there can be planned again and edited; this plan keeps its own."
+                }
+              </Text>
+              {copiedId === null ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={copy.isPending}
+                  onClick={() => plan.workoutId !== null && copyToLibrary(plan.workoutId)}>
+                  <LuLibrary /> Copy to library
+                </Button>
+              ) : (
+                <Button size="sm" variant="outline" onClick={() => openCopy(copiedId)}>
+                  <LuLibrary /> Open in library
+                </Button>
+              )}
+            </Stack>
+          )}
           {plan.rides.length > 0 && (
             <Stack gap={2}>
               <Heading as="h3" size="sm">

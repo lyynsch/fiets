@@ -23,9 +23,10 @@ const LOGGER_TARGET: &str = "IntervalsOAuth";
 /** Planned workouts (read and write) and activities (upload) */
 pub const SCOPES: &str = "ACTIVITY:WRITE,CALENDAR:WRITE";
 /**
- * Where the browser comes back to. Registered with intervals.icu without a port, which it
- * ignores for 127.0.0.1, so the listener can take any free one.
+ * Where the browser comes back to: `http://127.0.0.1:41827/intervals/callback`, registered with
+ * intervals.icu as it is. intervals.icu compares the port too, so it can't be any free one.
  */
+pub const CALLBACK_PORT: u16 = 41827;
 pub const CALLBACK_PATH: &str = "/intervals/callback";
 /** How long a request from the browser may take to arrive in full */
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -59,9 +60,13 @@ impl SignIn {
      * Starts listening on 127.0.0.1 for the browser to come back.
      */
     pub async fn start(client_id: &str) -> Result<SignIn, IntervalsError> {
-        let listener = TcpListener::bind(("127.0.0.1", 0))
+        SignIn::start_on(client_id, CALLBACK_PORT).await
+    }
+
+    async fn start_on(client_id: &str, port: u16) -> Result<SignIn, IntervalsError> {
+        let listener = TcpListener::bind(("127.0.0.1", port))
             .await
-            .map_err(|e| IntervalsError::Loopback(e.to_string()))?;
+            .map_err(|e| IntervalsError::Loopback(format!("port {port}: {e}")))?;
         let port = listener
             .local_addr()
             .map_err(|e| IntervalsError::Loopback(e.to_string()))?
@@ -263,7 +268,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_authorize_url_asks_for_a_code_with_pkce() {
-        let sign_in = SignIn::start("fiets").await.unwrap();
+        let sign_in = SignIn::start_on("fiets", 0).await.unwrap();
 
         let url = Url::parse(&sign_in.authorize_url().unwrap()).unwrap();
 

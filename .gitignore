@@ -36,6 +36,7 @@ target/
 # Local environment and keys (e.g. FIETS_INTERVALS_CLIENT_ID, signing keys), never committed
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 

@@ -28,7 +28,8 @@ Run everything from the repo root. The root `Cargo.toml` is a workspace (`src-ta
 lints and the profiles (keep `panic = "unwind"`), so `target/` and `clippy.toml` live at the root.
 `cargo test -p fiets-ftms`, `-p fiets-intervals`, `-p fiets-store` or `-p fiets-workout` builds and
 tests that crate without Tauri. Connecting to intervals.icu needs Fiets's OAuth client id at build
-time: `FIETS_INTERVALS_CLIENT_ID=<id> npm run tauri dev` (without it the profile says the build
+time: `INTERVALS_CLIENT_ID` in the gitignored `.env` (read by `src-tauri/build.rs`) or
+`FIETS_INTERVALS_CLIENT_ID=<id> npm run tauri dev`, which wins (without it the profile says the build
 can't connect).
 
 | Task | Command |
@@ -110,7 +111,8 @@ src-tauri/src/
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECONNECT_STATUS,
                    RECORDING_UPDATE, INTERVALS_STATUS)
   commands/        #[tauri::command]s: app_errors.rs (take_pending_app_errors), library.rs
-                   (import/create/update/list/get/rename/select/delete_workout), plan.rs (plan_workout,
+                   (import/create/update/list/get/rename/select/delete_workout,
+                   copy_workout_to_library: a plan's own workout from intervals.icu), plan.rs (plan_workout,
                    list/reschedule/delete/select_planned_workout, set_planned_workout_note),
                    history.rs (list/get/find/delete_completed_workout; find: by a live
                    recording's id, None until it is saved; take_recovered_rides: waits for
@@ -132,7 +134,7 @@ src-tauri/src/
                    LiveRecording, RecordingUpdate, SeriesDto with tMs and workoutMs on every
                    point), library.rs (WorkoutSummary with durationMs, category and tags, WorkoutDetail, SelectedWorkout from the
                    Selection, with the plan id), plan.rs
-                   (PlannedWorkoutDto with its rides), history.rs
+                   (PlannedWorkoutDto with its rides and whether its workout is in the library), history.rs
                    (CompletedWorkoutSummary with the workout and plan ids, Detail with
                    RideStatsDto and the series as in the live recording),
                    profile.rs (UserProfile with the weight in kg, the date format and the weight unit),
@@ -249,7 +251,8 @@ crates/
                    source_hash (SHA-256 of the file), create (by a created_key UUID) and update
                    from the editor, validated, each with its WorkoutLabels (category, tags in
                    workout_tags); an import whose blocks were updated is no longer its file's, so
-                   importing that file again adds a copy; list, get, rename, delete),
+                   importing that file again adds a copy; copy_to_library: a copy of a workout, a plan's own
+                   from intervals.icu too, by a created_key; list, get, rename, delete),
                    user_profiles.rs (UserProfiles: get, save over row 1; weight in g whatever unit it
                    is shown in; DateFormat, WeightUnit),
                    planned_workouts.rs (PlannedWorkouts: plan (idempotent by plan_key), list a
@@ -289,7 +292,7 @@ src/
                    ridden for a plan shown is shown with it), as MonthView (weeks Mon-Sun, time
                    ridden per week) or ListView (upcoming, today, past; show earlier), the
                    view remembered, the list in a narrow window; EntryDrawer: a plan (ride,
-                   move, note, delete) or a ride (stats, chart, ride again, delete);
+                   move, note, delete, copy its own workout from intervals.icu to the library) or a ride (stats, chart, ride again, delete);
                    PlanDialog: plan a library workout for a day
   library/         LibraryPage: the library's workouts as cards or a list (name, category, tags,
                    duration, power profile; LibraryFilterBar: search by name, filters by category,

@@ -9,6 +9,8 @@ export interface PlannedWorkout {
   workoutId: number | null;
   /** The library workout's name, null once it is deleted */
   workoutName: string | null;
+  /** False for the plan's own copy of an intervals.icu workout, and once it is deleted */
+  workoutInLibrary: boolean;
   note: string | null;
   /** Unix ms */
   createdAt: number;

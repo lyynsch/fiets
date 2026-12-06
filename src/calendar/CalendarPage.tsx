@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { LuCalendarDays, LuList, LuPlus } from 'react-icons/lu';
 import { errorMessage } from '@/errors';
 import { useCompletedWorkouts } from '@/history/useHistory';
+import { SyncButton } from '@/intervals';
 import { Page } from '@/layout';
 import { startOfDay } from '@/plan/plan.models';
 import { usePlannedWorkouts } from '@/plan/usePlannedWorkouts';
@@ -95,6 +96,7 @@ export const CalendarPage = () => {
           />
         </SegmentGroup.Root>
       )}
+      <SyncButton />
       <Button onClick={() => setPlanDay(today)}>
         <LuPlus /> Plan workout
       </Button>

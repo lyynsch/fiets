@@ -110,6 +110,13 @@ export const useUpdateWorkout = () =>
     invoke<WorkoutSummary>('update_workout', { id, ...editedArgs(workout) })
   );
 
+/**
+ * Adds a copy of a workout to the library (`copy_workout_to_library`): a plan's own workout
+ * from intervals.icu. The plan keeps its own.
+ */
+export const useCopyWorkoutToLibrary = () =>
+  useLibraryMutation((id: number) => invoke<WorkoutSummary>('copy_workout_to_library', { id }));
+
 export const useDeleteWorkout = () =>
   useLibraryMutation((id: number) => invoke<void>('delete_workout', { id }));
 
