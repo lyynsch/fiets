@@ -1,0 +1,63 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { invoke } from '@tauri-apps/api/core';
+import { useTauriEvent } from '@/useTauriEvent';
+import { SyncProvider, SyncStatus } from './sync.models';
+
+const STATUS_KEY = ['syncStatus'];
+
+/** Syncing with the other devices, kept current by `useFollowSync` */
+export const useSyncStatus = () =>
+  useQuery({
+    queryKey: STATUS_KEY,
+    queryFn: () => invoke<SyncStatus>('get_sync_status'),
+    staleTime: Infinity,
+  });
+
+/**
+ * Follows SYNC_STATUS app-wide: keeps the status current, and when another device's changes
+ * were written here (a new `revision`) reloads everything, as the library, the plans and the
+ * profile may all have changed.
+ */
+export const useFollowSync = () => {
+  const queryClient = useQueryClient();
+  useTauriEvent<SyncStatus>('sync_status', (status) => {
+    const previous = queryClient.getQueryData<SyncStatus>(STATUS_KEY);
+    queryClient.setQueryData(STATUS_KEY, status);
+    if (previous && previous.revision !== status.revision) {
+      void queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey[0] !== STATUS_KEY[0],
+      });
+    }
+  });
+};
+
+interface Connect {
+  provider: SyncProvider;
+  /** The folder picked, for 'folder' */
+  folder?: string;
+}
+
+/** Signs in in the browser, or uses the folder; settles once syncing is on, or wasn't turned on */
+export const useConnectSync = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ provider, folder }: Connect) =>
+      invoke<SyncStatus>('connect_sync', { provider, folder: folder ?? null }),
+    onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: STATUS_KEY }),
+  });
+};
+
+export const useDisconnectSync = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => invoke<SyncStatus>('disconnect_sync'),
+    onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: STATUS_KEY }),
+  });
+};
+
+export const useCancelConnectSync = () =>
+  useMutation({ mutationFn: () => invoke<void>('cancel_connect_sync') });
+
+export const useSyncNow = () => useMutation({ mutationFn: () => invoke<void>('sync_now') });

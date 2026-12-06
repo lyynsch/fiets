@@ -8,7 +8,8 @@ of your data.
 
 ## What Fiets stores, and where
 
-Everything stays on your computer, in the app's data folder:
+Everything stays on your computer, in the app's data folder (unless you turn on syncing
+between your devices, below):
 
 - your profile (name, weight, FTP, display settings),
 - your workouts, planned workouts and completed rides (power, cadence, speed, heart rate, and
@@ -40,13 +41,35 @@ Disconnecting in Fiets (Profile → intervals.icu → Disconnect) ends Fiets' ac
 intervals.icu and deletes the token from your keychain (on Android, from the app data). You can also remove Fiets' access at
 any time in intervals.icu's settings.
 
+## Syncing between your devices
+
+Only if you turn it on (Profile → Sync between devices), Fiets copies your profile, your workout
+library and your planned workouts (with their links to intervals.icu) to the other devices you
+turn it on for. It does that through a cloud storage of your own choice, never through a
+server of Fiets':
+
+- **Dropbox, Google Drive or OneDrive**: Fiets asks only for access to a folder of its own
+  (Dropbox's and OneDrive's `Apps/Fiets` folder, Google Drive's hidden app data folder), not to
+  your other files, and asks for your account's name or email address to show which account
+  it is. What these services do with the files is covered by their own privacy policies.
+- **A folder** on your computer: the files go wherever the program that syncs that folder
+  (iCloud Drive, Syncthing, a desktop client) takes them.
+
+The files hold the synced data as JSON and a random id per device. Your rides are not synced;
+they stay on the device you rode them on. The storage's sign-in token is kept like the
+intervals.icu token: in your operating system's keychain, on Android encrypted with a Keystore
+key. Turning syncing off deletes that token; the files stay in the storage, and you can delete
+Fiets' folder there yourself.
+
 ## No tracking
 
 Fiets has no analytics, ads or crash reporting, and shares nothing with third parties.
 
 ## Deleting your data
 
-Delete rides, plans and workouts in the app, or uninstall it and remove its data folder.
+Delete rides, plans and workouts in the app, or uninstall it and remove its data folder. If you
+synced, also delete Fiets' folder in your cloud storage. A workout or plan deleted on one
+device is deleted on the others the next time they sync.
 
 ## Contact
 

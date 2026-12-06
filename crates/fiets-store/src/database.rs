@@ -334,6 +334,7 @@ fn open_checked(path: &Path) -> Result<Connection, StoreError> {
     connection.pragma_update(None, "synchronous", SYNCHRONOUS_FULL)?;
     connection.pragma_update(None, "foreign_keys", true)?;
     schema::create_if_new(&mut connection)?;
+    schema::migrate_if_older(&mut connection, path)?;
     log::info!(target: LOGGER_TARGET, "Opened the database at {}", path.display());
     Ok(connection)
 }

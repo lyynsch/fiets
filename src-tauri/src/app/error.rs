@@ -10,6 +10,7 @@ use fiets_workout::workout_file::WorkoutFileError;
 
 use crate::{
     app::intervals::IntervalsServiceError,
+    app::sync::SyncServiceError,
     bluetooth::{discovery::DeviceKind, error::BluetoothError},
     ride::{ride_controller::RideControllerError, workout::WorkoutError},
 };
@@ -56,6 +57,9 @@ pub enum AppError {
     /** Connecting to intervals.icu, or a call to it, failed */
     #[error(transparent)]
     Intervals(IntervalsServiceError),
+    /** Connecting the storage to sync through, or syncing, failed */
+    #[error(transparent)]
+    Sync(SyncServiceError),
 }
 
 impl AppError {
@@ -79,6 +83,7 @@ impl AppError {
             AppError::Workout(_) => "workout",
             AppError::Storage(_) => "storage",
             AppError::Intervals(_) => "intervals",
+            AppError::Sync(_) => "sync",
         }
     }
 }
@@ -102,6 +107,16 @@ impl From<IntervalsServiceError> for AppError {
         match error {
             IntervalsServiceError::Storage(error) => AppError::Storage(error),
             error => AppError::Intervals(error),
+        }
+    }
+}
+
+impl From<SyncServiceError> for AppError {
+    /** A database failure is one, wherever it happened */
+    fn from(error: SyncServiceError) -> Self {
+        match error {
+            SyncServiceError::Storage(error) => AppError::Storage(error),
+            error => AppError::Sync(error),
         }
     }
 }
@@ -184,7 +199,8 @@ mod tests {
             | AppError::WorkoutFile(_)
             | AppError::Workout(_)
             | AppError::Storage(_)
-            | AppError::Intervals(_) => (),
+            | AppError::Intervals(_)
+            | AppError::Sync(_) => (),
         };
         vec![
             AppError::BluetoothUnavailable(BluetoothError::NoAdapter),
@@ -202,6 +218,7 @@ mod tests {
             AppError::Workout(WorkoutError::NotRunning),
             AppError::Storage(StoreError::WorkerGone),
             AppError::Intervals(IntervalsServiceError::NotConfigured),
+            AppError::Sync(SyncServiceError::NotConfigured),
         ]
     }
 

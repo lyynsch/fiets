@@ -4,6 +4,7 @@
 //! Fiets isn't released yet, so the `v1`s are still changed in place, with their golden files.
 
 pub(crate) mod block;
+pub(crate) mod changeset;
 pub(crate) mod completed_workout;
 pub(crate) mod intensity;
 pub(crate) mod journal;

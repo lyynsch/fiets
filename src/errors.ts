@@ -16,7 +16,8 @@ export type AppErrorKind =
   | 'workoutFile'
   | 'workout'
   | 'storage'
-  | 'intervals';
+  | 'intervals'
+  | 'sync';
 
 /** What every backend command rejects with. */
 export interface AppError {

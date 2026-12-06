@@ -28,8 +28,10 @@ use app::{
         manage_channels, AppErrorChannel, BluetoothStatusChannel, MeasurementChannel,
         RecordingChannel,
     },
-    emitters::{spawn_emitters, spawn_intervals_emitter},
-    intervals::{vault::TokenVault, IntervalsService},
+    emitters::{spawn_emitters, spawn_intervals_emitter, spawn_sync_emitter},
+    intervals::IntervalsService,
+    sync::{CloudClients, SyncService},
+    vault::{TokenVault, VaultEntry},
     reconnects::Reconnects,
     recovered_rides::RecoveredRides,
     screen::{keep_screen_on_while_riding, ScreenAwake},
@@ -47,6 +49,9 @@ use commands::{
     intervals::{
         cancel_connect_intervals, connect_intervals, disconnect_intervals, get_intervals_status,
         sync_intervals, upload_completed_workout,
+    },
+    sync::{
+        cancel_connect_sync, connect_sync, disconnect_sync, get_sync_status, sync_now,
     },
     history::{
         delete_completed_workout, find_completed_workout, get_completed_workout,
@@ -276,6 +281,11 @@ pub(crate) fn build_app<R: Runtime>(
             disconnect_intervals,
             sync_intervals,
             upload_completed_workout,
+            get_sync_status,
+            connect_sync,
+            cancel_connect_sync,
+            disconnect_sync,
+            sync_now,
             take_pending_app_errors
         ])
         .build(context)
@@ -310,6 +320,7 @@ fn set_up<R: Runtime>(app: &mut App<R>, setup: &Setup) {
     app.manage(RecoveredRides::new());
     app.manage(store.last_devices.clone());
     app.manage(intervals_service(app, setup.intervals, store.intervals.clone()));
+    app.manage(sync_service(app, setup.intervals, &store));
     app.manage(Recordings::new(RecorderSetup {
         journal: Arc::new(store.journal.clone()),
         measurements: app.state::<MeasurementChannel>().sender.clone(),
@@ -334,7 +345,14 @@ fn set_up<R: Runtime>(app: &mut App<R>, setup: &Setup) {
     let intervals = app.state::<IntervalsService>().inner().clone();
     spawn_intervals_emitter(app.handle(), &intervals);
     follow_workout_ends(&app.state::<WorkoutState>(), intervals.clone());
-    tauri::async_runtime::spawn(intervals.run());
+    tauri::async_runtime::spawn(intervals.clone().run());
+
+    // Syncs with the rider's other devices, once they turned it on. What another device
+    // changed may change the plans on intervals.icu too.
+    let sync = app.state::<SyncService>().inner().clone();
+    spawn_sync_emitter(app.handle(), &sync);
+    sync.on_merged(Arc::new(move || intervals.sync_soon()));
+    tauri::async_runtime::spawn(sync.run());
 
     if let Some(screen) = screen_awake(app) {
         let progress = app.state::<WorkoutState>().progress_changes();
@@ -395,6 +413,29 @@ fn follow_workout_ends(workout_state: &WorkoutState, intervals: IntervalsService
 }
 
 /**
+ * The sync service `setup` asks for: the build's registrations and the keychain, or for the
+ * e2e server, a folder only and the token in memory.
+ */
+fn sync_service<R: Runtime>(app: &App<R>, setup: IntervalsSetup, store: &Store) -> SyncService {
+    match setup {
+        IntervalsSetup::App => SyncService::new(
+            store.sync.clone(),
+            token_vault(app, VaultEntry::CloudSync),
+            CloudClients::from_build(),
+        ),
+        #[cfg(feature = "e2e")]
+        IntervalsSetup::Unconfigured => SyncService::new(
+            store.sync.clone(),
+            Arc::new(app::vault::MemoryVault::default()),
+            CloudClients {
+                folder: true,
+                ..CloudClients::default()
+            },
+        ),
+    }
+}
+
+/**
  * Brings the running app forward when it is started again.
  */
 #[cfg(desktop)]
@@ -433,16 +474,16 @@ fn screen_awake<R: Runtime>(app: &App<R>) -> Option<Arc<dyn ScreenAwake>> {
 }
 
 /**
- * Where the intervals.icu token is kept: the OS keychain, which the `keyring` crate reaches
- * everywhere but on Android, where the app's plugin keeps it with a Keystore key.
+ * Where a secret is kept: the OS keychain, which the `keyring` crate reaches everywhere but on
+ * Android, where the app's plugin keeps it with a Keystore key.
  */
-fn token_vault<R: Runtime>(app: &App<R>) -> Arc<dyn TokenVault> {
+fn token_vault<R: Runtime>(app: &App<R>, entry: VaultEntry) -> Arc<dyn TokenVault> {
     #[cfg(target_os = "android")]
-    return app::android::token_vault(app);
+    return app::android::token_vault(app, entry);
     #[cfg(not(target_os = "android"))]
     {
         let _ = app;
-        Arc::new(app::intervals::vault::KeyringVault)
+        Arc::new(app::vault::KeyringVault(entry))
     }
 }
 
@@ -453,7 +494,7 @@ fn intervals_service<R: Runtime>(
     links: IntervalsLinks,
 ) -> IntervalsService {
     match setup {
-        IntervalsSetup::App => IntervalsService::for_app(links, token_vault(app)),
+        IntervalsSetup::App => IntervalsService::for_app(links, token_vault(app, VaultEntry::Intervals)),
         #[cfg(feature = "e2e")]
         IntervalsSetup::Unconfigured => IntervalsService::unconfigured(links),
     }

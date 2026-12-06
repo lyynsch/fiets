@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use fiets_intervals::api::AccessToken;
 use futures::stream::{self, BoxStream, StreamExt};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::plugin::mobile::PluginInvokeError;
@@ -16,11 +15,13 @@ use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 use tauri::{App, Manager, Runtime};
 use tokio::sync::mpsc;
 
-use crate::app::intervals::vault::{TokenVault, VaultError};
+use crate::app::vault::{TokenVault, VaultEntry, VaultError};
 use crate::app::screen::{ScreenAwake, ScreenError};
 use crate::bluetooth::adapter_state::BluetoothStatus;
 use crate::bluetooth::android::{set_platform, PlatformBluetooth};
-use crate::ipc::android::{PlatformStateDto, SaveTokenArgs, StoredTokenDto, WatchStateArgs};
+use crate::ipc::android::{
+    PlatformStateDto, SaveTokenArgs, StoredTokenDto, TokenNameArgs, WatchStateArgs,
+};
 
 const LOGGER_TARGET: &str = "Android";
 const PLUGIN_PACKAGE: &str = "dev.fiets";
@@ -46,7 +47,7 @@ pub fn plugins<R: Runtime>() -> [TauriPlugin<R>; 3] {
         Builder::new("fiets-token-vault")
             .setup(|app, api| {
                 let handle = api.register_android_plugin(PLUGIN_PACKAGE, "TokenVaultPlugin")?;
-                app.manage(AndroidVault(Arc::new(KeystoreVault { handle })));
+                app.manage(AndroidVault(handle));
                 Ok(())
             })
             .build(),
@@ -61,11 +62,15 @@ pub fn plugins<R: Runtime>() -> [TauriPlugin<R>; 3] {
 }
 
 /**
- * The vault [`plugins`] set up: the token encrypted with a key in the Android Keystore.
+ * The vault [`plugins`] set up for `entry`: the secret encrypted with a key in the Android
+ * Keystore.
  */
-pub fn token_vault<R: Runtime>(app: &App<R>) -> Arc<dyn TokenVault> {
-    match app.try_state::<AndroidVault>() {
-        Some(vault) => vault.0.clone(),
+pub fn token_vault<R: Runtime>(app: &App<R>, entry: VaultEntry) -> Arc<dyn TokenVault> {
+    match app.try_state::<AndroidVault<R>>() {
+        Some(vault) => Arc::new(KeystoreVault {
+            handle: vault.0.clone(),
+            entry,
+        }),
         None => {
             log::error!(target: LOGGER_TARGET, "The token vault plugin isn't set up.");
             Arc::new(MissingVault)
@@ -84,7 +89,7 @@ pub fn screen<R: Runtime>(app: &App<R>) -> Option<Arc<dyn ScreenAwake>> {
     screen.map(|screen| screen.0.clone())
 }
 
-struct AndroidVault(Arc<dyn TokenVault>);
+struct AndroidVault<R: Runtime>(PluginHandle<R>);
 
 struct AndroidScreenAwake(Arc<dyn ScreenAwake>);
 
@@ -112,32 +117,49 @@ impl<R: Runtime> ScreenAwake for AndroidScreen<R> {
 
 struct KeystoreVault<R: Runtime> {
     handle: PluginHandle<R>,
+    entry: VaultEntry,
 }
 
 #[async_trait]
 impl<R: Runtime> TokenVault for KeystoreVault<R> {
-    async fn load(&self) -> Result<Option<AccessToken>, VaultError> {
+    async fn load(&self) -> Result<Option<String>, VaultError> {
+        let args = self.name_args();
         let stored = self
-            .run(|handle| handle.run_mobile_plugin::<StoredTokenDto>("loadToken", ()))
+            .run(|handle| handle.run_mobile_plugin::<StoredTokenDto>("loadToken", args))
             .await?;
-        Ok(stored.token.map(AccessToken::new))
+        Ok(stored.token)
     }
 
-    async fn save(&self, token: &AccessToken) -> Result<(), VaultError> {
+    async fn save(&self, secret: &str) -> Result<(), VaultError> {
         let args = SaveTokenArgs {
-            token: token.secret().to_owned(),
+            token: secret.to_owned(),
+            name: self.name_args().name,
         };
         self.run(|handle| handle.run_mobile_plugin::<()>("saveToken", args))
             .await
     }
 
     async fn delete(&self) -> Result<(), VaultError> {
-        self.run(|handle| handle.run_mobile_plugin::<()>("deleteToken", ()))
+        let args = self.name_args();
+        self.run(|handle| handle.run_mobile_plugin::<()>("deleteToken", args))
             .await
     }
 }
 
 impl<R: Runtime> KeystoreVault<R> {
+    /**
+     * Which secret: none for the intervals.icu token, which the plugin kept alone before, so
+     * riders keep theirs.
+     */
+    fn name_args(&self) -> TokenNameArgs {
+        TokenNameArgs {
+            name: match self.entry {
+                VaultEntry::Intervals => None,
+                other => Some(other.name().to_owned()),
+            },
+        }
+    }
+
     /** Calls the plugin off the async threads: the call blocks until it answers. */
     async fn run<T: Send + 'static>(
         &self,
@@ -156,11 +178,11 @@ struct MissingVault;
 
 #[async_trait]
 impl TokenVault for MissingVault {
-    async fn load(&self) -> Result<Option<AccessToken>, VaultError> {
+    async fn load(&self) -> Result<Option<String>, VaultError> {
         Err(missing())
     }
 
-    async fn save(&self, _token: &AccessToken) -> Result<(), VaultError> {
+    async fn save(&self, _secret: &str) -> Result<(), VaultError> {
         Err(missing())
     }
 

@@ -103,3 +103,25 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   upload test in `src-tauri/src/app/intervals/uploads.rs` failed once in a full
   `cargo test -p fiets` run (2026-12-05) and passed on every rerun, alone and in the suite.
   The cause isn't known yet.
+
+## Syncing between devices
+
+Open questions are in `docs/SYNC_OPEN_DECISIONS.md`; these are what the current code does.
+
+- **Not tried with the real storages.** Dropbox, Google Drive and OneDrive are written to their
+  documented APIs, but no build has had client ids yet, so signing in and the file calls are
+  untested against the services. The folder storage and the merge are tested.
+- **Signing in to a storage needs port 41828**, as intervals.icu's needs 41827: Dropbox compares
+  the port of the redirect URI.
+- **A copied database syncs as the same device.** The site id is in the database, so a database
+  copied to a second device (a restored backup) writes files under the first one's name. Each
+  device's own files never go back in numbering, but the two would overwrite each other's.
+- **Plans deleted or unlinked by connecting another intervals.icu athlete** on one device are
+  unlinked on all synced devices: the links sync, the account doesn't.
+- **A plan's own workout from intervals.icu that a device removes once unused** is removed on
+  every device, even where a ride still uses it: there the ride loses its workout's name.
+- **The first sync of two devices with a profile each** keeps, per field, the device with the
+  greater site id: effectively a random one.
+- **A file deleted or edited by hand in the storage** isn't noticed: a device that misses one of
+  another's changes files waits for it until that device writes its next snapshot.
+

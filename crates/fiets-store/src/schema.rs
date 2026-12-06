@@ -1,8 +1,10 @@
 use std::path::Path;
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
+use crate::database::{sibling, unix_ms_now};
 use crate::error::StoreError;
+use crate::sync::tables;
 
 const LOGGER_TARGET: &str = "Schema";
 
@@ -10,10 +12,16 @@ const LOGGER_TARGET: &str = "Schema";
 pub(crate) const APPLICATION_ID: i32 = 0x4645_5453;
 
 /**
- * The schema version `SCHEMA` creates, in `user_version` in the file header. Released with
- * v0.1.0, so `SCHEMA` is frozen: a change is a migration from this version to the next.
+ * The schema version the app works with, in `user_version` in the file header. `SCHEMA` (version
+ * 1, released with v0.1.0) is frozen; `MIGRATIONS` take it from there, one version each.
  */
-pub(crate) const SCHEMA_VERSION: u32 = 1;
+pub(crate) const SCHEMA_VERSION: u32 = 2;
+
+/** A migration from the version before it, run in the transaction that sets the version */
+type Migration = fn(&Transaction<'_>) -> Result<(), StoreError>;
+
+/** `MIGRATIONS[n]` takes a database from version n + 1 to n + 2 */
+const MIGRATIONS: [Migration; 1] = [to_version_2];
 
 /**
  * Fails unless the file is a Fiets database or a new, empty one. Changes nothing.
@@ -60,12 +68,101 @@ pub(crate) fn create_if_new(connection: &mut Connection) -> Result<(), StoreErro
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     transaction.execute_batch(SCHEMA)?;
+    for migration in MIGRATIONS {
+        migration(&transaction)?;
+    }
     transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     transaction.commit()?;
     log::info!(target: LOGGER_TARGET, "Created the database at schema version {SCHEMA_VERSION}");
     Ok(())
 }
+
+/**
+ * Brings a database of an older schema version up to `SCHEMA_VERSION`: first a copy of the file
+ * beside it (`<file>.v<N>-backup-<unix ms>`, never removed by Fiets), then every migration in
+ * one transaction, so a database is either all migrated or as it was.
+ */
+pub(crate) fn migrate_if_older(connection: &mut Connection, path: &Path) -> Result<(), StoreError> {
+    let found = user_version(connection)?;
+    if found == 0 || found >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    let backup = sibling(path, &format!(".v{found}-backup-{}", unix_ms_now()));
+    connection.execute("VACUUM INTO ?1", [backup.to_string_lossy()])?;
+    log::info!(target: LOGGER_TARGET, "Kept a copy of the version {found} database as {}", backup.display());
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let first = usize::try_from(found).unwrap_or(usize::MAX).saturating_sub(1);
+    for migration in MIGRATIONS.iter().skip(first) {
+        migration(&transaction)?;
+    }
+    transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    transaction.commit()?;
+    log::info!(target: LOGGER_TARGET, "Migrated the database from schema version {found} to {SCHEMA_VERSION}");
+    Ok(())
+}
+
+/**
+ * Version 2: syncing between devices (`crate::sync`). Each workout gets a sync id every device
+ * knows it by, and the synced tables' triggers record each change in `sync_clock`. What is
+ * there already is recorded as this device's.
+ */
+fn to_version_2(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute_batch(SYNC_SCHEMA)?;
+    tx.execute_batch(
+        "UPDATE workouts SET sync_id = CASE
+           WHEN source_hash IS NOT NULL THEN 'file:' || source_hash
+           ELSE coalesce(created_key, lower(hex(randomblob(16)))) END;",
+    )?;
+    tx.execute_batch(&tables::backfill_sql())?;
+    tx.execute_batch(&tables::triggers_sql())?;
+    Ok(())
+}
+
+/** Released with version 2: never edited. */
+const SYNC_SCHEMA: &str = "
+ALTER TABLE workouts ADD COLUMN sync_id TEXT;          -- what every device knows it by: 'file:<source_hash>' or a UUID
+CREATE UNIQUE INDEX workouts_by_sync_id ON workouts(sync_id);
+
+CREATE TABLE sync_state (                             -- this device, for syncing
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  site_id TEXT NOT NULL,                               -- random, made once: whose changes are whose
+  db_version INTEGER NOT NULL,                         -- counts the local changes
+  applying INTEGER NOT NULL DEFAULT 0 CHECK (applying IN (0, 1)) -- 1 while a merge writes a peer's: the triggers record nothing
+);
+INSERT INTO sync_state (id, site_id, db_version) VALUES (1, lower(hex(randomblob(16))), 0);
+
+CREATE TABLE sync_clock (                             -- the synced data, field by field, as every device merges it
+  entity TEXT NOT NULL,                                -- which table: profile, workout, workout_tag, plan, deleted_event
+  row_key TEXT NOT NULL,                               -- the row, as every device knows it (never a local id)
+  field TEXT NOT NULL,                                 -- a group of columns, '' for whether the row exists
+  value TEXT,                                          -- the group's values as a JSON array; NULL for ''
+  version INTEGER NOT NULL,                            -- the field's: +1 per change; '': odd while the row exists
+  site_id TEXT NOT NULL,                               -- the device that wrote this version; the greater wins a tie
+  db_version INTEGER NOT NULL,                         -- the local change it came with, 0 if from a peer
+  PRIMARY KEY (entity, row_key, field)
+) WITHOUT ROWID;
+CREATE INDEX sync_clock_by_db_version ON sync_clock(db_version) WHERE db_version > 0;
+
+CREATE TABLE sync_account (                           -- where the devices meet: the rider's own cloud storage
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  provider TEXT NOT NULL CHECK (provider IN ('dropbox','google_drive','onedrive','folder')),
+  account_name TEXT,                                   -- whose, as the provider says
+  folder TEXT,                                         -- the folder, for 'folder'
+  connected_at INTEGER NOT NULL,                       -- unix ms
+  last_sync_at INTEGER,                                -- unix ms
+  exported_version INTEGER NOT NULL DEFAULT 0,         -- the local changes up to this db_version are uploaded
+  next_seq INTEGER NOT NULL DEFAULT 1,                 -- this device's next file
+  snapshot_seq INTEGER,                                -- its last snapshot: everything up to this file
+  snapshot_at INTEGER                                  -- unix ms
+);
+
+CREATE TABLE sync_peers (                             -- the other devices, and how far their files are merged
+  site_id TEXT PRIMARY KEY,
+  applied_seq INTEGER NOT NULL,
+  seen_at INTEGER NOT NULL                             -- unix ms, when a new file of theirs was merged
+) WITHOUT ROWID;
+";
 
 pub(crate) fn user_version(connection: &Connection) -> Result<u32, StoreError> {
     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
@@ -202,6 +299,10 @@ mod tests {
                 "last_devices",
                 "planned_workouts",
                 "recording_journal",
+                "sync_account",
+                "sync_clock",
+                "sync_peers",
+                "sync_state",
                 "user_profile",
                 "workout_tags",
                 "workouts"
@@ -228,7 +329,7 @@ mod tests {
     fn a_newer_schema_is_refused() {
         let (_dir, _path, mut connection) = new_database();
         create_if_new(&mut connection).unwrap();
-        connection.pragma_update(None, "user_version", 2).unwrap();
+        connection.pragma_update(None, "user_version", 3).unwrap();
 
         let error = check_version(&connection).unwrap_err();
 
@@ -236,7 +337,7 @@ mod tests {
             matches!(
                 error,
                 StoreError::NewerSchema {
-                    found: 2,
+                    found: 3,
                     supported: SCHEMA_VERSION
                 }
             ),

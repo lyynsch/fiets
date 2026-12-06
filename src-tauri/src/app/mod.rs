@@ -12,3 +12,5 @@ pub mod recovered_rides;
 pub mod screen;
 pub mod session;
 pub mod state;
+pub mod sync;
+pub mod vault;

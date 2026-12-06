@@ -11,6 +11,7 @@ use crate::{
     ipc::{
         device::{BluetoothDevice, BluetoothStatusDto, ReconnectStatusDto},
         intervals::IntervalsStatusDto,
+        sync::SyncStatusDto,
         recording::RecordingUpdate,
         ride::MeasurementEvent,
         workout::WorkoutProgressDto,
@@ -26,12 +27,13 @@ use super::{
     device_list::{DeviceList, ScanClock},
     events::{
         APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, INTERVALS_STATUS,
-        RECONNECT_STATUS, RECORDING_UPDATE, RIDE_DATA, WORKOUT_STATUS,
+        RECONNECT_STATUS, RECORDING_UPDATE, RIDE_DATA, SYNC_STATUS, WORKOUT_STATUS,
     },
     intervals::IntervalsService,
     pending_errors::PendingAppErrors,
     session::connected_devices,
     state::Slot,
+    sync::SyncService,
 };
 
 /**
@@ -45,6 +47,22 @@ pub fn spawn_intervals_emitter<R: Runtime>(handle: &AppHandle<R>, intervals: &In
             let dto = IntervalsStatusDto::from(&*status.borrow_and_update());
             if let Err(e) = handle.emit(INTERVALS_STATUS, dto) {
                 log::error!("Failed to emit the intervals.icu status: {e}");
+            }
+        }
+    });
+}
+
+/**
+ * Emits the sync status whenever it changes, until the app exits.
+ */
+pub fn spawn_sync_emitter<R: Runtime>(handle: &AppHandle<R>, sync: &SyncService) {
+    let mut status = sync.subscribe();
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        while status.changed().await.is_ok() {
+            let dto = SyncStatusDto::from(&*status.borrow_and_update());
+            if let Err(e) = handle.emit(SYNC_STATUS, dto) {
+                log::error!("Failed to emit the sync status: {e}");
             }
         }
     });

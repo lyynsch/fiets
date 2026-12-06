@@ -12,6 +12,7 @@ pub mod recording_journal;
 pub mod recovery;
 pub mod retry;
 mod schema;
+pub mod sync;
 #[cfg(test)]
 mod test_support;
 mod unsaved_records;
@@ -32,6 +33,7 @@ use planned_workouts::PlannedWorkouts;
 use recording_journal::WorkoutJournal;
 use recovery::Recovery;
 use retry::RetryPolicy;
+use sync::SyncLog;
 use user_profiles::UserProfiles;
 use workout_history::WorkoutHistory;
 use workout_library::WorkoutLibrary;
@@ -57,6 +59,8 @@ pub struct Store {
     pub last_devices: LastDevices,
     /** The intervals.icu account, the plans' links to it and the rides to upload */
     pub intervals: IntervalsLinks,
+    /** What changed here for the rider's other devices, and merging theirs */
+    pub sync: SyncLog,
 }
 
 impl Store {
@@ -101,6 +105,7 @@ impl Store {
             recovery: Recovery::new(database.clone(), run_id),
             last_devices: LastDevices::new(database.clone()),
             intervals: IntervalsLinks::new(database.clone()),
+            sync: SyncLog::new(database.clone()),
             database,
         }
     }
@@ -125,14 +130,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_version_1_database_keeps_its_data() {
+    async fn a_version_1_database_is_migrated_with_a_copy_and_keeps_its_data() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fiets.db");
         std::fs::copy(V1_DATABASE, &path).unwrap();
 
         let store = Store::open(path, Arc::new(|_| {}));
 
-        assert_eq!(store.schema_version().await.unwrap(), 1);
+        assert_eq!(store.schema_version().await.unwrap(), 2);
+        let backups: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("fiets.db.v1-backup-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        // What was there is this device's, ready to sync
+        let synced = store.sync.changes_since(0).await.unwrap().changes;
+        let entities: std::collections::BTreeSet<_> =
+            synced.iter().map(|c| c.entity.as_str()).collect();
+        assert_eq!(
+            entities,
+            ["profile", "workout", "workout_tag"].into_iter().collect()
+        );
         assert_eq!(store.profiles.get().await.unwrap().unwrap().name, "Lyn");
         let workouts = store.library.list().await.unwrap();
         assert_eq!(workouts.len(), 1);
