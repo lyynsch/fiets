@@ -2,7 +2,7 @@
 
 Fiets's Bluetooth, recording and ride code is tested against simulated devices only. This is
 the script for a session with real ones. Each section says what to do, what you should see, and
-which `KNOWN_ISSUES.md` entry it settles. Tick the boxes as you go and note anything odd in the
+which `KNOWN_ISSUES.md` entry it checks, if any. Tick the boxes as you go and note anything odd in the
 results table at the end: the timestamp makes it easy to find in the log.
 
 Plan about two hours. Sections 1–4 need no riding. Sections 5–8 do.
@@ -34,9 +34,6 @@ Before you start:
 
 ## 1. Bluetooth status
 
-Settles: *Bluetooth status: Not verified on any platform*, *The refresh that catches a removed
-adapter isn't verified*.
-
 Open **Devices** and keep it open.
 
 - [ ] `bluetoothctl power off`: the page says to turn Bluetooth on, Connect is disabled.
@@ -53,8 +50,7 @@ Open **Devices** and keep it open.
 
 ## 2. Discovery
 
-Settles: *How long a device may go unseen before it leaves the list isn't measured*, and the
-trainer-and-heart-rate entry.
+Checks: *A trainer that also advertises the Heart Rate Service can't be the heart rate monitor*.
 
 - [ ] Wake the trainer (pedal a few turns). It shows under **Trainer** within a few seconds.
 - [ ] Put the strap on. It shows under **Heart rate monitor**.
@@ -72,7 +68,7 @@ trainer-and-heart-rate entry.
 
 ## 3. Trainer
 
-Settles: *Not verified on a trainer* (FTMS).
+Checks: *A Thinkrider trainer's Supported Resistance Level Range is 3 bytes*.
 
 1. [ ] Click **Connect** beside the trainer. It shows as **Connected**. The log shows each step
        of the setup: control requested, the features, the power range.
@@ -87,8 +83,6 @@ Settles: *Not verified on a trainer* (FTMS).
 
 ## 4. Heart rate monitor
 
-Settles: *Not verified on a heart rate monitor*.
-
 1. [ ] Click **Connect** beside the strap. It shows as **Connected**, with the heart rate
        about once a second.
 2. [ ] Take the strap off (or loosen it). After a few seconds no heart rate is shown, not 0
@@ -98,9 +92,6 @@ Settles: *Not verified on a heart rate monitor*.
        come back. It shows **Reconnecting**, then **Connected** with the heart rate again.
 
 ## 5. Ride
-
-Settles: *The ride screen hasn't been used on a ride yet*, *Recording is not verified with a
-trainer*.
 
 1. [ ] Pick a workout with a few blocks in the **Library**, **Ride**, **Start**.
 2. [ ] The trainer holds each block's target power (ERG). The resistance changes at each
@@ -117,8 +108,7 @@ trainer*.
 
 ## 6. Dropped connections
 
-Settles: *The adapter's disconnect reports aren't verified on any platform*, *A connect that
-`shutdown` cancels may still complete in the OS*.
+Checks: *A connect that `shutdown` cancels may still complete in the OS*.
 
 Start a workout and keep riding through these.
 
@@ -140,9 +130,7 @@ Start a workout and keep riding through these.
 
 ## 7. Startup, exit and recovery
 
-Settles: *Reconnecting at startup is not verified on any device*, *A connect that takes longer
-than the exit waits can leave its link up*, *Recording is not verified with a trainer* (the
-recovery part).
+Checks: *A device whose id changes isn't found again at startup*.
 
 1. [ ] Quit with both devices connected (no workout). The trainer leaves ERG. Start Fiets
        again with both on: **Devices** shows each as **Looking for it**, then connects it.
@@ -161,8 +149,6 @@ recovery part).
 
 ## 8. Ride numbers
 
-Settles: *Ride stats: Not compared with another tool*.
-
 1. [ ] Open the ride from section 5 in the calendar and note its stats (average and normalized
        power, IF, TSS, kJ, heart rate, cadence).
 2. [ ] Upload it to intervals.icu (section 9), or export the FIT file and open it in Golden
@@ -171,7 +157,7 @@ Settles: *Ride stats: Not compared with another tool*.
 
 ## 9. intervals.icu
 
-Needs the OAuth client id. Settles: *Not verified against intervals.icu*.
+Needs the OAuth client id, with the redirect URI `http://127.0.0.1:41827/intervals/callback`.
 
 1. [ ] **Profile** → connect. The browser opens, you allow Fiets, the card shows your account.
 2. [ ] Plan a workout in Fiets for tomorrow. Within a minute it's on the intervals.icu calendar,
@@ -188,5 +174,5 @@ Needs the OAuth client id. Settles: *Not verified against intervals.icu*.
 |---|---|---|---|
 | | | | |
 
-Afterwards, update `KNOWN_ISSUES.md`: remove an entry once it's verified, and keep the
-numbers you measured (the 65 s, the sighting rate) in the entries that stay.
+Afterwards, update `KNOWN_ISSUES.md`: remove an entry the session showed fixed, and add one for
+anything that broke and isn't fixed at once, with the numbers you measured.

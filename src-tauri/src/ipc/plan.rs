@@ -17,6 +17,8 @@ pub struct PlannedWorkoutDto {
     pub workout_id: Option<i64>,
     /** The library workout's name, null once it is deleted */
     pub workout_name: Option<String>,
+    /** False for the plan's own copy of an intervals.icu workout, and once it is deleted */
+    pub workout_in_library: bool,
     pub note: Option<String>,
     /** Unix ms */
     pub created_at: i64,
@@ -33,6 +35,7 @@ impl From<PlannedWorkout> for PlannedWorkoutDto {
             planned_for: plan.planned_for,
             workout_id: plan.workout_id.map(|id| id.0),
             workout_name: plan.workout_name,
+            workout_in_library: plan.workout_in_library,
             note: plan.note,
             created_at: plan.created_at,
             intervals_event_id: plan.intervals_event_id,
@@ -61,6 +64,7 @@ mod tests {
             planned_for: 1_761_955_200_000,
             workout_id: Some(WorkoutId(3)),
             workout_name: Some("Sweet spot".into()),
+            workout_in_library: true,
             note: Some("easy legs".into()),
             created_at: 1_761_475_200_000,
             intervals_event_id: Some(42),
@@ -89,6 +93,7 @@ mod tests {
                 "plannedFor": 1_761_955_200_000_i64,
                 "workoutId": 3,
                 "workoutName": "Sweet spot",
+                "workoutInLibrary": true,
                 "note": "easy legs",
                 "createdAt": 1_761_475_200_000_i64,
                 "intervalsEventId": 42,
@@ -105,6 +110,7 @@ mod tests {
             planned_for: 0,
             workout_id: None,
             workout_name: None,
+            workout_in_library: false,
             note: None,
             created_at: 0,
             intervals_event_id: None,

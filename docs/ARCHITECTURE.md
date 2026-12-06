@@ -297,7 +297,7 @@ database.
 ### intervals.icu
 
 Connecting is OAuth 2 with PKCE (no client secret in the app): the browser opens intervals.icu's
-sign-in, comes back to a listener on 127.0.0.1, and the code is traded for a token. intervals.icu
+sign-in, comes back to a listener on 127.0.0.1 (a fixed port, as registered), and the code is traded for a token. intervals.icu
 issues no refresh token; the token lives in the OS keychain, never in the database. The
 database keeps the account (whose the links are), each plan's link to its event, and the
 upload queue.

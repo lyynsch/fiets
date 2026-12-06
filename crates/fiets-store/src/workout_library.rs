@@ -212,6 +212,47 @@ impl WorkoutLibrary {
     }
 
     /**
+     * Adds a copy of a workout to the library, with its name, blocks and labels: a plan's own
+     * workout from intervals.icu, which isn't in the library, or a library one. The copy is a
+     * workout of its own, as if made in the editor; the original and its plans stay as they
+     * are. Repeating the call (a retry) can't add it twice.
+     */
+    pub async fn copy_to_library(&self, id: WorkoutId) -> Result<LibraryEntry, StoreError> {
+        let created_key = Uuid::new_v4().to_string();
+        let imported_at = unix_ms_now();
+
+        self.database
+            .write(RetryPolicy::Interactive, move |tx| {
+                let copied = tx.execute(
+                    "INSERT INTO workouts
+                       (name, created_key, format_version, blocks, duration_ms, imported_at,
+                        category)
+                     SELECT name, ?2, format_version, blocks, duration_ms, ?3, category
+                       FROM workouts WHERE id = ?1
+                     ON CONFLICT (created_key) DO NOTHING",
+                    params![id.0, created_key, imported_at],
+                )?;
+                let entry = tx
+                    .query_row(
+                        &format!("SELECT {ENTRY_COLUMNS} FROM workouts WHERE created_key = ?1"),
+                        [&created_key],
+                        entry_from_row,
+                    )
+                    .optional()?
+                    .ok_or(StoreError::WorkoutNotFound(id.0))?;
+                if copied > 0 {
+                    tx.execute(
+                        "INSERT INTO workout_tags (workout_id, tag)
+                         SELECT ?2, tag FROM workout_tags WHERE workout_id = ?1",
+                        params![id.0, entry.id.0],
+                    )?;
+                }
+                with_tags(tx, entry)
+            })
+            .await
+    }
+
+    /**
      * Replaces the workout's name, blocks and labels, under the same rules as `create`. Its
      * plans ride the new blocks; its completed workouts keep the workout as it was ridden. An
      * imported workout whose blocks change is no longer its file's: it becomes one made in the
@@ -800,6 +841,38 @@ mod tests {
 
         assert_eq!(again.id, entry.id);
         assert_eq!(library.list().await.unwrap(), vec![again]);
+    }
+
+    #[tokio::test]
+    async fn a_copy_is_a_workout_of_its_own_with_the_same_blocks_and_labels() {
+        let (_dir, library) = library();
+        let labels = WorkoutLabels {
+            category: Some(WorkoutCategory::SweetSpot),
+            tags: vec!["indoor".into()],
+        };
+        let original = library.create(&editor_workout(), &labels).await.unwrap();
+
+        let copy = library.copy_to_library(original.id).await.unwrap();
+
+        assert_ne!(copy.id, original.id);
+        assert_eq!((copy.name.as_str(), copy.duration_ms), ("Over-unders", 960_000));
+        assert_eq!(copy.labels, labels);
+        assert_eq!(
+            library.get(copy.id).await.unwrap().blocks,
+            library.get(original.id).await.unwrap().blocks
+        );
+        library.rename(original.id, "Renamed").await.unwrap();
+        assert_eq!(library.get(copy.id).await.unwrap().entry.name, "Over-unders");
+    }
+
+    #[tokio::test]
+    async fn copying_a_missing_workout_is_not_found() {
+        let (_dir, library) = library();
+
+        let error = library.copy_to_library(WorkoutId(42)).await.unwrap_err();
+
+        assert!(matches!(error, StoreError::WorkoutNotFound(42)), "{error}");
+        assert!(library.list().await.unwrap().is_empty());
     }
 
     #[tokio::test]

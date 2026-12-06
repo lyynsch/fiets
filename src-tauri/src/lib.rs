@@ -53,8 +53,8 @@ use commands::{
         list_completed_workouts, take_recovered_rides,
     },
     library::{
-        create_workout, delete_workout, get_workout, import_workout, list_workouts, rename_workout,
-        select_workout, update_workout,
+        copy_workout_to_library, create_workout, delete_workout, get_workout, import_workout,
+        list_workouts, rename_workout, select_workout, update_workout,
     },
     plan::{
         delete_planned_workout, list_planned_workouts, plan_workout, reschedule_planned_workout,
@@ -240,6 +240,7 @@ pub(crate) fn build_app<R: Runtime>(
             start_device_discovery,
             stop_device_discovery,
             import_workout,
+            copy_workout_to_library,
             create_workout,
             update_workout,
             get_workout,

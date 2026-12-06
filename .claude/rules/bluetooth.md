@@ -270,6 +270,13 @@ the `Trainer` (`RideDataProvider`, `RideController`, `TargetWriter`) and the `He
 
 ## Known deviations in the current code
 
-Remaining gaps (speed, incline and cadence commands unchecked, though nothing sends them;
-nothing verified on real hardware yet, ...) are listed in `KNOWN_ISSUES.md` under "Bluetooth / FTMS spec deviations".
-Check that list before changing BLE code, and update it when you fix or find a deviation.
+- **The speed, incline and cadence commands are never checked.** Fiets sends only power
+  targets (checked against Feature `0x2ACC` and clamped to the Supported Power Range) and, to
+  release a target, a flat road in simulation mode or the lowest level of the Supported
+  Resistance Level Range (`0x2AD6`). `ControlPointCommand` can also build Set Target Speed,
+  Incline and Cadence, which nothing sends; whoever uses one first has to check Feature and
+  read its Supported Range (golden rule 7). A flat road is sent unchecked while the features
+  are unknown, since practically every FTMS smart trainer supports it.
+
+Bugs and deviations seen on real trainers are listed in `KNOWN_ISSUES.md` under "Bluetooth /
+FTMS". Check that list before changing BLE code, and update it when you fix or find one.

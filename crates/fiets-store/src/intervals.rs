@@ -675,6 +675,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pulled_workout_copied_to_the_library_is_listed_and_the_plan_keeps_its_own() {
+        let (_dir, store) = store();
+        let plan = pulled(&store, 10, DAY).await;
+        let own = store.plans.get(plan).await.unwrap();
+        assert!(!own.workout_in_library);
+        assert!(store.library.list().await.unwrap().is_empty());
+
+        let copy = store
+            .library
+            .copy_to_library(own.workout_id.unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(copy.name, "4x8");
+        assert_eq!(store.library.list().await.unwrap(), vec![copy]);
+        assert_eq!(store.plans.get(plan).await.unwrap(), own);
+    }
+
+    #[tokio::test]
     async fn pulling_changes_replace_the_workout_and_the_old_one_goes_unless_ridden() {
         let (_dir, store) = store();
         let plan = pulled(&store, 10, DAY).await;

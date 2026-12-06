@@ -176,7 +176,7 @@ impl BlockElement<'_, '_> {
         let block = match self.name() {
             "SteadyState" => Block::SteadyState {
                 duration_ms: self.duration_ms("Duration")?,
-                power: self.power("Power")?,
+                power: self.steady_power()?,
                 cadence: self.cadence("Cadence")?,
             },
             // Zwift's Warmup and Cooldown are ramps too, from PowerLow to PowerHigh in either
@@ -241,6 +241,17 @@ impl BlockElement<'_, '_> {
             return Err(self.invalid(attribute));
         }
         Ok(power)
+    }
+
+    /**
+     * A steady block's power: its `Power`, or the middle of `PowerLow` and `PowerHigh`, which
+     * intervals.icu writes for a step with a range ("75-85%").
+     */
+    fn steady_power(&self) -> Result<f64, WorkoutParserError> {
+        if self.node.attribute("Power").is_some() || self.node.attribute("PowerLow").is_none() {
+            return self.power("Power");
+        }
+        Ok((self.power("PowerLow")? + self.power("PowerHigh")?) / 2.0)
     }
 
     /**
@@ -379,6 +390,18 @@ mod tests {
 
         assert_eq!(workout.blocks[1].duration_ms(), u64::MAX);
         assert_eq!(workout.duration_ms(), u64::MAX);
+    }
+
+    #[test]
+    fn a_steady_state_with_a_range_is_at_its_middle() {
+        assert_eq!(
+            parse(r#"<SteadyState Duration="300" PowerLow="0.75" PowerHigh="0.85"/>"#),
+            vec![Block::SteadyState {
+                duration_ms: 300_000,
+                power: 0.8,
+                cadence: None,
+            }]
+        );
     }
 
     #[test]

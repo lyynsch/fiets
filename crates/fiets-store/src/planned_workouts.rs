@@ -32,6 +32,11 @@ pub struct PlannedWorkout {
     pub workout_id: Option<WorkoutId>,
     /** The library workout's name, None once it is deleted */
     pub workout_name: Option<String>,
+    /**
+     * Whether its workout is in the library: false for the plan's own copy of an intervals.icu
+     * workout (and once the workout is deleted)
+     */
+    pub workout_in_library: bool,
     pub note: Option<String>,
     /** Unix ms */
     pub created_at: i64,
@@ -42,7 +47,8 @@ pub struct PlannedWorkout {
 }
 
 pub(crate) const PLAN_COLUMNS: &str =
-    "p.id, p.planned_for, p.workout_id, w.name, p.note, p.created_at, p.intervals_event_id";
+    "p.id, p.planned_for, p.workout_id, w.name, p.note, p.created_at, p.intervals_event_id,
+     COALESCE(w.plan_only = 0, 0)";
 /** A plan `p` with its library workout `w`, if it is still there */
 pub(crate) const WITH_PLAN_WORKOUT: &str = "planned_workouts p LEFT JOIN workouts w ON w.id = p.workout_id";
 
@@ -258,6 +264,7 @@ fn plan_from_row(row: &Row<'_>) -> rusqlite::Result<PlannedWorkout> {
         note: row.get(4)?,
         created_at: row.get(5)?,
         intervals_event_id: row.get(6)?,
+        workout_in_library: row.get(7)?,
         rides: vec![],
     })
 }
@@ -295,6 +302,7 @@ mod tests {
         assert_eq!(plan.planned_for, 2 * DAY);
         assert_eq!(plan.workout_id, Some(workout));
         assert_eq!(plan.workout_name.as_deref(), Some("Sweet spot"));
+        assert!(plan.workout_in_library);
         assert_eq!(plan.note.as_deref(), Some("easy legs"));
         assert!(plan.rides.is_empty());
         assert_eq!(store.plans.get(plan.id).await.unwrap(), plan);
@@ -455,6 +463,7 @@ mod tests {
 
         assert_eq!(renamed.workout_name.as_deref(), Some("Over-unders"));
         assert_eq!((deleted.workout_id, deleted.workout_name), (None, None));
+        assert!(!deleted.workout_in_library);
     }
 
     fn ridden_for(plan: PlannedWorkoutId, started_at: i64) -> JournalHeader {
