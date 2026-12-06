@@ -9,6 +9,8 @@ export type CalendarEntry =
   | { kind: 'plan'; id: number; at: number; plan: PlannedWorkout; status: PlanStatus }
   | { kind: 'ride'; id: number; at: number; ride: CompletedWorkoutSummary };
 
+export type PlanEntry = Extract<CalendarEntry, { kind: 'plan' }>;
+
 /** A plan's status, or `ridden` for a ride without a plan */
 export type EntryStatus = PlanStatus | 'ridden';
 
@@ -22,6 +24,28 @@ export const entryStatus = (entry: CalendarEntry): EntryStatus =>
 
 export const entryName = (entry: CalendarEntry): string =>
   (entry.kind === 'plan' ? entry.plan.workoutName : entry.ride.workoutName) ?? DELETED_WORKOUT;
+
+/** The workout whose profile an entry shows, null once it is deleted */
+export const entryWorkoutId = (entry: CalendarEntry): number | null =>
+  entry.kind === 'plan' ? entry.plan.workoutId : entry.ride.workoutId;
+
+/** A plan can be dragged to another day until it is ridden; a ride stays on the day it was. */
+export const isMovable = (entry: CalendarEntry): entry is PlanEntry =>
+  entry.kind === 'plan' && entry.status !== 'done';
+
+/** `plannedFor` (unix ms) moved to `day` (a local midnight), its time of day kept */
+export const moveToDay = (plannedFor: number, day: number): number => {
+  const [from, to] = [new Date(plannedFor), new Date(day)];
+  return new Date(
+    to.getFullYear(),
+    to.getMonth(),
+    to.getDate(),
+    from.getHours(),
+    from.getMinutes(),
+    from.getSeconds(),
+    from.getMilliseconds()
+  ).getTime();
+};
 
 /**
  * The plans and the rides, the earliest first. A ride ridden for one of the plans is shown with

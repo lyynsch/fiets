@@ -35,7 +35,7 @@ in ERG mode, records every ride and keeps your plans in step with
 | ❤️ **Heart rate** | From any monitor that uses the standard Bluetooth **Heart Rate Service**, connected independently of the trainer. |
 | 🔁 **Reconnects at startup** | To the trainer and heart rate monitor you used last time. |
 | 📚 **Workout library** | Import `.zwo`, `.mrc`, `.erg` or FIT workout files or build workouts in the editor (steady blocks, ramps, intervals, free ride, repeat groups, cadence targets, power in % of FTP). Each has a category, tags and a power profile. Search, filter and group the library. |
-| 📅 **Calendar** | Plan workouts for a day, see planned workouts and completed rides together by month or as a list, move plans, add notes, see what's done or missed. |
+| 📅 **Calendar** | Plan workouts for a day, see planned workouts (with their power profile) and completed rides together by month or as a list, drag plans to another day, add notes, see what's done or missed. |
 | ⏱️ **Riding** | Power against target, interval and total time remaining, heart rate and cadence, a live chart, pause and resume, and an intensity bar that scales the whole workout up or down in 1 % steps (also with the arrow keys; Space pauses). |
 | 💾 **Rides aren't lost** | The ride is written to disk every second, and a ride interrupted by a crash or power cut is recovered the next time Fiets starts. |
 | 📈 **Ride history and stats** | Distance, average, maximum and normalized power, intensity factor, TSS, work in kJ, heart rate and cadence, with a chart of the ride. |

@@ -1,19 +1,21 @@
 import { Button, HStack, SegmentGroup, Text, useBreakpointValue } from '@chakra-ui/react';
 import { useMemo, useState } from 'react';
 import { LuCalendarDays, LuList, LuPlus } from 'react-icons/lu';
-import { errorMessage } from '@/errors';
+import { errorMessage, showError } from '@/errors';
 import { useCompletedWorkouts } from '@/history/useHistory';
 import { SyncButton } from '@/intervals';
 import { Page } from '@/layout';
 import { startOfDay } from '@/plan/plan.models';
-import { usePlannedWorkouts } from '@/plan/usePlannedWorkouts';
+import { usePlannedWorkouts, useReschedulePlannedWorkout } from '@/plan/usePlannedWorkouts';
 import { useStoredState } from '@/useStoredState';
 import {
   EntrySelection,
+  PlanEntry,
   calendarEntries,
   entriesByDay,
   findEntry,
   monthWeeks,
+  moveToDay,
 } from './calendar.models';
 import { EntryDrawer } from './EntryDrawer';
 import { ListView } from './ListView';
@@ -29,7 +31,8 @@ const LIST_WEEKS_STEP = 4;
 
 /**
  * The plans and the rides together, as a month calendar or a list: plan a library workout for a
- * day, and open a plan (ride, move, note, delete) or a ride (stats, chart, ride again, delete).
+ * day, drag a plan to another day, and open a plan (ride, move, note, delete) or a ride (stats,
+ * chart, ride again, delete).
  * A narrow window always shows the list.
  */
 export const CalendarPage = () => {
@@ -66,6 +69,12 @@ export const CalendarPage = () => {
   const selected = findEntry(entries, selection);
   const selectedPlan = selected?.kind === 'plan' ? selected : undefined;
   const select = ({ kind, id }: EntrySelection) => setSelection({ kind, id });
+  const reschedule = useReschedulePlannedWorkout();
+  const move = ({ plan }: PlanEntry, day: number) =>
+    reschedule.mutate(
+      { id: plan.id, plannedFor: moveToDay(plan.plannedFor, day) },
+      { onError: (e) => showError('Failed to move the plan', e) }
+    );
 
   const actions = (
     <HStack gap={3}>
@@ -116,6 +125,7 @@ export const CalendarPage = () => {
           rides={rides.data ?? []}
           onSelect={select}
           onPlan={setPlanDay}
+          onMove={move}
         />
       ) : (
         <ListView

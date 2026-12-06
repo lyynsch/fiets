@@ -23,11 +23,13 @@ export const usePlannedWorkouts = (from: number, to: number) =>
  * a ride whose plan is deleted is one without a plan from then on.
  */
 const usePlanMutation = <Variables, Result>(
-  mutationFn: (variables: Variables) => Promise<Result>
+  mutationFn: (variables: Variables) => Promise<Result>,
+  onMutate?: (variables: Variables) => Promise<void>
 ) => {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn,
+    onMutate,
     onSettled: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: PLANS_KEY }),
@@ -42,10 +44,23 @@ export const usePlanWorkout = () =>
       invoke<PlannedWorkout>('plan_workout', { workoutId, plannedFor, note: note || null })
   );
 
-export const useReschedulePlannedWorkout = () =>
-  usePlanMutation(({ id, plannedFor }: { id: number; plannedFor: number }) =>
-    invoke<PlannedWorkout>('reschedule_planned_workout', { id, plannedFor })
+/**
+ * Shows the plan on its new day at once, so a plan dropped on another day doesn't jump back until
+ * the plans are loaded again; the reload after a failure puts it back.
+ */
+export const useReschedulePlannedWorkout = () => {
+  const queryClient = useQueryClient();
+  return usePlanMutation(
+    ({ id, plannedFor }: { id: number; plannedFor: number }) =>
+      invoke<PlannedWorkout>('reschedule_planned_workout', { id, plannedFor }),
+    async ({ id, plannedFor }) => {
+      await queryClient.cancelQueries({ queryKey: PLANS_KEY });
+      queryClient.setQueriesData<PlannedWorkout[]>({ queryKey: PLANS_KEY }, (plans) =>
+        plans?.map((plan) => (plan.id === id ? { ...plan, plannedFor } : plan))
+      );
+    }
   );
+};
 
 /** An empty note removes it. */
 export const useSetPlannedWorkoutNote = () =>

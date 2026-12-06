@@ -31,10 +31,8 @@ import {
 import { formatDateTime, useDateFormat } from '@/profile';
 import { RecordingChart } from '@/workout/RecordingChart';
 import { useCopyWorkoutToLibrary } from '@/workout/useWorkoutLibrary';
-import { CalendarEntry, DELETED_WORKOUT, EntrySelection, formatDuration } from './calendar.models';
+import { DELETED_WORKOUT, EntrySelection, PlanEntry, formatDuration } from './calendar.models';
 import { StatusBadge } from './EntryStatus';
-
-type PlanEntry = Extract<CalendarEntry, { kind: 'plan' }>;
 
 interface EntryDrawerProps {
   selection: EntrySelection | null;

@@ -13,7 +13,7 @@ import {
   Stack,
   Text,
 } from '@chakra-ui/react';
-import { ComponentProps, ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { ReactNode, useCallback, useEffect, useState } from 'react';
 import {
   LuClock,
   LuLayoutGrid,
@@ -30,10 +30,9 @@ import { errorMessage } from '@/errors';
 import { Page } from '@/layout';
 import { startOfDay } from '@/plan/plan.models';
 import { useStoredState } from '@/useStoredState';
-import { asWorkoutBlock } from '@/workout/workoutBlocks.models';
 import { WorkoutSummary } from '@/workout/workoutLibrary.models';
-import { WorkoutProfile } from '@/workout/WorkoutProfile';
-import { useImportWorkoutFile, useWorkout, useWorkouts } from '@/workout/useWorkoutLibrary';
+import { StoredWorkoutProfile } from '@/workout/WorkoutProfile';
+import { useImportWorkoutFile, useWorkouts } from '@/workout/useWorkoutLibrary';
 import { LibraryFilterBar } from './LibraryFilterBar';
 import {
   LibraryFilters,
@@ -247,7 +246,7 @@ const WorkoutCard = ({ workout, onOpen }: ItemProps) => (
           <Duration ms={workout.durationMs} />
           <WorkoutLabels category={workout.category} tags={workout.tags} limit={3} paddingTop={1} />
         </Stack>
-        <Profile workoutId={workout.id} height="12" />
+        <StoredWorkoutProfile workoutId={workout.id} height="12" />
       </Card.Body>
     </button>
   </Card.Root>
@@ -271,7 +270,7 @@ const WorkoutRow = ({ workout, onOpen }: ItemProps) => (
         {workout.name}
       </Text>
       <WorkoutLabels category={workout.category} tags={workout.tags} limit={2} hideTagsBelow="md" />
-      <Profile workoutId={workout.id} width="40" height="6" hideBelow="md" />
+      <StoredWorkoutProfile workoutId={workout.id} width="40" height="6" hideBelow="md" />
       <Box minWidth="16" textAlign="end">
         <Duration ms={workout.durationMs} />
       </Box>
@@ -290,20 +289,6 @@ const Duration = ({ ms }: { ms: number }) => (
     </Text>
   </HStack>
 );
-
-/** A workout's power profile, loaded on its own: the list has no blocks. */
-const Profile = ({
-  workoutId,
-  ...boxProps
-}: { workoutId: number } & Omit<ComponentProps<typeof WorkoutProfile>, 'blocks'>) => {
-  const workout = useWorkout(workoutId);
-  const blocks = useMemo(() => workout.data?.blocks.map(asWorkoutBlock), [workout.data]);
-  if (workout.isPending) {
-    return <Skeleton {...boxProps} />;
-  }
-  // A workout that can't be read still has its name and duration; it just has no profile.
-  return blocks ? <WorkoutProfile blocks={blocks} {...boxProps} /> : <Box {...boxProps} />;
-};
 
 const NoMatches = ({ onClear }: { onClear: () => void }) => (
   <EmptyState.Root>
