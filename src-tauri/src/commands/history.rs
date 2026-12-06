@@ -3,8 +3,8 @@ use fiets_workout::recorder::RecordingId;
 use tauri::State;
 
 use crate::{
-    app::{error::AppResult, recovered_rides::RecoveredRides},
-    ipc::history::{CompletedWorkoutDetail, CompletedWorkoutSummary},
+    app::{error::AppResult, intervals::IntervalsService, recovered_rides::RecoveredRides},
+    ipc::history::{CompletedWorkoutDetail, CompletedWorkoutSummary, PerceivedEffortDto},
 };
 
 /**
@@ -49,6 +49,24 @@ pub async fn find_completed_workout(
         .find(&RecordingId::from_stored(recording_id))
         .await?;
     Ok(completed.map(CompletedWorkoutDetail::from))
+}
+
+/**
+ * Sets how hard the rider found a completed workout, or clears it with null. An uploaded ride's
+ * new rating goes to intervals.icu soon after.
+ */
+#[tauri::command(async)]
+pub async fn set_perceived_effort(
+    id: i64,
+    effort: Option<PerceivedEffortDto>,
+    history: State<'_, WorkoutHistory>,
+    intervals: State<'_, IntervalsService>,
+) -> AppResult<()> {
+    history
+        .set_perceived_effort(CompletedWorkoutId(id), effort.map(Into::into))
+        .await?;
+    intervals.rides_changed();
+    Ok(())
 }
 
 /**

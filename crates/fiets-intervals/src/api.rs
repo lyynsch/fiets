@@ -150,6 +150,12 @@ pub trait IntervalsApi: Send + Sync {
         upload: &ActivityUpload,
     ) -> Result<UploadedActivity, IntervalsError>;
 
+    /**
+     * Sets how hard the rider found an activity: its RPE, on intervals.icu's scale from 1 (very
+     * easy) to 10 (max effort).
+     */
+    async fn set_activity_rpe(&self, activity_id: &str, rpe: u8) -> Result<(), IntervalsError>;
+
     /** Ends Fiets's access to the account; a token that no longer works has nothing to end */
     async fn revoke(&self) -> Result<(), IntervalsError>;
 }

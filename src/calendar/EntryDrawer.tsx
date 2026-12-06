@@ -19,6 +19,7 @@ import { DateField } from '@/components/DateField';
 import { toaster } from '@/components/ui/toaster';
 import { errorMessage, showError } from '@/errors';
 import { END_LABELS } from '@/history/history.models';
+import { PerceivedEffortPicker } from '@/history/PerceivedEffortPicker';
 import { RideStatsGrid } from '@/history/RideStats';
 import { useCompletedWorkout, useDeleteCompletedWorkout } from '@/history/useHistory';
 import { RideUpload } from '@/intervals/RideUpload';
@@ -260,6 +261,7 @@ const RideDetails = ({ id, onClose }: { id: number; onClose: () => void }) => {
         {ride && (
           <Stack gap={6}>
             <RideUpload ride={ride} />
+            <PerceivedEffortPicker ride={ride} />
             <RideStatsGrid ride={ride} />
             <RecordingChart series={ride.series} />
           </Stack>

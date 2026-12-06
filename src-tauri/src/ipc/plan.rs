@@ -1,5 +1,5 @@
-use serde::Serialize;
 use fiets_store::planned_workouts::PlannedWorkout;
+use serde::Serialize;
 
 use super::history::CompletedWorkoutSummary;
 
@@ -81,6 +81,7 @@ mod tests {
                     planned_workout_id: Some(PlannedWorkoutId(2)),
                 },
                 upload: None,
+                perceived_effort: None,
             }],
         });
 

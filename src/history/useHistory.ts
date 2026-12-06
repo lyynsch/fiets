@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { invoke } from '@tauri-apps/api/core';
-import { CompletedWorkoutDetail, CompletedWorkoutSummary } from './history.models';
+import { CompletedWorkoutDetail, CompletedWorkoutSummary, PerceivedEffort } from './history.models';
 
 /** Every query of the history. Plans list their rides, so the plans are reloaded with it. */
 export const HISTORY_KEY = ['completedWorkouts'];
@@ -18,7 +18,10 @@ export const useCompletedWorkouts = (from?: number, to?: number) =>
     placeholderData: keepPreviousData,
   });
 
-/** A completed workout with its series. It never changes, so it is fetched once. */
+/**
+ * A completed workout with its series. Only its perceived effort changes, which reloads it, so
+ * it is fetched once otherwise.
+ */
 export const useCompletedWorkout = (id: number | null) =>
   useQuery({
     queryKey: [...HISTORY_KEY, 'detail', id],
@@ -54,5 +57,18 @@ export const useDeleteCompletedWorkout = () => {
         queryClient.invalidateQueries({ queryKey: HISTORY_KEY }),
         queryClient.invalidateQueries({ queryKey: PLANS_KEY }),
       ]),
+  });
+};
+
+/**
+ * Sets how hard the rider found a ride, or clears it with null (`set_perceived_effort`), and
+ * reloads the history afterwards, also when it failed.
+ */
+export const useSetPerceivedEffort = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, effort }: { id: number; effort: PerceivedEffort | null }) =>
+      invoke<void>('set_perceived_effort', { id, effort }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: HISTORY_KEY }),
   });
 };

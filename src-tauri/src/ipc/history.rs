@@ -1,9 +1,9 @@
-use serde::Serialize;
 use fiets_store::workout_history::{
-    CompletedWorkout, HistoryEntry, RideLinks, UploadState, UploadStatus,
+    CompletedWorkout, HistoryEntry, PerceivedEffort, RideLinks, UploadState, UploadStatus,
 };
 use fiets_workout::record::RecordEnd;
 use fiets_workout::stats::RideStats;
+use serde::{Deserialize, Serialize};
 
 use super::recording::{IntensityChangeDto, PauseDto, SeriesDto};
 
@@ -33,6 +33,43 @@ pub struct CompletedWorkoutSummary {
     pub planned_workout_id: Option<i64>,
     /** Its upload to intervals.icu, null if it was never meant to go there */
     pub upload: Option<UploadDto>,
+    /** How hard the rider found it, null until they say */
+    pub perceived_effort: Option<PerceivedEffortDto>,
+}
+
+/**
+ * How hard a ride felt to the rider, sent with the ride and taken by
+ * `set_perceived_effort`. `PerceivedEffort` in src/history/history.models.ts.
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PerceivedEffortDto {
+    Easy,
+    Moderate,
+    Hard,
+    VeryHard,
+}
+
+impl From<PerceivedEffort> for PerceivedEffortDto {
+    fn from(effort: PerceivedEffort) -> PerceivedEffortDto {
+        match effort {
+            PerceivedEffort::Easy => PerceivedEffortDto::Easy,
+            PerceivedEffort::Moderate => PerceivedEffortDto::Moderate,
+            PerceivedEffort::Hard => PerceivedEffortDto::Hard,
+            PerceivedEffort::VeryHard => PerceivedEffortDto::VeryHard,
+        }
+    }
+}
+
+impl From<PerceivedEffortDto> for PerceivedEffort {
+    fn from(effort: PerceivedEffortDto) -> PerceivedEffort {
+        match effort {
+            PerceivedEffortDto::Easy => PerceivedEffort::Easy,
+            PerceivedEffortDto::Moderate => PerceivedEffort::Moderate,
+            PerceivedEffortDto::Hard => PerceivedEffort::Hard,
+            PerceivedEffortDto::VeryHard => PerceivedEffort::VeryHard,
+        }
+    }
 }
 
 /**
@@ -137,6 +174,7 @@ impl From<HistoryEntry> for CompletedWorkoutSummary {
             workout_id: workout_id(entry.links),
             planned_workout_id: planned_workout_id(entry.links),
             upload: entry.upload.map(UploadDto::from),
+            perceived_effort: entry.perceived_effort.map(PerceivedEffortDto::from),
         }
     }
 }
@@ -183,6 +221,7 @@ impl From<CompletedWorkout> for CompletedWorkoutDetail {
                 workout_id: workout_id(completed.links),
                 planned_workout_id: planned_workout_id(completed.links),
                 upload: completed.upload.map(UploadDto::from),
+                perceived_effort: completed.perceived_effort.map(PerceivedEffortDto::from),
             },
             ftp: recording.ftp_w,
             stats: RideStats::of(&record).into(),
@@ -235,6 +274,7 @@ mod tests {
                 activity_id: Some("i123".into()),
                 error: None,
             }),
+            perceived_effort: Some(PerceivedEffort::VeryHard),
         });
 
         assert_eq!(
@@ -251,6 +291,7 @@ mod tests {
                 "workoutId": 4,
                 "plannedWorkoutId": 5,
                 "upload": { "status": "uploaded", "activityId": "i123", "error": null },
+                "perceivedEffort": "veryHard",
             })
         );
     }
@@ -267,10 +308,17 @@ mod tests {
             paused_ms: 0,
             links: RideLinks::default(),
             upload: None,
+            perceived_effort: None,
         });
 
         let json = serde_json::to_value(summary).unwrap();
-        for key in ["workoutName", "workoutId", "plannedWorkoutId", "upload"] {
+        for key in [
+            "workoutName",
+            "workoutId",
+            "plannedWorkoutId",
+            "upload",
+            "perceivedEffort",
+        ] {
             assert_eq!(json[key], serde_json::Value::Null, "{key}");
         }
     }
@@ -299,6 +347,7 @@ mod tests {
             workout_name: Some("Steady".into()),
             links: RideLinks::default(),
             upload: None,
+            perceived_effort: Some(PerceivedEffort::Easy),
             record,
         }))
         .unwrap();
@@ -307,6 +356,7 @@ mod tests {
         assert_eq!(json["workoutName"], "Steady");
         assert_eq!(json["end"], "finished");
         assert_eq!(json["workoutMs"], 4_000);
+        assert_eq!(json["perceivedEffort"], "easy");
         assert_eq!(json["ftp"], 200);
         assert_eq!(json["stats"]["maxPowerW"], 160);
         assert_eq!(json["stats"]["maxHeartRateBpm"], serde_json::Value::Null);
@@ -318,6 +368,28 @@ mod tests {
         assert_eq!(
             json["series"]["power"],
             serde_json::json!({ "tMs": [1_000, 6_000], "workoutMs": [1_000, 3_000], "values": [150, 160] })
+        );
+    }
+
+    #[test]
+    fn a_perceived_effort_is_read_camel_case() {
+        let efforts: Vec<PerceivedEffort> =
+            serde_json::from_value::<Vec<PerceivedEffortDto>>(serde_json::json!([
+                "easy", "moderate", "hard", "veryHard"
+            ]))
+            .unwrap()
+            .into_iter()
+            .map(PerceivedEffort::from)
+            .collect();
+
+        assert_eq!(
+            efforts,
+            [
+                PerceivedEffort::Easy,
+                PerceivedEffort::Moderate,
+                PerceivedEffort::Hard,
+                PerceivedEffort::VeryHard
+            ]
         );
     }
 

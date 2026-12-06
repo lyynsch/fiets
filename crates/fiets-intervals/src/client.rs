@@ -193,6 +193,15 @@ impl IntervalsApi for IntervalsClient {
         Ok(response.into())
     }
 
+    async fn set_activity_rpe(&self, activity_id: &str, rpe: u8) -> Result<(), IntervalsError> {
+        let request = self
+            .http
+            .put(format!("{}/api/v1/activity/{activity_id}", self.base_url))
+            .json(&ActivityRpeWrite { icu_rpe: rpe });
+        self.send(request).await?;
+        Ok(())
+    }
+
     async fn revoke(&self) -> Result<(), IntervalsError> {
         let request = self
             .http
@@ -354,6 +363,12 @@ impl<'a> EventWrite<'a> {
     }
 }
 
+/** The part of an activity `set_activity_rpe` changes; the rest stays as it is */
+#[derive(Debug, Serialize)]
+struct ActivityRpeWrite {
+    icu_rpe: u8,
+}
+
 #[derive(Debug, Deserialize)]
 struct UploadJson {
     id: Option<String>,
@@ -491,6 +506,13 @@ mod tests {
             UploadedActivity::from(duplicate).activity_id.as_deref(),
             Some("i9")
         );
+    }
+
+    #[test]
+    fn an_rpe_changes_only_the_rpe() {
+        let json = serde_json::to_value(ActivityRpeWrite { icu_rpe: 5 }).unwrap();
+
+        assert_eq!(json, json!({ "icu_rpe": 5 }));
     }
 
     #[test]

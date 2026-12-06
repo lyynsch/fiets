@@ -14,7 +14,7 @@ use crate::error::IntervalsError;
 
 /**
  * Behaves like intervals.icu for what Fiets does: events with an `updated` that changes on
- * every write, creating by key, deleting, uploads. `fail_next` makes the next call fail.
+ * every write, creating by key, deleting, uploads, RPEs. `fail_next` makes the next call fail.
  */
 #[derive(Default)]
 pub struct FakeIntervals {
@@ -27,6 +27,7 @@ struct State {
     next_id: i64,
     revision: u64,
     uploads: Vec<ActivityUpload>,
+    rpes: Vec<(String, u8)>,
     calls: Vec<String>,
     failure: Option<IntervalsError>,
 }
@@ -71,6 +72,11 @@ impl FakeIntervals {
 
     pub fn uploads(&self) -> Vec<ActivityUpload> {
         self.with(|state| state.uploads.clone())
+    }
+
+    /** The RPEs set so far, with their activities, oldest first */
+    pub fn rpes(&self) -> Vec<(String, u8)> {
+        self.with(|state| state.rpes.clone())
     }
 
     /** The calls so far, such as "list" or "update 3" */
@@ -199,6 +205,12 @@ impl IntervalsApi for FakeIntervals {
                 activity_id: Some(format!("i{}", state.uploads.len())),
             }
         }))
+    }
+
+    async fn set_activity_rpe(&self, activity_id: &str, rpe: u8) -> Result<(), IntervalsError> {
+        self.call(format!("rpe {activity_id}"))?;
+        self.with(|state| state.rpes.push((activity_id.to_owned(), rpe)));
+        Ok(())
     }
 
     async fn revoke(&self) -> Result<(), IntervalsError> {

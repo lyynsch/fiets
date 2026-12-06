@@ -93,6 +93,12 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 - **A plan's workout from intervals.icu can't be edited in Fiets.** It is the plan's own copy,
   outside the library. Copying it to the library (the plan's drawer) gives a workout that can
   be edited and planned again, but the plan keeps riding its own copy.
+- **Clearing a ride's perceived effort doesn't clear its RPE on intervals.icu.** Fiets sends a
+  rating and every change to another one, but not a rating taken away: whether intervals.icu
+  clears the RPE when it is sent `null` isn't known. The last one sent stays there; change it
+  on intervals.icu.
+- **A perceived effort intervals.icu refuses isn't sent again** (the activity was deleted
+  there, say) until the rider rates the ride otherwise. The refusal is only logged.
 - **`a_network_failure_tries_again_later_and_a_refusal_waits_for_the_rider` is flaky.** The
   upload test in `src-tauri/src/app/intervals/uploads.rs` failed once in a full
   `cargo test -p fiets` run (2026-12-05) and passed on every rerun, alone and in the suite.
