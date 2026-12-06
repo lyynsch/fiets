@@ -1,6 +1,6 @@
-use rusqlite::{OptionalExtension, Row};
 use fiets_workout::record::{RecordEnd, WorkoutRecord};
 use fiets_workout::recorder::RecordingId;
+use rusqlite::{params, OptionalExtension, Row};
 
 use crate::codec::completed_workout::CompletedWorkoutCodec;
 use crate::codec::Codec;
@@ -32,6 +32,8 @@ pub struct CompletedWorkout {
     pub links: RideLinks,
     /** Its upload to intervals.icu, None if it was never meant to go there */
     pub upload: Option<UploadState>,
+    /** How hard the rider found it, None until they say */
+    pub perceived_effort: Option<PerceivedEffort>,
     pub record: WorkoutRecord,
 }
 
@@ -64,6 +66,41 @@ pub struct HistoryEntry {
     pub links: RideLinks,
     /** Its upload to intervals.icu, None if it was never meant to go there */
     pub upload: Option<UploadState>,
+    /** How hard the rider found it, None until they say */
+    pub perceived_effort: Option<PerceivedEffort>,
+}
+
+/**
+ * How hard a ride felt to the rider, which they say after it.
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PerceivedEffort {
+    Easy,
+    Moderate,
+    Hard,
+    VeryHard,
+}
+
+impl PerceivedEffort {
+    /** The `perceived_effort` column's value, which never changes */
+    pub(crate) fn column(self) -> &'static str {
+        match self {
+            PerceivedEffort::Easy => "easy",
+            PerceivedEffort::Moderate => "moderate",
+            PerceivedEffort::Hard => "hard",
+            PerceivedEffort::VeryHard => "very_hard",
+        }
+    }
+
+    pub(crate) fn from_column(value: &str) -> Option<PerceivedEffort> {
+        match value {
+            "easy" => Some(PerceivedEffort::Easy),
+            "moderate" => Some(PerceivedEffort::Moderate),
+            "hard" => Some(PerceivedEffort::Hard),
+            "very_hard" => Some(PerceivedEffort::VeryHard),
+            _ => None,
+        }
+    }
 }
 
 /**
@@ -109,7 +146,7 @@ impl UploadStatus {
 
 pub(crate) const ENTRY_COLUMNS: &str = "c.id, w.name, c.started_at, c.ended_at, c.status,
      c.elapsed_ms, c.paused_ms, c.workout_id, c.planned_workout_id, u.status, u.activity_id,
-     u.error";
+     u.error, c.perceived_effort";
 /**
  * A completed workout `c` with its library workout `w`, if it is still there, and its upload
  * `u`, if it has one
@@ -118,7 +155,7 @@ pub(crate) const WITH_WORKOUT: &str =
     "completed_workouts c LEFT JOIN workouts w ON w.id = c.workout_id
      LEFT JOIN intervals_uploads u ON u.completed_workout_id = c.id";
 const STORED_COLUMNS: &str = "c.id, w.name, c.workout_id, c.planned_workout_id, c.format_version,
-     c.data, u.status, u.activity_id, u.error";
+     c.data, u.status, u.activity_id, u.error, c.perceived_effort";
 
 impl WorkoutHistory {
     pub(crate) fn new(database: Database) -> WorkoutHistory {
@@ -195,6 +232,30 @@ impl WorkoutHistory {
     }
 
     /**
+     * Sets how hard the rider found a completed workout, or clears it with None. A workout
+     * still recording or gone is not found.
+     */
+    pub async fn set_perceived_effort(
+        &self,
+        id: CompletedWorkoutId,
+        effort: Option<PerceivedEffort>,
+    ) -> Result<(), StoreError> {
+        self.database
+            .write(RetryPolicy::Interactive, move |tx| {
+                let changed = tx.execute(
+                    "UPDATE completed_workouts SET perceived_effort = ?1
+                     WHERE id = ?2 AND status != 'recording'",
+                    params![effort.map(PerceivedEffort::column), id.0],
+                )?;
+                if changed == 0 {
+                    return Err(StoreError::CompletedWorkoutNotFound(id.0));
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    /**
      * The completed workout recorded under `recording_id`. None while it is still recording,
      * or if there is none.
      */
@@ -222,10 +283,18 @@ impl WorkoutHistory {
 }
 
 /**
- * `STORED_COLUMNS`: a completed workout's id, its workout's name, links, format, data and
- * upload
+ * `STORED_COLUMNS`: a completed workout's id, its workout's name, links, format, data, upload
+ * and perceived effort
  */
-type StoredRecord = (i64, Option<String>, RideLinks, u32, String, Option<UploadState>);
+type StoredRecord = (
+    i64,
+    Option<String>,
+    RideLinks,
+    u32,
+    String,
+    Option<UploadState>,
+    Option<PerceivedEffort>,
+);
 
 fn stored_from_row(row: &Row<'_>) -> rusqlite::Result<StoredRecord> {
     Ok((
@@ -235,17 +304,19 @@ fn stored_from_row(row: &Row<'_>) -> rusqlite::Result<StoredRecord> {
         row.get(4)?,
         row.get(5)?,
         upload_from_row(row, 6)?,
+        effort_from_row(row, 9)?,
     ))
 }
 
 fn decode(
-    (id, workout_name, links, format_version, data, upload): StoredRecord,
+    (id, workout_name, links, format_version, data, upload, perceived_effort): StoredRecord,
 ) -> Result<CompletedWorkout, StoreError> {
     Ok(CompletedWorkout {
         id: CompletedWorkoutId(id),
         workout_name,
         links,
         upload,
+        perceived_effort,
         record: CompletedWorkoutCodec::decode(format_version, &data)?,
     })
 }
@@ -283,7 +354,14 @@ pub(crate) fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
         paused_ms: u64::try_from(row.get::<_, i64>(6)?).unwrap_or_default(),
         links: links_from_row(row, 7)?,
         upload: upload_from_row(row, 9)?,
+        perceived_effort: effort_from_row(row, 12)?,
     })
+}
+
+/** The perceived effort at `index`; a value this Fiets doesn't know reads as none */
+fn effort_from_row(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<PerceivedEffort>> {
+    let effort: Option<String> = row.get(index)?;
+    Ok(effort.as_deref().and_then(PerceivedEffort::from_column))
 }
 
 /** The upload's status at `first`, its activity id and error after it */
@@ -334,6 +412,7 @@ mod tests {
                 paused_ms: 1_000,
                 links: RideLinks::default(),
                 upload: None,
+                perceived_effort: None,
             }
         );
     }
@@ -455,6 +534,88 @@ mod tests {
                 "{error}"
             );
             assert!(!error.is_transient());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_perceived_effort_is_set_changed_and_cleared() {
+        let (_dir, store) = store();
+        let id = completed(&store, header(None), RecordEnd::Finished).await;
+        let effort = || async {
+            let listed = store
+                .history
+                .list()
+                .await
+                .unwrap()
+                .remove(0)
+                .perceived_effort;
+            let got = store.history.get(id).await.unwrap().perceived_effort;
+            (listed, got)
+        };
+
+        let before = effort().await;
+        store
+            .history
+            .set_perceived_effort(id, Some(PerceivedEffort::Hard))
+            .await
+            .unwrap();
+        let hard = effort().await;
+        store
+            .history
+            .set_perceived_effort(id, Some(PerceivedEffort::VeryHard))
+            .await
+            .unwrap();
+        let very_hard = effort().await;
+        store.history.set_perceived_effort(id, None).await.unwrap();
+        let cleared = effort().await;
+
+        assert_eq!(before, (None, None));
+        let both = |effort| (Some(effort), Some(effort));
+        assert_eq!(hard, both(PerceivedEffort::Hard));
+        assert_eq!(very_hard, both(PerceivedEffort::VeryHard));
+        assert_eq!(cleared, (None, None));
+    }
+
+    #[tokio::test]
+    async fn every_perceived_effort_is_stored_as_the_schema_allows() {
+        let (_dir, store) = store();
+        let id = completed(&store, header(None), RecordEnd::Finished).await;
+
+        for effort in [
+            PerceivedEffort::Easy,
+            PerceivedEffort::Moderate,
+            PerceivedEffort::Hard,
+            PerceivedEffort::VeryHard,
+        ] {
+            store
+                .history
+                .set_perceived_effort(id, Some(effort))
+                .await
+                .unwrap();
+            assert_eq!(
+                store.history.get(id).await.unwrap().perceived_effort,
+                Some(effort)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_recording_or_gone_workout_has_no_perceived_effort_to_set() {
+        let (_dir, store) = store();
+        let header = header(None);
+        store.journal.begin(&header).await.unwrap();
+        let recording = CompletedWorkoutId(row_id(&store, &header).await);
+
+        for id in [recording, CompletedWorkoutId(999)] {
+            let error = store
+                .history
+                .set_perceived_effort(id, Some(PerceivedEffort::Easy))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, StoreError::CompletedWorkoutNotFound(_)),
+                "{error}"
+            );
         }
     }
 

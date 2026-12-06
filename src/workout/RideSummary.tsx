@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { DELETED_WORKOUT } from '@/calendar/calendar.models';
 import { errorMessage } from '@/errors';
 import { END_LABELS } from '@/history/history.models';
+import { PerceivedEffortPicker } from '@/history/PerceivedEffortPicker';
 import { RideStatsGrid } from '@/history/RideStats';
 import { useCompletedWorkoutOfRecording } from '@/history/useHistory';
 import { RideUpload } from '@/intervals/RideUpload';
@@ -11,8 +12,9 @@ import { formatDateTime, useDateFormat } from '@/profile';
 import { RecordingChart } from './RecordingChart';
 
 /**
- * The ride just ended: its stats and chart, as the calendar shows a ride, once its record is
- * saved. Done goes back to the workout, ready to ride again.
+ * The ride just ended: how hard it felt, asked of the rider, and its stats and chart, as the
+ * calendar shows a ride, once its record is saved. Done goes back to the workout, ready to ride
+ * again.
  */
 export const RideSummary = ({
   recordingId,
@@ -51,6 +53,7 @@ export const RideSummary = ({
             </Text>
             <RideUpload ride={ride} />
           </Stack>
+          <PerceivedEffortPicker ride={ride} />
           <RideStatsGrid ride={ride} />
           <RecordingChart series={ride.series} />
         </Stack>

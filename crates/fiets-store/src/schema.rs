@@ -130,6 +130,7 @@ CREATE TABLE completed_workouts (
   elapsed_ms INTEGER, paused_ms INTEGER,               -- summary columns: the list never decodes JSON
   format_version INTEGER,
   data TEXT,                                           -- versioned JSON: WorkoutRecord, NULL while recording
+  perceived_effort TEXT CHECK (perceived_effort IN ('easy','moderate','hard','very_hard')), -- the rider's, after the ride
   CHECK ((status = 'recording') = (data IS NULL))
 );
 CREATE INDEX completed_workouts_by_plan ON completed_workouts(planned_workout_id);
@@ -162,7 +163,8 @@ CREATE TABLE intervals_uploads (                       -- completed workouts for
   attempts INTEGER NOT NULL DEFAULT 0,
   next_attempt_at INTEGER NOT NULL,                    -- unix ms, while pending
   error TEXT,                                          -- the last attempt's
-  updated_at INTEGER NOT NULL                          -- unix ms
+  updated_at INTEGER NOT NULL,                         -- unix ms
+  effort_sent TEXT                                     -- the perceived_effort last sent as the activity's RPE
 );
 
 CREATE TABLE last_devices (                            -- reconnected when the app starts

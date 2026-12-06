@@ -30,7 +30,20 @@ export interface CompletedWorkoutSummary {
   plannedWorkoutId: number | null;
   /** Its upload to intervals.icu, null if it was never meant to go there */
   upload: RideUpload | null;
+  /** How hard the rider found it, null until they say */
+  perceivedEffort: PerceivedEffort | null;
 }
+
+/** `PerceivedEffortDto` in src-tauri/src/ipc/history.rs: how hard a ride felt to the rider */
+export type PerceivedEffort = 'easy' | 'moderate' | 'hard' | 'veryHard';
+
+/** The efforts the rider picks from, easiest first, with their labels and colors */
+export const PERCEIVED_EFFORTS: { value: PerceivedEffort; label: string; color: string }[] = [
+  { value: 'easy', label: 'Easy', color: 'green' },
+  { value: 'moderate', label: 'Moderate', color: 'yellow' },
+  { value: 'hard', label: 'Hard', color: 'orange' },
+  { value: 'veryHard', label: 'Very hard', color: 'red' },
+];
 
 /** `UploadDto` in src-tauri/src/ipc/history.rs: where a ride's upload to intervals.icu stands */
 export interface RideUpload {

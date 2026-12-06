@@ -38,8 +38,8 @@ in ERG mode, records every ride and keeps your plans in step with
 | 📅 **Calendar** | Plan workouts for a day, see planned workouts (with their power profile) and completed rides together by month or as a list, drag plans to another day, add notes, see what's done or missed. |
 | ⏱️ **Riding** | Power against target, interval and total time remaining, heart rate and cadence, a live chart, pause and resume, and an intensity bar that scales the whole workout up or down in 1 % steps (also with the arrow keys; Space pauses). |
 | 💾 **Rides aren't lost** | The ride is written to disk every second, and a ride interrupted by a crash or power cut is recovered the next time Fiets starts. |
-| 📈 **Ride history and stats** | Distance, average, maximum and normalized power, intensity factor, TSS, work in kJ, heart rate and cadence, with a chart of the ride. |
-| ☁️ **intervals.icu** (optional) | Uploads your rides as FIT activities and syncs planned workouts with your intervals.icu calendar in both directions. |
+| 📈 **Ride history and stats** | Distance, average, maximum and normalized power, intensity factor, TSS, work in kJ, heart rate and cadence, with a chart of the ride. After each ride you say how hard it felt (easy, moderate, hard, very hard). |
+| ☁️ **intervals.icu** (optional) | Uploads your rides as FIT activities (with how hard they felt as their RPE) and syncs planned workouts with your intervals.icu calendar in both directions. |
 | 🌗 **Light and dark mode** | Follows the system, or switch it in the sidebar. |
 
 Control is **ERG mode only**: the trainer must accept power targets. Between targets (free

@@ -1,10 +1,12 @@
-//! Uploading the queued rides to intervals.icu as FIT files, each once.
+//! Uploading the queued rides to intervals.icu as FIT files, each once, and then how hard the
+//! rider found them.
 
 use std::time::Duration;
 
 use fiets_intervals::api::{ActivityUpload, EventId, IntervalsApi};
 use fiets_intervals::error::IntervalsError;
 use fiets_store::intervals::IntervalsLinks;
+use fiets_store::workout_history::PerceivedEffort;
 use fiets_workout::fit::encode_activity;
 
 use super::SyncError;
@@ -72,6 +74,42 @@ pub async fn upload_due(
         }
     }
     Ok(changed)
+}
+
+/**
+ * Sends the perceived effort of the uploaded rides whose activity doesn't have it yet, as the
+ * activity's RPE. A rating intervals.icu refuses (the activity was deleted there) isn't sent
+ * again until the rider changes it; one that fails for now is tried at the next round. Stops at
+ * the first error that would fail the others too and returns it.
+ */
+pub async fn send_efforts(api: &dyn IntervalsApi, links: &IntervalsLinks) -> Result<(), SyncError> {
+    for due in links.due_efforts(BATCH).await? {
+        let sent = api.set_activity_rpe(&due.activity_id, rpe(due.effort));
+        match sent.await {
+            Ok(()) => {
+                log::info!(target: LOGGER_TARGET, "Sent ride {}'s effort, {:?}", due.id.0, due.effort);
+            }
+            Err(e @ (IntervalsError::Unauthorized | IntervalsError::Forbidden(_))) => {
+                return Err(e.into());
+            }
+            Err(e) if e.is_transient() => return Err(e.into()),
+            Err(e) => {
+                log::warn!(target: LOGGER_TARGET, "intervals.icu refused ride {}'s effort: {e}", due.id.0);
+            }
+        }
+        links.set_effort_sent(due.id, due.effort).await?;
+    }
+    Ok(())
+}
+
+/** A perceived effort on intervals.icu's RPE scale, at the step its own label names */
+fn rpe(effort: PerceivedEffort) -> u8 {
+    match effort {
+        PerceivedEffort::Easy => 2,
+        PerceivedEffort::Moderate => 3,
+        PerceivedEffort::Hard => 5,
+        PerceivedEffort::VeryHard => 7,
+    }
 }
 
 /** ms until the next attempt after `attempts` failed ones; a rate limit's own wait if longer */
@@ -153,6 +191,77 @@ mod tests {
         upload_due(&fake, &store.intervals, now() + 120_000).await.unwrap();
         assert_eq!(status(&store).await, UploadStatus::Failed);
         assert!(fake.uploads().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_rating_is_sent_once_the_ride_is_uploaded_and_again_when_it_changes() {
+        let (_dir, store, fake) = setup();
+        store.intervals.connect("i1", None).await.unwrap();
+        ride(&store).await;
+        let id = store.history.list().await.unwrap()[0].id;
+        let rate = |effort| {
+            let history = store.history.clone();
+            async move {
+                history
+                    .set_perceived_effort(id, Some(effort))
+                    .await
+                    .unwrap()
+            }
+        };
+        rate(PerceivedEffort::Hard).await;
+
+        send_efforts(&fake, &store.intervals).await.unwrap();
+        assert!(fake.rpes().is_empty(), "not uploaded yet");
+        upload_due(&fake, &store.intervals, now()).await.unwrap();
+        send_efforts(&fake, &store.intervals).await.unwrap();
+        send_efforts(&fake, &store.intervals).await.unwrap();
+        rate(PerceivedEffort::VeryHard).await;
+        send_efforts(&fake, &store.intervals).await.unwrap();
+
+        assert_eq!(fake.rpes(), [("i1".to_owned(), 5), ("i1".to_owned(), 7)]);
+    }
+
+    #[tokio::test]
+    async fn a_rating_that_fails_for_now_is_sent_again_and_a_refused_one_is_not() {
+        let (_dir, store, fake) = setup();
+        store.intervals.connect("i1", None).await.unwrap();
+        ride(&store).await;
+        upload_due(&fake, &store.intervals, now()).await.unwrap();
+        let id = store.history.list().await.unwrap()[0].id;
+        store
+            .history
+            .set_perceived_effort(id, Some(PerceivedEffort::Easy))
+            .await
+            .unwrap();
+
+        fake.fail_next(IntervalsError::Network("offline".into()));
+        assert!(send_efforts(&fake, &store.intervals).await.is_err());
+        fake.fail_next(IntervalsError::Http {
+            status: 404,
+            message: "Activity not found".into(),
+        });
+        send_efforts(&fake, &store.intervals).await.unwrap();
+        send_efforts(&fake, &store.intervals).await.unwrap();
+
+        let calls = fake.calls();
+        assert_eq!(
+            calls.iter().filter(|call| call.starts_with("rpe")).count(),
+            2,
+            "tried again after the network failed, not after the refusal"
+        );
+    }
+
+    #[test]
+    fn the_efforts_are_on_intervals_icu_s_scale_in_order() {
+        let rpes = [
+            PerceivedEffort::Easy,
+            PerceivedEffort::Moderate,
+            PerceivedEffort::Hard,
+            PerceivedEffort::VeryHard,
+        ]
+        .map(rpe);
+
+        assert_eq!(rpes, [2, 3, 5, 7]);
     }
 
     fn setup() -> (tempfile::TempDir, Store, FakeIntervals) {

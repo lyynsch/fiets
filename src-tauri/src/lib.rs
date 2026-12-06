@@ -50,7 +50,7 @@ use commands::{
     },
     history::{
         delete_completed_workout, find_completed_workout, get_completed_workout,
-        list_completed_workouts, take_recovered_rides,
+        list_completed_workouts, set_perceived_effort, take_recovered_rides,
     },
     library::{
         copy_workout_to_library, create_workout, delete_workout, get_workout, import_workout,
@@ -267,6 +267,7 @@ pub(crate) fn build_app<R: Runtime>(
             list_completed_workouts,
             get_completed_workout,
             find_completed_workout,
+            set_perceived_effort,
             delete_completed_workout,
             take_recovered_rides,
             get_intervals_status,

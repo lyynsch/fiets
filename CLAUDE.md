@@ -93,7 +93,8 @@ src-tauri/src/
                    30 min and soon after a plan or library change or a ride's end;
                    plan_sync.rs (sync_plans: deletes, list, reconcile, run the actions;
                    LocalDays: unix ms <-> the rider's day), uploads.rs (upload_due: queue, FIT,
-                   retry with backoff); Tauri-free, tested against FakeIntervals),
+                   retry with backoff; send_efforts: a rated ride's RPE, Easy 2 to Very hard 7);
+                   Tauri-free, tested against FakeIntervals),
                    pending_errors.rs (PendingAppErrors: the APP_ERRORs held until the
                    frontend listens and takes them), recovered_rides.rs (RecoveredRides: how
                    many rides the startup's recovery brought back, taken once), reconnects.rs (Reconnects: the reconnect
@@ -114,7 +115,7 @@ src-tauri/src/
                    (import/create/update/list/get/rename/select/delete_workout,
                    copy_workout_to_library: a plan's own workout from intervals.icu), plan.rs (plan_workout,
                    list/reschedule/delete/select_planned_workout, set_planned_workout_note),
-                   history.rs (list/get/find/delete_completed_workout; find: by a live
+                   history.rs (list/get/find/delete_completed_workout, set_perceived_effort; find: by a live
                    recording's id, None until it is saved; take_recovered_rides: waits for
                    the recovery, the count once), profile.rs
                    (get/save_user_profile), intervals.rs (get_intervals_status,
@@ -135,7 +136,8 @@ src-tauri/src/
                    point), library.rs (WorkoutSummary with durationMs, category and tags, WorkoutDetail, SelectedWorkout from the
                    Selection, with the plan id), plan.rs
                    (PlannedWorkoutDto with its rides and whether its workout is in the library), history.rs
-                   (CompletedWorkoutSummary with the workout and plan ids, Detail with
+                   (CompletedWorkoutSummary with the workout and plan ids and the
+                   PerceivedEffortDto (also an argument), Detail with
                    RideStatsDto and the series as in the live recording),
                    profile.rs (UserProfile with the weight in kg, the date format and the weight unit),
                    intervals.rs (IntervalsStatusDto); a ride's UploadDto in history.rs and a
@@ -191,7 +193,7 @@ crates/
                    HeartRateService (heart_rate_service.rs, on a GattLink like the FMS);
                    testing.rs fakes (feature `testing`)
   fiets-intervals/ api.rs (IntervalsApi: list/get/create/update/delete planned events, upload an
-                   activity, revoke; PlannedEvent with its .zwo, EventChanges, fingerprint),
+                   activity, set its RPE, revoke; PlannedEvent with its .zwo, EventChanges, fingerprint),
                    client.rs (IntervalsClient over HTTPS, the only code that knows intervals.icu's
                    JSON), oauth.rs (SignIn: PKCE, the authorize URL, a 127.0.0.1 listener for the
                    browser's answer, the code exchange), sync.rs (reconcile: plans and events ->
@@ -263,11 +265,13 @@ crates/
                    athlete unlinks everything), each plan's event and what they last agreed on
                    (synced_*), pull (an event into a plan, its workout plan_only: outside the
                    library), the events of plans deleted in Fiets, the upload queue
-                   (intervals_uploads: queue_new_rides since connecting, due, retry, failed)),
+                   (intervals_uploads: queue_new_rides since connecting, due, retry, failed;
+                   due_efforts: uploaded rides rated since the RPE last sent, effort_sent)),
                    workout_history.rs (WorkoutHistory: the history's read model: list and
                    list_between a time range (from the columns and the library workout's
-                   name, latest first), get, find, delete (never a recording one); RideLinks:
-                   the workout and plan ids),
+                   name, latest first), get, find, delete (never a recording one),
+                   set_perceived_effort (easy/moderate/hard/very hard, the rider's, a column);
+                   RideLinks: the workout and plan ids),
                    recording_journal.rs (WorkoutJournal: the RecordingJournal, begin/append/
                    finish, each repeatable, Background retries), recovery.rs (Recovery:
                    recover (earlier runs' recordings -> recovered, with RecordBuilder); as
@@ -321,7 +325,7 @@ src/
                    (Resume, Stop), IntensityBar at the bottom in 1 % steps
                    (useIntensity over intensitySender: sent after a pause in the taps, one
                    request at a time), ↑/↓ and Space (useRideKeys); ride.models.ts, tested
-                   with Vitest), RideSummary (the ride once saved, until Done). The workout
+                   with Vitest), RideSummary (the ride once saved, how hard it felt asked, until Done). The workout
                    library's hooks (useWorkoutLibrary, useSelectedWorkout), WorkoutProfile
                    (power over time by zone), WorkoutChart (the same with axes, in % of FTP for
                    the editor and in watts, with the ride over it, on the ride screen), BlockList (blocks
@@ -333,7 +337,9 @@ src/
                    done/missed/planned, worked out from the rides and today. Ride on a plan is
                    /workout?plan=<id>, which WorkoutPage selects
   history/         the completed workouts' data (useHistory hooks, for a time range;
-                   useCompletedWorkoutOfRecording for the summary), RideStatsGrid (a ride's
+                   useCompletedWorkoutOfRecording for the summary), PerceivedEffortPicker (how
+                   hard a ride felt, saved at once, picked again to clear; in the summary and
+                   the calendar's ride), RideStatsGrid (a ride's
                    numbers in cards by group (rideStats.models.ts), in the calendar and the
                    summary), useRecoveredRidesNotice (App.tsx: a toast once at startup for
                    the rides recovered, recoveredRidesNotice in history.models.ts). Ride again is

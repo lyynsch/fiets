@@ -12,7 +12,7 @@ use crate::database::{unix_ms_now, Database};
 use crate::error::StoreError;
 use crate::planned_workouts::{remove_unused_plan_workouts, PlannedWorkoutId};
 use crate::retry::RetryPolicy;
-use crate::workout_history::{CompletedWorkoutId, UploadStatus};
+use crate::workout_history::{CompletedWorkoutId, PerceivedEffort, UploadStatus};
 use crate::workout_library::WorkoutId;
 
 /**
@@ -102,6 +102,18 @@ pub struct DueUpload {
     pub record: Result<WorkoutRecord, String>,
     /** The attempts before this one */
     pub attempts: u32,
+}
+
+/**
+ * An uploaded ride whose perceived effort intervals.icu doesn't have yet: rated after the
+ * upload, or rated again since.
+ */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueEffort {
+    pub id: CompletedWorkoutId,
+    /** intervals.icu's activity */
+    pub activity_id: String,
+    pub effort: PerceivedEffort,
 }
 
 impl IntervalsLinks {
@@ -467,6 +479,65 @@ impl IntervalsLinks {
                         due
                     })
                     .collect())
+            })
+            .await
+    }
+
+    /**
+     * The uploaded rides whose perceived effort intervals.icu doesn't have yet, at most
+     * `limit`. A rating cleared in Fiets isn't one: intervals.icu keeps the last one sent.
+     */
+    pub async fn due_efforts(&self, limit: u32) -> Result<Vec<DueEffort>, StoreError> {
+        self.database
+            .read(RetryPolicy::Background, move |tx| {
+                let mut statement = tx.prepare(
+                    "SELECT c.id, u.activity_id, c.perceived_effort
+                     FROM intervals_uploads u
+                     JOIN completed_workouts c ON c.id = u.completed_workout_id
+                     WHERE u.status = 'uploaded' AND u.activity_id IS NOT NULL
+                       AND c.perceived_effort IS NOT NULL
+                       AND c.perceived_effort IS NOT u.effort_sent
+                     ORDER BY c.id LIMIT ?1",
+                )?;
+                let rows = statement
+                    .query_map([limit], |row| {
+                        Ok((
+                            CompletedWorkoutId(row.get(0)?),
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows
+                    .into_iter()
+                    .filter_map(|(id, activity_id, effort)| {
+                        Some(DueEffort {
+                            id,
+                            activity_id,
+                            effort: PerceivedEffort::from_column(&effort)?,
+                        })
+                    })
+                    .collect())
+            })
+            .await
+    }
+
+    /**
+     * intervals.icu has `effort` for the ride now, or won't take it: it isn't due again until
+     * the rider rates the ride otherwise.
+     */
+    pub async fn set_effort_sent(
+        &self,
+        id: CompletedWorkoutId,
+        effort: PerceivedEffort,
+    ) -> Result<(), StoreError> {
+        self.database
+            .write(RetryPolicy::Background, move |tx| {
+                tx.execute(
+                    "UPDATE intervals_uploads SET effort_sent = ?1 WHERE completed_workout_id = ?2",
+                    params![effort.column(), id.0],
+                )?;
+                Ok(())
             })
             .await
     }
@@ -852,6 +923,64 @@ mod tests {
             }),
             "asking again doesn't upload it twice"
         );
+    }
+
+    #[tokio::test]
+    async fn an_uploaded_ride_s_effort_is_due_until_sent_and_again_once_changed() {
+        let (_dir, store) = store();
+        let rated = completed(&store, header(None), RecordEnd::Finished).await;
+        let unrated = completed(&store, header(None), RecordEnd::Finished).await;
+        let not_uploaded = completed(&store, header(None), RecordEnd::Finished).await;
+        for ride in [rated, unrated, not_uploaded] {
+            store.intervals.request_upload(ride).await.unwrap();
+        }
+        for ride in [rated, unrated] {
+            store
+                .intervals
+                .set_uploaded(ride, Some(format!("i{}", ride.0)))
+                .await
+                .unwrap();
+        }
+        for ride in [rated, not_uploaded] {
+            store
+                .history
+                .set_perceived_effort(ride, Some(PerceivedEffort::Hard))
+                .await
+                .unwrap();
+        }
+        let due = || async { store.intervals.due_efforts(10).await.unwrap() };
+
+        assert_eq!(
+            due().await,
+            [DueEffort {
+                id: rated,
+                activity_id: format!("i{}", rated.0),
+                effort: PerceivedEffort::Hard,
+            }]
+        );
+        store
+            .intervals
+            .set_effort_sent(rated, PerceivedEffort::Hard)
+            .await
+            .unwrap();
+        assert!(due().await.is_empty(), "sent");
+
+        store
+            .history
+            .set_perceived_effort(rated, Some(PerceivedEffort::Easy))
+            .await
+            .unwrap();
+        let changed = due().await;
+        store
+            .history
+            .set_perceived_effort(rated, None)
+            .await
+            .unwrap();
+        let cleared = due().await;
+
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].effort, PerceivedEffort::Easy);
+        assert!(cleared.is_empty(), "a cleared rating isn't sent");
     }
 
     #[tokio::test]

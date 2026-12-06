@@ -23,7 +23,7 @@ use fiets_store::intervals::IntervalsLinks;
 use fiets_store::workout_history::CompletedWorkoutId;
 
 use plan_sync::{sync_plans, LocalDays};
-use uploads::upload_due;
+use uploads::{send_efforts, upload_due};
 use vault::{TokenVault, VaultError};
 
 const LOGGER_TARGET: &str = "Intervals";
@@ -270,7 +270,7 @@ impl IntervalsService {
         self.inner.wake.notify_one();
     }
 
-    /** Looks at the upload queue soon: a ride was saved */
+    /** Looks at the upload queue soon: a ride was saved, or rated */
     pub fn rides_changed(&self) {
         self.inner.wake.notify_one();
     }
@@ -374,6 +374,11 @@ impl IntervalsService {
         match upload_due(api.as_ref(), &self.inner.links, now).await {
             Ok(queued_or_uploaded) => changed |= queued_or_uploaded,
             Err(e) => error = Some(e),
+        }
+        if error.is_none() {
+            if let Err(e) = send_efforts(api.as_ref(), &self.inner.links).await {
+                error = Some(e);
+            }
         }
         if plans {
             let days = LocalDays::new(Local);

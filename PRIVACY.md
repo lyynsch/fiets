@@ -1,6 +1,6 @@
 # Fiets – Privacy Policy
 
-_Last updated: 5 December 2026_
+_Last updated: 6 December 2026_
 
 Fiets is a desktop app that controls smart bike trainers and heart rate monitors over
 Bluetooth. It runs on your computer and has no server of its own: the developer receives none
@@ -11,7 +11,8 @@ of your data.
 Everything stays on your computer, in the app's data folder:
 
 - your profile (name, weight, FTP, display settings),
-- your workouts, planned workouts and completed rides (power, cadence, speed, heart rate),
+- your workouts, planned workouts and completed rides (power, cadence, speed, heart rate, and
+  how hard you said a ride felt),
 - the Bluetooth devices you last connected, to connect them again at startup.
 
 If you connect intervals.icu, its access token is kept in your operating system's keychain. On
@@ -28,7 +29,9 @@ Only if you choose to connect your intervals.icu account, Fiets:
 - reads and writes the planned workouts in your intervals.icu calendar (name, date and the
   workout), to keep them in step with Fiets' calendar,
 - uploads the rides you do from then on as activities (a FIT file with power, cadence, speed,
-  heart rate, the workout's name and your FTP).
+  heart rate, the workout's name and your FTP),
+- sets how hard you said an uploaded ride felt as that activity's perceived exertion (RPE),
+  and again when you change it.
 
 It asks only for the `ACTIVITY:WRITE` and `CALENDAR:WRITE` permissions. What intervals.icu does
 with the data is covered by its own privacy policy: https://intervals.icu/privacy-policy/
