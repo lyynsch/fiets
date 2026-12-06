@@ -1,6 +1,6 @@
 [package]
 name = "fiets"
-version = "0.0.0"
+version = "0.1.0"
 description = "Controls smart bike trainers over Bluetooth and runs structured workouts"
 authors.workspace = true
 license.workspace = true

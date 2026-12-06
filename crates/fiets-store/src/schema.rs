@@ -10,9 +10,8 @@ const LOGGER_TARGET: &str = "Schema";
 pub(crate) const APPLICATION_ID: i32 = 0x4645_5453;
 
 /**
- * The schema version `SCHEMA` creates, in `user_version` in the file header. Fiets isn't
- * released yet, so `SCHEMA` is edited in place. From the first release on it is frozen, and a
- * change is a migration from this version to the next.
+ * The schema version `SCHEMA` creates, in `user_version` in the file header. Released with
+ * v0.1.0, so `SCHEMA` is frozen: a change is a migration from this version to the next.
  */
 pub(crate) const SCHEMA_VERSION: u32 = 1;
 
@@ -72,7 +71,7 @@ pub(crate) fn user_version(connection: &Connection) -> Result<u32, StoreError> {
     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
 }
 
-/** Edited in place until the first release, frozen from then on. */
+/** Released (v0.1.0): never edited. A change is a migration to the next version. */
 const SCHEMA: &str = "
 CREATE TABLE user_profile (
   id INTEGER PRIMARY KEY CHECK (id = 1),               -- one rider for now

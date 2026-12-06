@@ -91,15 +91,16 @@ paths:
 - A write op may run more than once (a commit that failed with an I/O error may have gone
   through), so make it idempotent: `ON CONFLICT ... DO NOTHING`, an insert-or-update, an
   `UPDATE` of one row.
-- Fiets isn't released yet, so there are no migrations: `schema.rs` creates the one schema
-  version, which is changed in place, with the fixture `tests/fixtures/fiets.v1.db` rebuilt to
-  match. From the first release on a released schema is never edited: a change is a migration
-  with the next version, tested from a fixture database of every older version
-  (`tests/fixtures/fiets.v<N>.db`, opened in `lib.rs`'s tests).
+- Fiets has been released (v0.1.0 shipped schema version 1), so riders have databases to
+  keep: a released schema is never edited, and neither is the fixture
+  `tests/fixtures/fiets.v1.db`. A change is a migration to the next version (hand-written, one
+  transaction, a backup copy of the file first), tested from a fixture database of every older
+  version (`tests/fixtures/fiets.v<N>.db`, opened in `lib.rs`'s tests). There is no migration
+  code yet: the first schema change adds it.
 - A stored format is a frozen `mod vN` storage DTO in `codec/`, separate from the domain type:
   every field and variant has an explicit `rename` (not the Rust name, not camelCase), and
-  structs use `deny_unknown_fields`. A released `vN` is never edited (until the first release
-  the `v1`s change in place, with their golden files). A change is a new version
+  structs use `deny_unknown_fields`. A released `vN` is never edited: the `v1`s and their
+  golden files are released. A change is a new version
   that the previous one converts into on read; rows aren't rewritten in bulk. Each version has
   a golden file in `tests/fixtures/` that must keep decoding.
 - The database lives in the app data folder, which the bundle identifier (`dev.fiets` in

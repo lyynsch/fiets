@@ -82,12 +82,16 @@ On a phone, the sidebar becomes a bottom bar:
 - A computer or an Android phone (Android 7.0 or newer) with Bluetooth Low Energy.
 - Fiets is developed on **Linux**. It is built on cross-platform libraries and should run on
   macOS and Windows, but neither has been tested yet. **Android** is in progress: it has run
-  on a Pixel 9a, where it finds and connects a trainer and a heart rate monitor; build the
-  APK as described in [Debugging on Android](#debugging-on-android). iOS is planned.
+  on a Pixel 9a, where it finds and connects a trainer and a heart rate monitor. iOS is planned.
+
+## Download
+
+[Releases](https://github.com/lyynsch/fiets/releases) have Linux packages (`.deb`, `.rpm` and an
+`.AppImage`) and an Android APK for 64-bit ARM phones (install it from the phone's browser or
+with `adb install`; Android asks you to allow installing from that source). For any other
+platform, build Fiets yourself.
 
 ## Building from source
-
-Since there are no releases yet, you need to build Fiets yourself.
 
 ### Prerequisites
 
