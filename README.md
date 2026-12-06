@@ -10,9 +10,13 @@ Fiets connects to your trainer and heart rate monitor over Bluetooth, rides stru
 in ERG mode, records every ride and keeps your plans in step with
 [intervals.icu](https://intervals.icu). No account, no server, no tracking.
 
+**[⬇ Download the latest release](https://github.com/lyynsch/fiets/releases/latest)** for Linux
+(.deb, .rpm, .AppImage) or Android (APK)
+
+[![Release](https://img.shields.io/github/v/release/lyynsch/fiets)](https://github.com/lyynsch/fiets/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-Linux%20%C2%B7%20Android-lightgrey)
-![Status](https://img.shields.io/badge/status-early%20%26%20unreleased-orange)
+![Status](https://img.shields.io/badge/status-early-orange)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://v2.tauri.app)
 [![Rust](https://img.shields.io/badge/Rust-1.89+-000000?logo=rust)](https://rustup.rs)
 
@@ -21,9 +25,8 @@ in ERG mode, records every ride and keeps your plans in step with
 </div>
 
 > [!WARNING]
-> **Early and unreleased.** Fiets is under active development and there are no releases or
-> installers yet. The Bluetooth code follows the specifications and is tested against
-> simulated devices. It has connected to a real trainer and heart rate strap (on Android), but
+> **Early.** Fiets is under active development, and v0.1.0 is its first release. The
+> Bluetooth code follows the specifications and is tested against simulated devices. It has connected to a real trainer and heart rate strap (on Android), but
 > a whole ride on real hardware hasn't been checked yet. Expect rough edges, and see
 > [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
 
