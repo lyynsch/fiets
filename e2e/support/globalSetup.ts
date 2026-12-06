@@ -6,7 +6,7 @@ import { ROOT } from './backend';
  * working tree. Cargo does nothing when it is up to date.
  */
 export default function globalSetup(): void {
-  execFileSync('cargo', ['build', '-p', 'fiets', '--bin', 'fiets-e2e', '--features', 'e2e'], {
+  execFileSync('cargo', ['build', '-p', 'fiets', '--example', 'fiets-e2e', '--features', 'e2e'], {
     cwd: ROOT,
     stdio: 'inherit',
   });

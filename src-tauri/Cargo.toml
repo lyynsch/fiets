@@ -6,8 +6,6 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 edition = "2021"
-# The app; `fiets-e2e` is the second binary.
-default-run = "fiets"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [build-dependencies]
@@ -94,9 +92,10 @@ e2e = ["tauri/test", "dep:tiny_http", "dep:env_logger"]
 name = "fiets"
 path = "src/main.rs"
 
-[[bin]]
+# The e2e server is an example, not a second binary: the bundler would package every binary
+# into the installers, and this one doesn't exist in a release build.
+[[example]]
 name = "fiets-e2e"
-path = "src/bin/fiets-e2e.rs"
 required-features = ["e2e"]
 
 [lib]
