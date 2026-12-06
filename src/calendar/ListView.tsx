@@ -3,11 +3,13 @@ import { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { startOfDay } from '@/plan/plan.models';
 import { formatDayWithWeekday, useDateFormat } from '@/profile';
+import { StoredWorkoutProfile } from '@/workout/WorkoutProfile';
 import {
   CalendarEntry,
   EntrySelection,
   entryName,
   entryStatus,
+  entryWorkoutId,
   formatDuration,
 } from './calendar.models';
 import { StatusBadge, StatusIcon } from './EntryStatus';
@@ -21,7 +23,10 @@ interface ListViewProps {
   isLoading: boolean;
 }
 
-/** The entries from today outwards: what's coming up, today, and what's been, the latest first. */
+/**
+ * The entries from today outwards: what's coming up, today, and what's been, the latest first;
+ * each with its workout's power profile.
+ */
 export const ListView = ({ today, entries, onSelect, onShowEarlier, isLoading }: ListViewProps) => {
   const tomorrow = startOfDay(new Date(today), 1);
   const upcoming = entries.filter((entry) => entry.at >= tomorrow);
@@ -85,6 +90,7 @@ const EntryRow = ({ entry, onSelect }: { entry: CalendarEntry; onSelect: () => v
   const navigate = useNavigate();
   const dateFormat = useDateFormat();
   const status = entryStatus(entry);
+  const workoutId = entryWorkoutId(entry);
   const canRide = entry.kind === 'plan' && entry.status !== 'done' && entry.plan.workoutId !== null;
 
   return (
@@ -120,9 +126,24 @@ const EntryRow = ({ entry, onSelect }: { entry: CalendarEntry; onSelect: () => v
               {entryDetail(entry)}
             </Text>
           </Flex>
+          {/* Under the workout in a narrow window, beside it otherwise. */}
+          {workoutId !== null && (
+            <StoredWorkoutProfile
+              workoutId={workoutId}
+              width={{ base: 'full', md: '10rem' }}
+              height={{ base: 5, md: 6 }}
+              flexShrink={0}
+              borderRadius="xs"
+              overflow="hidden"
+              aria-hidden
+            />
+          )}
         </Flex>
       </Button>
-      <StatusBadge status={status} />
+      {/* As wide as the widest badge, so the profiles line up. */}
+      <Box width="4.25rem" flexShrink={0}>
+        <StatusBadge status={status} />
+      </Box>
       <Box width="4.5rem">
         {canRide && (
           <Button size="sm" variant="outline" onClick={() => navigate(`/workout?plan=${entry.id}`)}>

@@ -290,12 +290,14 @@ src/
                    every page's root, so they all look alike)
   calendar/        CalendarPage: the plans and the rides together (calendarEntries: a ride
                    ridden for a plan shown is shown with it), as MonthView (weeks Mon-Sun, time
-                   ridden per week) or ListView (upcoming, today, past; show earlier), the
+                   ridden per week; each entry with its workout's power profile, a plan not yet
+                   ridden dragged to today or a later day (@dnd-kit), its time of day kept,
+                   shown there before the reload) or ListView (upcoming, today, past; show earlier; the profiles too), the
                    view remembered, the list in a narrow window; EntryDrawer: a plan (ride,
                    move, note, delete, copy its own workout from intervals.icu to the library) or a ride (stats, chart, ride again, delete);
                    PlanDialog: plan a library workout for a day
   library/         LibraryPage: the library's workouts as cards or a list (name, category, tags,
-                   duration, power profile; LibraryFilterBar: search by name, filters by category,
+                   duration, power profile (StoredWorkoutProfile: loaded by id, as in the calendar); LibraryFilterBar: search by name, filters by category,
                    duration and tags, group by category, library.models.ts; new, import; ?workout=<id> opens one); WorkoutDrawer: a workout's
                    blocks (ride, plan, edit, rename, delete); editor/: WorkoutEditorPage
                    (/library/new, /library/:id/edit: name, category, tags, blocks and repeat

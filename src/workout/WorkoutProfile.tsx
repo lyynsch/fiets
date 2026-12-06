@@ -1,6 +1,7 @@
-import { Box, BoxProps } from '@chakra-ui/react';
+import { Box, BoxProps, Skeleton } from '@chakra-ui/react';
 import { useMemo } from 'react';
-import { WorkoutBlock } from './workoutBlocks.models';
+import { useWorkout } from './useWorkoutLibrary';
+import { WorkoutBlock, asWorkoutBlock } from './workoutBlocks.models';
 import { profileShapes, zoneColor, tokenVar } from './workoutProfile.models';
 
 interface WorkoutProfileProps extends Omit<BoxProps, 'children'> {
@@ -27,7 +28,8 @@ export const WorkoutProfile = ({ blocks, ...boxProps }: WorkoutProfileProps) => 
           height="100%"
           viewBox={`0 0 ${totalMs} ${top}`}
           preserveAspectRatio="none"
-          style={{ display: 'block' }}>
+          // Inline, as a button sizes the icons in it to 1em.
+          style={{ display: 'block', width: '100%', height: '100%' }}>
           {shapes.map((shape, i) => {
             const [x0, x1] = [shape.startMs, shape.startMs + shape.durationMs];
             const color = shape.free
@@ -48,4 +50,21 @@ export const WorkoutProfile = ({ blocks, ...boxProps }: WorkoutProfileProps) => 
       )}
     </Box>
   );
+};
+
+/**
+ * A stored workout's power profile, loaded on its own (`get_workout`): the library's list and the
+ * calendar's entries have no blocks. A plan's own workout from intervals.icu loads the same way.
+ */
+export const StoredWorkoutProfile = ({
+  workoutId,
+  ...boxProps
+}: { workoutId: number } & Omit<WorkoutProfileProps, 'blocks'>) => {
+  const workout = useWorkout(workoutId);
+  const blocks = useMemo(() => workout.data?.blocks.map(asWorkoutBlock), [workout.data]);
+  if (workout.isPending) {
+    return <Skeleton {...boxProps} />;
+  }
+  // A workout that can't be read still has its name and duration; it just has no profile.
+  return blocks ? <WorkoutProfile blocks={blocks} {...boxProps} /> : <Box {...boxProps} />;
 };
