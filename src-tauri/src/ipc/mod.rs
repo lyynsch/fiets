@@ -13,4 +13,5 @@ pub mod plan;
 pub mod profile;
 pub mod recording;
 pub mod ride;
+pub mod sync;
 pub mod workout;

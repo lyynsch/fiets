@@ -33,10 +33,15 @@ pub const RECONNECT_STATUS: &str = "reconnect_status";
  * changed the plans or the rides' uploads (a new `revision`). Payload: `IntervalsStatus`.
  */
 pub const INTERVALS_STATUS: &str = "intervals_status";
+/**
+ * Syncing with the rider's other devices changed: on or off, syncing, an error, or a round that
+ * wrote another device's changes here (a new `revision`). Payload: `SyncStatus`.
+ */
+pub const SYNC_STATUS: &str = "sync_status";
 
 /** Every event, for what forwards them all (the e2e server, `e2e.rs`) */
 #[cfg(feature = "e2e")]
-pub const ALL: [&str; 9] = [
+pub const ALL: [&str; 10] = [
     RIDE_DATA,
     HEART_RATE,
     DEVICES_UPDATED,
@@ -46,4 +51,5 @@ pub const ALL: [&str; 9] = [
     BLUETOOTH_STATUS,
     RECONNECT_STATUS,
     INTERVALS_STATUS,
+    SYNC_STATUS,
 ];

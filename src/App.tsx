@@ -6,6 +6,7 @@ import { useFollowDevices } from '@/device';
 import { AppError, errorMessage } from '@/errors';
 import { useRecoveredRidesNotice } from '@/history';
 import { useFollowIntervals } from '@/intervals';
+import { useFollowSync } from '@/sync';
 import { AppShell } from '@/layout';
 
 const showBackgroundError = (error: AppError) => {
@@ -22,6 +23,7 @@ const App = () => {
   useFollowDevices();
   // INTERVALS_STATUS says when a sync changed the plans or the rides, whatever page is open.
   useFollowIntervals();
+  useFollowSync();
   // The rides an earlier run was still recording or saving when it closed.
   useRecoveredRidesNotice();
 

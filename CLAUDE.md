@@ -8,7 +8,7 @@ UI, and runs structured workouts (imported from Zwift `.zwo` XML, see `assets/wo
 setting target power block by block. Connected to **intervals.icu** (OAuth), it uploads the
 rides and keeps the planned workouts in step with its calendar, both ways.
 
-- Backend: Rust in `src-tauri/` (the Tauri app) and four Tauri-free crates in `crates/`:
+- Backend: Rust in `src-tauri/` (the Tauri app) and five Tauri-free crates in `crates/`:
   `fiets-ftms` (FTMS and Heart Rate Service over `btleplug`), `fiets-workout` (`roxmltree` parser, plan,
   runner), `fiets-store` (the local SQLite database over `rusqlite`, see the Database
   section of `docs/ARCHITECTURE.md`) and `fiets-intervals` (intervals.icu over `reqwest`: OAuth,
@@ -24,13 +24,15 @@ rides and keeps the planned workouts in step with its calendar, both ways.
 ## Commands
 
 Run everything from the repo root. The root `Cargo.toml` is a workspace (`src-tauri`,
-`crates/fiets-ftms`, `crates/fiets-intervals`, `crates/fiets-store`, `crates/fiets-workout`) that also holds the shared clippy
+`crates/fiets-cloud`, `crates/fiets-ftms`, `crates/fiets-intervals`, `crates/fiets-store`, `crates/fiets-workout`) that also holds the shared clippy
 lints and the profiles (keep `panic = "unwind"`), so `target/` and `clippy.toml` live at the root.
-`cargo test -p fiets-ftms`, `-p fiets-intervals`, `-p fiets-store` or `-p fiets-workout` builds and
+`cargo test -p fiets-cloud`, `-p fiets-ftms`, `-p fiets-intervals`, `-p fiets-store` or `-p fiets-workout` builds and
 tests that crate without Tauri. Connecting to intervals.icu needs Fiets's OAuth client id at build
 time: `INTERVALS_CLIENT_ID` in the gitignored `.env` (read by `src-tauri/build.rs`) or
 `FIETS_INTERVALS_CLIENT_ID=<id> npm run tauri dev`, which wins (without it the profile says the build
-can't connect).
+can't connect). Syncing through Dropbox, Google Drive or OneDrive needs
+`DROPBOX_CLIENT_ID`, `GOOGLE_CLIENT_ID` (+ `GOOGLE_CLIENT_SECRET`) and `ONEDRIVE_CLIENT_ID` the same
+way (`FIETS_<NAME>` in the environment); without one that storage isn't offered.
 
 | Task | Command |
 |---|---|
@@ -50,7 +52,7 @@ unit tests and build, `devtools/verify_backend.sh` and the e2e tests on Ubuntu; 
 script in step rather than repeating the script's steps in the workflow. A pushed `v*` tag runs
 `.github/workflows/release.yml`: a draft GitHub release with the Linux bundles (.deb, .rpm,
 .AppImage) and a signed arm64 APK, built with the repository secrets
-`FIETS_INTERVALS_CLIENT_ID` and `ANDROID_KEYSTORE_BASE64`/`_PASSWORD` (the APK's signing key,
+`FIETS_INTERVALS_CLIENT_ID` (and the storages' `FIETS_*_CLIENT_ID`/`_SECRET`, optional) and `ANDROID_KEYSTORE_BASE64`/`_PASSWORD` (the APK's signing key,
 kept outside the repo; losing it means riders must uninstall to update). Publish the draft by hand.
 
 Verify a change with `cargo check` (Rust) or `npx tsc --noEmit` (TS) at minimum. BLE features
@@ -95,12 +97,22 @@ src-tauri/src/
                    to 2 s for a connect in progress and for the recordings, then hands the
                    records still unsaved to a RecordFallback: Recovery in the app), testing.rs (the tests' FakeConnector and helpers)),
                    intervals/ (IntervalsService: connect (OAuth in the browser, token in the OS
-                   keychain: vault.rs), status watch, the loop: uploads every minute, plans every
+                   keychain), status watch, the loop: uploads every minute, plans every
                    30 min and soon after a plan or library change or a ride's end;
                    plan_sync.rs (sync_plans: deletes, list, reconcile, run the actions;
                    LocalDays: unix ms <-> the rider's day), uploads.rs (upload_due: queue, FIT,
                    retry with backoff; send_efforts: a rated ride's RPE, Easy 2 to Very hard 7);
                    Tauri-free, tested against FakeIntervals),
+                   sync/ (SyncService: syncing with the rider's other devices, opt-in; connect
+                   (OAuth in the browser or a folder), status watch for SYNC_STATUS, the loop: a
+                   round at startup, ~5 s after a local change (polls the clock's version),
+                   every 3 min and when asked; on_merged: intervals.icu syncs soon; CloudClients:
+                   the build's registrations; engine.rs (round: list, merge each other
+                   device's new files in order, a snapshot over a gap, upload this device's
+                   changes, a snapshot every 7 days or 50 files and prune); Tauri-free, tested
+                   against MemoryFolder and folders in temp dirs),
+                   vault.rs (TokenVault: one secret per VaultEntry (Intervals, CloudSync) in the
+                   OS keychain; MemoryVault),
                    pending_errors.rs (PendingAppErrors: the APP_ERRORs held until the
                    frontend listens and takes them), recovered_rides.rs (RecoveredRides: how
                    many rides the startup's recovery brought back, taken once), reconnects.rs (Reconnects: the reconnect
@@ -116,7 +128,7 @@ src-tauri/src/
                    begin_change/close: what the exit waits for),
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECONNECT_STATUS,
-                   RECORDING_UPDATE, INTERVALS_STATUS)
+                   RECORDING_UPDATE, INTERVALS_STATUS, SYNC_STATUS)
   commands/        #[tauri::command]s: app_errors.rs (take_pending_app_errors), library.rs
                    (import/create/update/list/get/rename/select/delete_workout,
                    copy_workout_to_library: a plan's own workout from intervals.icu), plan.rs (plan_workout,
@@ -126,7 +138,9 @@ src-tauri/src/
                    the recovery, the count once), profile.rs
                    (get/save_user_profile), intervals.rs (get_intervals_status,
                    connect/cancel_connect/disconnect_intervals, sync_intervals,
-                   upload_completed_workout), device.rs (Bluetooth status, scan, connect, which also
+                   upload_completed_workout), sync.rs (get_sync_status, connect_sync (a
+                   provider, a folder for `folder`), cancel_connect_sync, disconnect_sync,
+                   sync_now), device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor,
                    get_devices_in_use: both slots' devices, connected or reconnecting,
                    get_reconnect_status, stop_reconnecting), trainer.rs (POC set_target_power), workout.rs
@@ -146,7 +160,8 @@ src-tauri/src/
                    PerceivedEffortDto (also an argument), Detail with
                    RideStatsDto and the series as in the live recording),
                    profile.rs (UserProfile with the weight in kg, the date format and the weight unit),
-                   intervals.rs (IntervalsStatusDto); a ride's UploadDto in history.rs and a
+                   intervals.rs (IntervalsStatusDto), sync.rs (SyncStatusDto, SyncProviderDto
+                   (also an argument)); a ride's UploadDto in history.rs and a
                    plan's intervalsEventId in plan.rs; android.rs: what the Kotlin plugins
                    answer and take
   bluetooth/       BLE discovery/connection (DeviceContext: follow_events, the one task that
@@ -205,6 +220,14 @@ crates/
                    browser's answer, the code exchange), sync.rs (reconcile: plans and events ->
                    SyncActions; intervals.icu wins a conflict), error.rs (IntervalsError,
                    is_transient); testing.rs FakeIntervals (feature `testing`)
+  fiets-cloud/    the rider's own storage for syncing, as one flat folder of named files:
+                   folder.rs (CloudFolder: list/read/write/delete), dropbox.rs, google_drive.rs
+                   (appDataFolder, ids by name), onedrive.rs (approot), local.rs (LocalFolder:
+                   `Fiets sync` in a picked folder, atomic writes, iCloud's placeholders),
+                   oauth.rs (OAuthClient per provider, SignIn: PKCE and a listener on port 41828,
+                   refresh), tokens.rs (TokenSource: access tokens renewed, a replaced refresh
+                   token handed back), error.rs (CloudError, is_transient); testing.rs
+                   MemoryFolder (feature `testing`)
   fiets-workout/  target.rs (Target, TargetSink), WorkoutParser (a file's text -> Workout
                    { name, blocks }; a Block has optional cadence targets, Repeat is a repeat
                    group; rejects powers that aren't finite numbers),
@@ -248,10 +271,22 @@ crates/
                    the `fiets-db` worker thread owning the one Connection; read/write run a job
                    as one transaction under a RetryPolicy, catch its panics; opening checks the
                    application id and quick_check, sets a damaged file aside, applies WAL/
-                   synchronous=FULL/foreign keys, creates the tables), schema.rs (the one
-                   schema version, created in one transaction with user_version; released with
-                   v0.1.0, so a change is a migration (none yet); planned_workouts beside completed_workouts, which
-                   link a plan; a workout's name only in workouts),
+                   synchronous=FULL/foreign keys, creates the tables or migrates), schema.rs (SCHEMA:
+                   version 1, released with v0.1.0, frozen; MIGRATIONS: to_version_2 (syncing:
+                   workouts.sync_id, sync_state, sync_clock, sync_account, sync_peers, the
+                   triggers), migrate_if_older: a VACUUM INTO copy `<db>.v<N>-backup-<ms>`, then
+                   all in one transaction; a new database runs SCHEMA and every migration;
+                   planned_workouts beside completed_workouts, which link a plan; a workout's name
+                   only in workouts),
+                   sync/ (SyncLog: syncing's half in the database; tables.rs (the synced
+                   entities, their keys and column groups, the triggers that record each local
+                   change in sync_clock, frozen with version 2), merge.rs (merge: a peer's
+                   fields into the clock (higher version, then site id, wins), then each touched
+                   row into its table with the triggers off, a row that fails skipped in a
+                   savepoint; two plans of one intervals.icu event: the smaller key stays);
+                   ChangeSet (a device's changes or snapshot, codec/changeset.rs v1 with a golden
+                   file), changes_since/snapshot/uploaded/merge/peers, SyncAccount per
+                   SyncProvider; tests.rs: two databases editing offline and merging),
                    retry.rs (RetryPolicy: Interactive, Background), error.rs (StoreError,
                    is_transient, CodecError; ErrorSink for files set aside), codec/ (Codec
                    trait; block.rs: BlocksCodec with the frozen `mod v1`, golden file in
@@ -350,15 +385,20 @@ src/
                    summary), useRecoveredRidesNotice (App.tsx: a toast once at startup for
                    the rides recovered, recoveredRidesNotice in history.models.ts). Ride again is
                    /workout?workout=<id>. A change to either reloads both
+  sync/            SyncConnection (the profile's "Sync between devices" card: off with a button
+                   per storage the build has (a folder through the directory dialog), signing in,
+                   on: where, the other devices, last sync, sync now, turn off), useSync
+                   (useFollowSync in App.tsx: SYNC_STATUS into the query cache, a new revision
+                   reloads every query), sync.models.ts
   intervals/       IntervalsConnection (the profile's card: connect, account, last sync, sync now,
                    disconnect), RideUpload (a ride's upload: open, upload, try again; in the
                    calendar's ride and the summary), useIntervals (useFollowIntervals in App.tsx:
                    INTERVALS_STATUS into the query cache, a new revision reloads plans and history)
   profile/         ProfilePage: read-only rows, one field edited at a time and saved alone (name,
-                   weight, FTP, date format, weight unit), the intervals.icu card, useUserProfile; useDateFormat +
+                   weight, FTP, date format, weight unit), the intervals.icu and sync cards, useUserProfile; useDateFormat +
                    formatDate/formatDateTime (profile.models.ts): how every date is written
 e2e/               Playwright tests (*.e2e.ts, playwright.config.ts at the root): library, plans and the calendar,
-                   profile. support/: backend.ts (Backend: a fiets-e2e per test with its own database; invoke
+                   profile, sync (through a folder in a temp dir). support/: backend.ts (Backend: a fiets-e2e per test with its own database; invoke
                    for setting up and checking), tauriShim.ts (window.__TAURI_INTERNALS__ over HTTP to it, events
                    by polling; the file dialog and opening links go to the test), fixtures.ts (test with
                    backend, fileDialog.willPick(file), openedUrls), globalSetup.ts (cargo build of the server);
@@ -385,7 +425,8 @@ and leaves orchestration across services (connecting, setting up or replacing th
 `Trainer` (set by `connect_to_device`, the only record of the connected trainer) and
 `HeartRateMonitor` (set by `connect_to_heart_rate_monitor`, the same for the monitor).
 The store's repositories (`WorkoutLibrary`, `UserProfiles`, `WorkoutHistory`, `Recovery`,
-`LastDevices`, `PlannedWorkouts`, `IntervalsLinks` (in `IntervalsService`); the
+`LastDevices`, `PlannedWorkouts`, `IntervalsLinks` (in `IntervalsService`), `SyncLog` (in
+`SyncService`); the
 `WorkoutJournal` is `Recordings`') need no slot: they are always managed, and while
 the database can't be opened their calls fail with `StoreError::Unavailable`
 (`AppError::Storage`, kind `storage`) and try again.
@@ -399,8 +440,8 @@ receive `ipc/` types, never a domain type as it is;
 only `ipc/` (and `AppError`) uses serde. The crates in
 `crates/` can't see the app crate at all, and the same script checks they don't depend on
 Tauri, that only `fiets-store` uses `rusqlite`, that `fiets-ftms` and `fiets-workout` don't use
-serde, that `fiets-store` doesn't use `fiets-ftms`, and that `fiets-intervals` uses none of the
-other crates and is the only one that uses `reqwest`.
+serde, that `fiets-store` doesn't use `fiets-ftms`, and that `fiets-intervals` and `fiets-cloud`
+use none of the other crates and are the only ones that use `reqwest`.
 
 ## Current state / gotchas
 

@@ -42,7 +42,7 @@ those are documented in the code. Known bugs and spec deviations are in
 
 ## Structure
 
-The repository root is a Cargo workspace: the Tauri app crate (`src-tauri/`) and four
+The repository root is a Cargo workspace: the Tauri app crate (`src-tauri/`) and five
 Tauri-free library crates.
 
 | Crate | Responsibility | Knows about |
@@ -51,6 +51,7 @@ Tauri-free library crates.
 | `fiets-workout` | Workouts without hardware: parsing a workout file, the plan, the runner that sets targets over time, recording a ride | nothing app-specific |
 | `fiets-store` | The local SQLite database: the only code that knows SQL and the stored formats | rusqlite, `fiets-workout`'s types |
 | `fiets-intervals` | intervals.icu: OAuth sign-in, the calendar's planned workouts, uploading rides, and the rules that keep plans and calendar in step | reqwest; workouts only as .zwo text, rides as FIT bytes |
+| `fiets-cloud` | The rider's own cloud storage for syncing between devices: OAuth sign-in to Dropbox, Google Drive and OneDrive, and a flat folder of named files in each (or a local folder another program syncs) | reqwest; files only as names and bytes |
 | `src-tauri` | The app: wiring, state, commands, events, device and ride handling | everything above, Tauri |
 
 The app crate is layered:
@@ -73,6 +74,7 @@ flowchart TB
     emitters["app/emitters.rs<br/>channels → events"]
     session["app/session/<br/>connect, reconnect,<br/>workouts, shutdown"]
     intervalsService["app/intervals/<br/>IntervalsService"]
+    syncService["app/sync/<br/>SyncService"]
   end
 
   subgraph domain["src-tauri: domain"]
@@ -88,10 +90,12 @@ flowchart TB
     workout["fiets-workout<br/>parser, runner, recorder"]
     store["fiets-store<br/>SQLite"]
     intervals["fiets-intervals<br/>OAuth, sync, uploads"]
+    cloud["fiets-cloud<br/>OAuth, cloud folders"]
   end
 
   devices[("trainer and<br/>heart rate strap")]
   icu[("intervals.icu")]
+  storage[("the rider's cloud<br/>storage")]
 
   ui -- invoke --> commands
   emitters -- events --> ui
@@ -116,6 +120,11 @@ flowchart TB
   hrm --> ftms
   ftms --> devices
   intervals --> icu
+  commands --> syncService
+  syncService --> cloud
+  syncService --> store
+  syncService -- merged --> intervalsService
+  cloud --> storage
 ```
 
 ### Dependency rules
@@ -125,8 +134,9 @@ flowchart TB
   The domain has no serde, so renaming a domain type never changes the IPC contract.
 - The crates can't see the app crate. `fiets-ftms` and `fiets-workout` don't know each other,
   `fiets-store` doesn't know `fiets-ftms`, and only `fiets-store` uses `rusqlite`.
-- `fiets-intervals` knows none of the other crates and is the only one that uses `reqwest`:
-  workouts reach it as .zwo text and rides as FIT bytes, which the app crate converts.
+- `fiets-intervals` and `fiets-cloud` know none of the other crates and are the only ones that
+  use `reqwest`: workouts reach intervals.icu as .zwo text and rides as FIT bytes, sync files
+  reach the cloud as bytes that `fiets-store` encodes; the app crate converts.
 - The compiler enforces what it can; `devtools/verify_backend.sh` checks the rest with greps.
 
 ## Communication
@@ -324,6 +334,41 @@ the uploads, and the frontend reloads them.
 | Days | The rider's time zone: an event's day is a plan at the start of that day | That is how the calendar makes plans. |
 | Notes | Stay in Fiets | intervals.icu's description of a planned workout is its workout text. |
 
+### Syncing between devices
+
+Opt-in, and without a server of Fiets's: each device writes its changes as files into the
+rider's own cloud storage (an app folder in Dropbox, Google Drive or OneDrive, which Fiets alone
+sees, or a folder on the computer that iCloud Drive, Syncthing or a sync client keeps in step)
+and merges the other devices' files. `docs/SYNC_OPEN_DECISIONS.md` lists what is still open.
+
+The model is cr-sqlite's (a CRDT per field), in plain SQL in `fiets-store`: the synced tables'
+triggers record each local change in `sync_clock`, a row per field group with a version that
+counts its changes. Merging keeps the higher version, a tie goes to the greater site id (random
+per database), so every device ends with the same value whatever order files arrive in. A
+row's existence is a field of its own (odd while it exists): a delete wins over an edit made
+before it was seen. A merge writes the peer's changes into the clock first, then each touched
+row from the clock into its table, with the triggers switched off (`sync_state.applying`).
+
+`SyncService::run` runs a round (`app/sync/engine.rs`) at startup, a few seconds after a local
+change (it polls the clock's version every 5 s, so every write path counts), every 3 minutes,
+and when the rider asks. A round lists the folder, merges each other device's new files in
+order, uploads this device's changes since the last upload as its next file, and now and then
+writes a snapshot. The frontend follows `SYNC_STATUS`; a new `revision` means another device's
+changes were written here, and it reloads everything.
+
+| Question | Decision | Why |
+|---|---|---|
+| cr-sqlite itself | Not used: its model, in triggers and Rust | It needs a nightly toolchain and a native extension per platform (Android included), looks unmaintained, and its CRRs allow neither the v1 schema's UNIQUE keys nor foreign keys. |
+| What syncs | The profile, the library (workouts, tags, a plan's own workouts), the plans with their intervals.icu links, the intervals.icu events waiting to be deleted | The rider's settings and plans. |
+| What stays on the device | Rides and their recordings, the intervals.icu account and uploads, the last devices | Rides go to intervals.icu (the todo's data split); a connection and a Bluetooth id are the device's. |
+| Identity | A key every device agrees on: a plan's `plan_key`, a workout's `sync_id` (`file:<hash>` for an import, so one file imported on two devices is one workout), never the local integer id | The integer ids differ per device. |
+| Conflicts | Per field group, last writer by version, then site id; a workout's blocks, format and duration are one group | Edits of different fields both stay; blocks can't be mixed from two edits. |
+| One intervals.icu event as two plans | The plan with the smaller key stays; the merge deletes the other as a local change | Both devices pulled it before syncing; the same rule on every device. |
+| Files | Each device writes only its own, `fiets-v1-<site>-<seq>.changes.json`; read in order, a gap waits | No two devices write one file, so any storage works without locks, a synced folder too. |
+| Pruning | A snapshot of everything merged every 7 days or 50 files; then the device's files up to the snapshot before go | A device away longer reads the snapshot; one that is gone still left its data in its snapshot and the others'. |
+| Tokens | The refresh token in the OS keychain (its own entry); access tokens in memory | As the intervals.icu token. |
+| Turning it off | Forgets the storage and the token; data and files stay | Nothing is lost; connecting again starts over and merges again, which changes nothing merged. |
+
 ## Database
 
 One SQLite file in the app data folder keeps the workout library, the rider's profile, the
@@ -337,7 +382,7 @@ repeated.
 | Driver | `rusqlite` with SQLite compiled in | Every platform, mobile included, runs the same SQLite. An async driver would run SQLite on a thread anyway and costs many more dependencies; SQL from the frontend would spread database access through the code. |
 | Connections | One, owned by a worker thread; each call is one transaction | SQLite has a single writer anyway, and every access goes through one place. |
 | Retries | Transient errors retried by policy (short for commands, long for the recorder); a command waits a bounded time for each attempt; write jobs are idempotent | A commit that failed may still have gone through, and a command must answer even while a slow job runs. |
-| Schema | One version, created in one transaction and tracked with `user_version`; released with v0.1.0, so a change is a hand-written migration, one transaction each, a backup copy first | Riders' databases must survive an update. Small, with no dependency that dictates the Rust or rusqlite version. |
+| Schema | One version, created in one transaction and tracked with `user_version`; version 1 released with v0.1.0, so a change is a hand-written migration (`schema.rs`: `MIGRATIONS`, all in one transaction, a `VACUUM INTO` backup copy of the file first). Version 2 added syncing | Riders' databases must survive an update. Small, with no dependency that dictates the Rust or rusqlite version. |
 | Stored format | Versioned JSON beside a format version; each version frozen, with a golden file | Readable data, and old rows keep decoding. |
 | Three representations | A domain type, a storage DTO and an IPC DTO | Neither the code nor the IPC contract can change a stored format by accident. |
 | Duplicate imports | Keyed on a hash of the file's bytes | Stable across renames and format changes. |

@@ -1,0 +1,12 @@
+{
+  "format_version": 1,
+  "site": "a1",
+  "seq": 3,
+  "kind": "changes",
+  "created_at": 1765000000000,
+  "changes": [
+    { "entity": "workout", "key": "file:abc", "field": "", "value": null, "version": 1, "site": "a1" },
+    { "entity": "workout", "key": "file:abc", "field": "blocks", "value": [1, "[]", 0], "version": 2, "site": "b2" },
+    { "entity": "plan", "key": "p1", "field": "note", "value": [null], "version": 1, "site": "a1" }
+  ]
+}

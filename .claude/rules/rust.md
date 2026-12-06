@@ -31,12 +31,14 @@ paths:
   `ipc/`; they return their own `{Thing}Error` and take callbacks such as `ErrorSink`. The "layering" step of
   `devtools/verify_backend.sh` checks this.
 - `crates/fiets-ftms` (FTMS protocol), `crates/fiets-workout` (workout and `Target`),
-  `crates/fiets-store` (the SQLite database) and `crates/fiets-intervals` (intervals.icu) are
+  `crates/fiets-store` (the SQLite database), `crates/fiets-intervals` (intervals.icu) and
+  `crates/fiets-cloud` (the rider's cloud storage for syncing) are
   libraries the app crate depends on. They don't depend on Tauri or on the app crate (the
   compiler enforces the last one). `fiets-ftms` and `fiets-workout` don't depend on each other;
   `fiets-store` may depend on `fiets-workout` (for the types it stores), never on
   `fiets-ftms`. `fiets-intervals` depends on none of them (workouts cross as .zwo text, rides
-  as FIT bytes) and is the only crate that uses `reqwest`. Test doubles another crate needs live in
+  as FIT bytes), nor does `fiets-cloud` (sync files cross as bytes); they are the only crates
+  that use `reqwest`. Test doubles another crate needs live in
   their `testing` module behind `#[cfg(any(test, feature = "testing"))]`. They are compiled
   outside `cfg(test)` then, so they can't `unwrap` either.
 - Crate items are `pub` API now, so the compiler no longer warns about unused `pub` items in
@@ -44,7 +46,7 @@ paths:
 - Commands go in `commands/<area>.rs` and stay thin. Logic that combines several services
   (setting up or replacing the trainer) goes in `app/session/`, in the file for its area
   (`devices.rs`, `last_devices.rs`, `workouts.rs`, `shutdown.rs`). intervals.icu's work runs in
-  `app/intervals/` (`IntervalsService`).
+  `app/intervals/` (`IntervalsService`), syncing between devices in `app/sync/` (`SyncService`).
 
 ## Errors
 
@@ -95,8 +97,12 @@ paths:
   keep: a released schema is never edited, and neither is the fixture
   `tests/fixtures/fiets.v1.db`. A change is a migration to the next version (hand-written, one
   transaction, a backup copy of the file first), tested from a fixture database of every older
-  version (`tests/fixtures/fiets.v<N>.db`, opened in `lib.rs`'s tests). There is no migration
-  code yet: the first schema change adds it.
+  version (`tests/fixtures/fiets.v<N>.db`, opened in `lib.rs`'s tests). Migrations are the
+  `MIGRATIONS` in `schema.rs` (version 2: syncing). Once version 2 is released, add a
+  `fiets.v2.db` fixture before the next migration.
+- A new synced table, or a new column in one, needs its entity or group in
+  `sync/tables.rs` (a migration that replaces the triggers) and its write in `sync/merge.rs`;
+  otherwise its changes stay on the device.
 - A stored format is a frozen `mod vN` storage DTO in `codec/`, separate from the domain type:
   every field and variant has an explicit `rename` (not the Rust name, not camelCase), and
   structs use `deny_unknown_fields`. A released `vN` is never edited: the `v1`s and their

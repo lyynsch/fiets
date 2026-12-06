@@ -42,17 +42,22 @@ if grep -rnwE 'serde|Serialize|Deserialize' src-tauri/src crates/fiets-ftms crat
     fail "Only src-tauri/src/ipc/ may use serde; fiets-ftms and fiets-workout must not."
 fi
 if grep -rnE '\btauri\b' crates/; then
-    fail "crates/ (fiets-ftms, fiets-intervals, fiets-store, fiets-workout) must not use or depend on tauri."
+    fail "crates/ (fiets-cloud, fiets-ftms, fiets-intervals, fiets-store, fiets-workout) must not use or depend on tauri."
 fi
 # fiets-intervals knows intervals.icu, nothing of the app's devices, workouts or database:
 # workouts cross as .zwo text, rides as FIT files.
 if grep -rnE '\bfiets[-_](ftms|store|workout)\b' crates/fiets-intervals; then
     fail "crates/fiets-intervals must not use or depend on fiets-ftms, fiets-store or fiets-workout."
 fi
-# Only fiets-intervals and the app talk HTTP.
+# fiets-cloud moves named files to and from the rider's storage, nothing more: what is in them
+# is fiets-store's.
+if grep -rnE '\bfiets[-_](ftms|intervals|store|workout)\b' crates/fiets-cloud; then
+    fail "crates/fiets-cloud must not use or depend on the other fiets crates."
+fi
+# Only fiets-intervals and fiets-cloud talk HTTP.
 if grep -rnw reqwest --include='*.rs' --include=Cargo.toml src-tauri crates \
-        | grep -v '^crates/fiets-intervals/'; then
-    fail "Only crates/fiets-intervals may use reqwest."
+        | grep -vE '^crates/fiets-(intervals|cloud)/'; then
+    fail "Only crates/fiets-intervals and crates/fiets-cloud may use reqwest."
 fi
 # fiets-store is the only code that knows SQL. It doesn't use Bluetooth either.
 if grep -rnw rusqlite --include='*.rs' --include=Cargo.toml src-tauri crates \

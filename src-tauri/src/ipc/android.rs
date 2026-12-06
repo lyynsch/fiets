@@ -55,6 +55,19 @@ pub struct StoredTokenDto {
 #[derive(Serialize)]
 pub struct SaveTokenArgs {
     pub token: String,
+    /** Which token, none for the intervals.icu one */
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/**
+ * `loadToken`'s and `deleteToken`'s argument: which token, none for the intervals.icu one.
+ */
+#[cfg(target_os = "android")]
+#[derive(Serialize)]
+pub struct TokenNameArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl From<PlatformStateDto> for BluetoothStatus {

@@ -5,5 +5,6 @@ pub mod intervals;
 pub mod library;
 pub mod plan;
 pub mod profile;
+pub mod sync;
 pub mod trainer;
 pub mod workout;

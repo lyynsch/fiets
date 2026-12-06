@@ -82,6 +82,9 @@ pub enum StoreError {
     /** Asked for the intervals.icu account while Fiets has none */
     #[error("Fiets isn't connected to intervals.icu.")]
     IntervalsNotConnected,
+    /** Asked for the sync storage while Fiets syncs through none */
+    #[error("Fiets doesn't sync with other devices.")]
+    SyncNotConnected,
 }
 
 /**
@@ -133,7 +136,8 @@ impl StoreError {
             | StoreError::PlannedWorkoutNotFound(_)
             | StoreError::PlannedWorkoutDeleted(_)
             | StoreError::JournalWithoutStart(_)
-            | StoreError::IntervalsNotConnected => false,
+            | StoreError::IntervalsNotConnected
+            | StoreError::SyncNotConnected => false,
         }
     }
 

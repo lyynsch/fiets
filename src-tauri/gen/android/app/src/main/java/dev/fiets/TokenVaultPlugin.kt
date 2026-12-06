@@ -29,10 +29,18 @@ private const val TOKEN = "intervals.icu"
 @InvokeArg
 class SaveTokenArgs {
   lateinit var token: String
+  /** Which token: none for the intervals.icu one, kept under its old name */
+  var name: String? = null
+}
+
+@InvokeArg
+class TokenNameArgs {
+  var name: String? = null
 }
 
 /**
- * Keeps the intervals.icu token (src-tauri/src/app/android.rs calls it): encrypted with an AES
+ * Keeps Fiets's tokens, each under its name: the intervals.icu token (no name) and the cloud
+ * storage's for syncing (src-tauri/src/app/android.rs calls it): encrypted with an AES
  * key that never leaves the Android Keystore, in preferences only Fiets can read. A backup
  * restored on another device carries the preferences but not the key; the token can't be read
  * then, so it is dropped and the rider connects again.
@@ -42,14 +50,15 @@ class TokenVaultPlugin(private val activity: Activity) : Plugin(activity) {
   /** Answers `{ token }`, or `{}` without one. */
   @Command
   fun loadToken(invoke: Invoke) {
+    val key = invoke.parseArgs(TokenNameArgs::class.java).name ?: TOKEN
     val answer = JSObject()
-    val stored = preferences().getString(TOKEN, null)
+    val stored = preferences().getString(key, null)
     if (stored != null) {
       try {
         answer.put("token", decrypt(stored))
       } catch (e: Exception) {
         Logger.error("The stored token can't be read, dropping it: ${e.message}")
-        preferences().edit().remove(TOKEN).commit()
+        preferences().edit().remove(key).commit()
       }
     }
     invoke.resolve(answer)
@@ -59,7 +68,7 @@ class TokenVaultPlugin(private val activity: Activity) : Plugin(activity) {
   fun saveToken(invoke: Invoke) {
     val args = invoke.parseArgs(SaveTokenArgs::class.java)
     try {
-      if (!preferences().edit().putString(TOKEN, encrypt(args.token)).commit()) {
+      if (!preferences().edit().putString(args.name ?: TOKEN, encrypt(args.token)).commit()) {
         invoke.reject("The token could not be written.")
         return
       }
@@ -72,7 +81,8 @@ class TokenVaultPlugin(private val activity: Activity) : Plugin(activity) {
   /** Deleting a token that isn't there is fine. */
   @Command
   fun deleteToken(invoke: Invoke) {
-    if (preferences().edit().remove(TOKEN).commit()) {
+    val key = invoke.parseArgs(TokenNameArgs::class.java).name ?: TOKEN
+    if (preferences().edit().remove(key).commit()) {
       invoke.resolve()
     } else {
       invoke.reject("The token could not be deleted.")

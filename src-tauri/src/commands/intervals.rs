@@ -34,7 +34,7 @@ pub async fn connect_intervals<R: Runtime>(
 // The shell plugin's `open` is deprecated in favour of tauri-plugin-opener, which Fiets doesn't
 // use yet.
 #[cfg_attr(target_os = "android", allow(deprecated))]
-fn open_in_browser<R: Runtime>(app: &AppHandle<R>, url: &str) -> Result<(), String> {
+pub(crate) fn open_in_browser<R: Runtime>(app: &AppHandle<R>, url: &str) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
         use tauri_plugin_shell::ShellExt;

@@ -43,6 +43,7 @@ in ERG mode, records every ride and keeps your plans in step with
 | 💾 **Rides aren't lost** | The ride is written to disk every second, and a ride interrupted by a crash or power cut is recovered the next time Fiets starts. |
 | 📈 **Ride history and stats** | Distance, average, maximum and normalized power, intensity factor, TSS, work in kJ, heart rate and cadence, with a chart of the ride. After each ride you say how hard it felt (easy, moderate, hard, very hard). |
 | ☁️ **intervals.icu** (optional) | Uploads your rides as FIT activities (with how hard they felt as their RPE) and syncs planned workouts with your intervals.icu calendar in both directions. |
+| 🔄 **Sync between devices** (optional) | Your library, plans and profile the same on all your devices, through your own Dropbox, Google Drive or OneDrive, or a folder that iCloud Drive or Syncthing keeps in step. No Fiets server; edits made offline on two devices merge. |
 | 🌗 **Light and dark mode** | Follows the system, or switch it in the sidebar. |
 
 Control is **ERG mode only**: the trainer must accept power targets. Between targets (free
@@ -133,6 +134,25 @@ secret.
 The access token is kept in the operating system's keychain. On Linux that needs a Secret
 Service such as GNOME Keyring or KWallet.
 
+### Cloud storage for syncing
+
+Syncing through Dropbox, Google Drive or OneDrive needs Fiets's registration with each, compiled
+in the same way: `DROPBOX_CLIENT_ID`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`,
+`ONEDRIVE_CLIENT_ID` in `.env`, or `FIETS_<NAME>` in the environment. A storage without one
+isn't offered; a folder is, on desktops, always. To register your own build:
+
+- **Dropbox** ([App Console](https://www.dropbox.com/developers/apps)): scoped access, "App
+  folder", permissions `files.content.read`, `files.content.write` and
+  `account_info.read`, redirect URI `http://127.0.0.1:41828/sync/callback`.
+- **Google Drive** ([Cloud Console](https://console.cloud.google.com/apis/credentials)): enable
+  the Drive API, an OAuth client of type "Desktop app", scope
+  `https://www.googleapis.com/auth/drive.appdata`. Its client secret isn't secret in a desktop
+  app; Google relies on PKCE.
+- **OneDrive** ([Microsoft Entra](https://entra.microsoft.com), App registrations): personal and
+  work accounts, platform "Mobile and desktop applications" with the redirect URI
+  `http://localhost:41828/sync/callback`, delegated permissions `Files.ReadWrite.AppFolder` and
+  `offline_access`.
+
 ## Using Fiets
 
 1. **Profile**: set your FTP and weight first. Workouts are written in % of FTP, so the FTP
@@ -177,9 +197,14 @@ Everything is stored locally in a SQLite database in the app's data folder:
 | Windows | `%APPDATA%\dev.fiets\` |
 | Android | the app's private storage, removed with the app |
 
-The intervals.icu access token is kept in the operating system's keychain, never in a file. On
-Android, which has no keychain, it is encrypted with a key in Android's Keystore and kept in
-the app's private data.
+The intervals.icu access token and the cloud storage's token for syncing are kept in the
+operating system's keychain, never in a file. On Android, which has no keychain, they are
+encrypted with a key in Android's Keystore and kept in the app's private data.
+
+With syncing on, the profile, library and plans also go to a `Fiets` folder in your cloud
+storage (or `Fiets sync` in the folder you picked), as one file per device per change and a
+snapshot now and then; rides stay on the device. The first start after updating to a version
+with syncing keeps a copy of the database beside it (`fiets.db.v1-backup-<time>`).
 What Fiets stores and sends is described in the [privacy policy](PRIVACY.md).
 
 ## Development

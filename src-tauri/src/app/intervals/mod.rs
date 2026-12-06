@@ -4,7 +4,6 @@
 
 pub mod plan_sync;
 pub mod uploads;
-pub mod vault;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -24,7 +23,7 @@ use fiets_store::workout_history::CompletedWorkoutId;
 
 use plan_sync::{sync_plans, LocalDays};
 use uploads::{send_efforts, upload_due};
-use vault::{TokenVault, VaultError};
+use crate::app::vault::{TokenVault, VaultError};
 
 const LOGGER_TARGET: &str = "Intervals";
 
@@ -168,7 +167,7 @@ impl IntervalsService {
     pub fn unconfigured(links: IntervalsLinks) -> IntervalsService {
         IntervalsService::new(
             links,
-            Arc::new(vault::MemoryVault::default()),
+            Arc::new(crate::app::vault::MemoryVault::default()),
             None,
             real_clients(),
         )
@@ -294,7 +293,7 @@ impl IntervalsService {
             athlete_id: account.athlete_id,
             athlete_name: account.athlete_name,
         };
-        let Some(token) = self.inner.vault.load().await? else {
+        let Some(token) = self.inner.vault.load().await?.map(AccessToken::new) else {
             log::warn!(target: LOGGER_TARGET, "Connected, but the keychain has no token");
             self.update(|status| {
                 status.account = Some(account_status);
@@ -332,7 +331,7 @@ impl IntervalsService {
         authorization: Authorization,
     ) -> Result<IntervalsStatus, IntervalsServiceError> {
         let api = (self.inner.clients)(authorization.token.clone())?;
-        self.inner.vault.save(&authorization.token).await?;
+        self.inner.vault.save(authorization.token.secret()).await?;
         let account = self
             .inner
             .links
@@ -442,7 +441,7 @@ mod tests {
     use fiets_store::Store;
 
     use super::*;
-    use vault::MemoryVault;
+    use crate::app::vault::MemoryVault;
 
     // Real SQLite in a temp dir, in real time.
 
@@ -465,7 +464,7 @@ mod tests {
         assert!(service.round(true).await);
 
         assert_eq!(status.account.unwrap().athlete_id, "i1");
-        assert_eq!(vault.load().await.unwrap(), Some(AccessToken::new("t0k3n")));
+        assert_eq!(vault.load().await.unwrap().as_deref(), Some("t0k3n"));
         assert!(fake.calls().contains(&"list".to_owned()));
         let after = service.status();
         assert_eq!(after.not_runnable, 1);
