@@ -4,7 +4,7 @@ import App from './App';
 import { CalendarPage } from './calendar';
 import { DevicePage } from './device';
 import { LibraryPage, WorkoutEditorPage } from './library';
-import { ProfilePage } from './profile';
+import { PersonalSettings, ProfilePage, SyncSettings } from './profile';
 import { WorkoutPage } from './workout';
 
 export const router = createBrowserRouter([
@@ -48,6 +48,10 @@ export const router = createBrowserRouter([
           {
             path: '/profile',
             element: <ProfilePage />,
+            children: [
+              { index: true, element: <PersonalSettings /> },
+              { path: 'sync', element: <SyncSettings /> },
+            ],
           },
         ],
       },

@@ -6,7 +6,7 @@ import { expect, test } from './support/fixtures';
 
 test.describe('sync between devices', () => {
   test('is off at first, and offers what this build can connect', async ({ page, backend }) => {
-    await page.goto('/profile');
+    await page.goto('/profile/sync');
 
     await expect(page.getByRole('button', { name: 'A folder…' })).toBeVisible();
     // The e2e server has no client ids
@@ -24,7 +24,7 @@ test.describe('sync between devices', () => {
       profile: { name: 'Rider', weightKg: null, ftp: 250, dateFormat: 'system', weightUnit: 'kg' },
     });
     const folder = mkdtempSync(join(tmpdir(), 'fiets-sync-'));
-    await page.goto('/profile');
+    await page.goto('/profile/sync');
 
     fileDialog.willPick(folder);
     await page.getByRole('button', { name: 'A folder…' }).click();
