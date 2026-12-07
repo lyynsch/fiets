@@ -17,6 +17,7 @@ export type AppErrorKind =
   | 'workout'
   | 'storage'
   | 'intervals'
+  | 'anotherAthlete'
   | 'sync';
 
 /** What every backend command rejects with. */

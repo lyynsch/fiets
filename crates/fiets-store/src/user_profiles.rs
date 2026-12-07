@@ -106,27 +106,7 @@ impl UserProfiles {
     pub async fn get(&self) -> Result<Option<UserProfile>, StoreError> {
         self.database
             .read(RetryPolicy::Interactive, |tx| {
-                let profile = tx
-                    .query_row(
-                        "SELECT name, weight_g, ftp_w, date_format, weight_unit
-                         FROM user_profile WHERE id = 1",
-                        [],
-                        |row| {
-                            Ok(UserProfile {
-                                name: row.get(0)?,
-                                weight_g: row.get(1)?,
-                                ftp_w: row.get(2)?,
-                                date_format: DateFormat::from_column(
-                                    row.get::<_, String>(3)?.as_str(),
-                                ),
-                                weight_unit: WeightUnit::from_column(
-                                    row.get::<_, String>(4)?.as_str(),
-                                ),
-                            })
-                        },
-                    )
-                    .optional()?;
-                Ok(profile)
+                profile_in(tx, "user_profile")
             })
             .await
     }
@@ -178,6 +158,33 @@ impl UserProfiles {
             .await?;
         Ok(profile)
     }
+}
+
+/**
+ * The profile in `table`: `user_profile`, or a copy of it with the same columns (syncing keeps
+ * one in `sync_profile_before`)
+ */
+pub(crate) fn profile_in(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+) -> Result<Option<UserProfile>, StoreError> {
+    Ok(tx
+        .query_row(
+            &format!(
+                "SELECT name, weight_g, ftp_w, date_format, weight_unit FROM {table} WHERE id = 1"
+            ),
+            [],
+            |row| {
+                Ok(UserProfile {
+                    name: row.get(0)?,
+                    weight_g: row.get(1)?,
+                    ftp_w: row.get(2)?,
+                    date_format: DateFormat::from_column(row.get::<_, String>(3)?.as_str()),
+                    weight_unit: WeightUnit::from_column(row.get::<_, String>(4)?.as_str()),
+                })
+            },
+        )
+        .optional()?)
 }
 
 #[cfg(test)]

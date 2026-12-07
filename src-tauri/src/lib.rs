@@ -34,7 +34,7 @@ use app::{
     vault::{TokenVault, VaultEntry},
     reconnects::Reconnects,
     recovered_rides::RecoveredRides,
-    screen::{keep_screen_on_while_riding, ScreenAwake},
+    screen::{is_riding, keep_screen_on_while_riding, ScreenAwake},
     session::{self, reconnect_last_devices, set_up_bluetooth, TrainerSlots},
     state::Slot,
 };
@@ -51,7 +51,8 @@ use commands::{
         sync_intervals, upload_completed_workout,
     },
     sync::{
-        cancel_connect_sync, connect_sync, disconnect_sync, get_sync_status, sync_now,
+        cancel_connect_sync, connect_sync, disconnect_sync, get_sync_status, keep_sync_profile,
+        remove_sync_device, rename_sync_device, sync_now,
     },
     history::{
         delete_completed_workout, find_completed_workout, get_completed_workout,
@@ -170,11 +171,26 @@ pub fn run() {
             std::process::exit(1);
         }
     };
-    app.run(|handle, event| {
-        if let RunEvent::Exit = event {
-            on_exit(handle);
-        }
+    app.run(|handle, event| match event {
+        RunEvent::Exit => on_exit(handle),
+        RunEvent::Resumed => on_resumed(handle),
+        _ => {}
     });
+}
+
+/**
+ * Back in front (on a phone: the rider switched back): Android cut a background app off the
+ * network, so a round that ran meanwhile failed. Sync and look at intervals.icu now rather
+ * than show that error until the next round.
+ */
+fn on_resumed<R: Runtime>(handle: &AppHandle<R>) {
+    log::info!("Back in front: syncing soon");
+    if let Some(sync) = handle.try_state::<SyncService>() {
+        sync.sync_soon();
+    }
+    if let Some(intervals) = handle.try_state::<IntervalsService>() {
+        intervals.resumed();
+    }
 }
 
 /**
@@ -286,6 +302,9 @@ pub(crate) fn build_app<R: Runtime>(
             cancel_connect_sync,
             disconnect_sync,
             sync_now,
+            rename_sync_device,
+            remove_sync_device,
+            keep_sync_profile,
             take_pending_app_errors
         ])
         .build(context)
@@ -352,6 +371,8 @@ fn set_up<R: Runtime>(app: &mut App<R>, setup: &Setup) {
     let sync = app.state::<SyncService>().inner().clone();
     spawn_sync_emitter(app.handle(), &sync);
     sync.on_merged(Arc::new(move || intervals.sync_soon()));
+    let progress = app.state::<WorkoutState>().progress_changes();
+    sync.pause_while(Arc::new(move || is_riding(progress.borrow().as_ref())));
     tauri::async_runtime::spawn(sync.run());
 
     if let Some(screen) = screen_awake(app) {

@@ -32,6 +32,11 @@ export interface CompletedWorkoutSummary {
   upload: RideUpload | null;
   /** How hard the rider found it, null until they say */
   perceivedEffort: PerceivedEffort | null;
+  /**
+   * False for a ride another device recorded (synced): only this summary is here, its chart,
+   * numbers and upload are on that device
+   */
+  recordedHere: boolean;
 }
 
 /** `PerceivedEffortDto` in src-tauri/src/ipc/history.rs: how hard a ride felt to the rider */

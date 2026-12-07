@@ -1,8 +1,9 @@
 //! Syncing between the rider's devices, through their own cloud storage: connecting (OAuth in
 //! the browser and the refresh token in the keychain, or a folder on this computer), and a
 //! background loop that runs a round (`engine.rs`) at startup, soon after a local change, and
-//! every few minutes for the other devices' changes. Opt-in: nothing leaves the device until
-//! the rider connects a storage. Tauri-free, so it runs in tests against a folder in a temp dir.
+//! every few minutes for the other devices' changes, never during a ride. Opt-in: nothing
+//! leaves the device until the rider connects a storage. Tauri-free, so it runs in tests
+//! against a folder in a temp dir.
 
 pub mod engine;
 
@@ -10,22 +11,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fiets_cloud::dropbox::{self, Dropbox};
 use fiets_cloud::error::CloudError;
 use fiets_cloud::folder::CloudFolder;
 use fiets_cloud::google_drive::{self, GoogleDrive};
 use fiets_cloud::local::LocalFolder;
 use fiets_cloud::oauth::{OAuthClient, SignIn, Tokens};
-use fiets_cloud::onedrive::{self, OneDrive};
 use fiets_cloud::tokens::TokenSource;
 use fiets_store::error::StoreError;
-use fiets_store::sync::{SyncAccount, SyncLog, SyncProvider};
+use fiets_store::sync::{ProfileChoice, SyncAccount, SyncDevice, SyncLog, SyncProvider};
 use thiserror::Error;
 use tokio::sync::{oneshot, watch, Mutex, Notify, RwLock};
 use tokio::time::Instant;
 
 use crate::app::vault::{TokenVault, VaultError};
-use engine::{round, RoundError};
+use engine::{round_after, RoundError, UnreadableOwnFile};
 
 const LOGGER_TARGET: &str = "Sync";
 
@@ -46,9 +45,7 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
  */
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CloudClients {
-    pub dropbox: Option<String>,
     pub google_drive: Option<(String, Option<String>)>,
-    pub onedrive: Option<String>,
     /** A folder on this computer: on desktops, whose sync clients keep one in step */
     pub folder: bool,
 }
@@ -58,31 +55,25 @@ impl CloudClients {
     pub fn from_build() -> CloudClients {
         let given = |value: Option<&str>| value.filter(|v| !v.is_empty()).map(str::to_owned);
         CloudClients {
-            dropbox: given(option_env!("FIETS_DROPBOX_CLIENT_ID")),
             google_drive: given(option_env!("FIETS_GOOGLE_CLIENT_ID"))
                 .map(|id| (id, given(option_env!("FIETS_GOOGLE_CLIENT_SECRET")))),
-            onedrive: given(option_env!("FIETS_ONEDRIVE_CLIENT_ID")),
             folder: cfg!(desktop),
         }
     }
 
     pub fn available(&self, provider: SyncProvider) -> bool {
         match provider {
-            SyncProvider::Dropbox => self.dropbox.is_some(),
             SyncProvider::GoogleDrive => self.google_drive.is_some(),
-            SyncProvider::OneDrive => self.onedrive.is_some(),
             SyncProvider::Folder => self.folder,
         }
     }
 
     fn oauth(&self, provider: SyncProvider) -> Option<OAuthClient> {
         match provider {
-            SyncProvider::Dropbox => self.dropbox.clone().map(dropbox::oauth_client),
             SyncProvider::GoogleDrive => self
                 .google_drive
                 .clone()
                 .map(|(id, secret)| google_drive::oauth_client(id, secret)),
-            SyncProvider::OneDrive => self.onedrive.clone().map(onedrive::oauth_client),
             SyncProvider::Folder => None,
         }
     }
@@ -108,8 +99,12 @@ pub struct SyncStatus {
     pub warning: Option<String>,
     /** The storage no longer takes Fiets's access: the rider has to connect again */
     pub needs_reconnect: bool,
-    /** The other devices with files in the storage */
-    pub devices: usize,
+    /** The devices that sync through the storage, this one first */
+    pub devices: Vec<SyncDevice>,
+    /** After connecting, this device's profile and the other devices' differ: which to keep */
+    pub profile_choice: Option<ProfileChoice>,
+    /** Waiting for a ride to end before the next round */
+    pub paused: bool,
     /** Bumped whenever a round changed data here: read it again */
     pub revision: u64,
 }
@@ -133,6 +128,8 @@ pub enum SyncServiceError {
     NoRefreshToken(&'static str),
     #[error("Could not open the browser: {0}")]
     Browser(String),
+    #[error("Syncing is off.")]
+    NotConnected,
     #[error(transparent)]
     Cloud(#[from] CloudError),
     #[error(transparent)]
@@ -143,6 +140,8 @@ pub enum SyncServiceError {
 
 /** Called after a round wrote another device's changes here */
 pub type MergedHook = Arc<dyn Fn() + Send + Sync>;
+/** Whether rounds wait for now: true during a ride */
+pub type PauseWhile = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /**
  * Syncing with the rider's other devices. Cheap to clone.
@@ -160,22 +159,20 @@ struct Inner {
     status: watch::Sender<SyncStatus>,
     wake: Notify,
     on_merged: std::sync::Mutex<Option<MergedHook>>,
+    pause_while: std::sync::Mutex<Option<PauseWhile>>,
+    /** How this device is named to the others, until the rider names it */
+    device_name: String,
     cancel_sign_in: Mutex<Option<oneshot::Sender<()>>>,
-    /** One round at a time */
-    running: Mutex<()>,
+    /** One round at a time, with what the rounds before found unreadable */
+    running: Mutex<UnreadableOwnFile>,
 }
 
 impl SyncService {
     pub fn new(log: SyncLog, vault: Arc<dyn TokenVault>, clients: CloudClients) -> SyncService {
-        let available = [
-            SyncProvider::Dropbox,
-            SyncProvider::GoogleDrive,
-            SyncProvider::OneDrive,
-            SyncProvider::Folder,
-        ]
-        .into_iter()
-        .filter(|p| clients.available(*p))
-        .collect();
+        let available = [SyncProvider::GoogleDrive, SyncProvider::Folder]
+            .into_iter()
+            .filter(|p| clients.available(*p))
+            .collect();
         let (status, _) = watch::channel(SyncStatus {
             available,
             ..SyncStatus::default()
@@ -189,8 +186,10 @@ impl SyncService {
                 status,
                 wake: Notify::new(),
                 on_merged: std::sync::Mutex::new(None),
+                pause_while: std::sync::Mutex::new(None),
+                device_name: default_device_name(),
                 cancel_sign_in: Mutex::new(None),
-                running: Mutex::new(()),
+                running: Mutex::new(UnreadableOwnFile::default()),
             }),
         }
     }
@@ -202,6 +201,18 @@ impl SyncService {
             .on_merged
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hook);
+    }
+
+    /**
+     * When rounds wait: during a ride, so a merge never competes with the recording for the
+     * database or the CPU. The next round comes once it is over.
+     */
+    pub fn pause_while(&self, paused: PauseWhile) {
+        *self
+            .inner
+            .pause_while
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(paused);
     }
 
     pub fn status(&self) -> SyncStatus {
@@ -240,7 +251,11 @@ impl SyncService {
                         || at.elapsed() >= PULL_INTERVAL.max(wait)
                 }
             };
-            if due && self.connected().await {
+            let paused = self.paused();
+            if paused != self.status().paused {
+                self.update(|status| status.paused = paused);
+            }
+            if due && !paused && self.connected().await {
                 let ok = self.round().await;
                 last_round = Some((Instant::now(), ok));
                 if ok {
@@ -301,8 +316,14 @@ impl SyncService {
         let account = self
             .inner
             .log
-            .connect(provider, account_name.as_deref(), folder.as_deref())
+            .connect(
+                provider,
+                account_name.as_deref(),
+                folder.as_deref(),
+                &self.inner.device_name,
+            )
             .await?;
+        let devices = self.inner.log.devices().await?;
         *self.inner.folder.write().await = Some(cloud);
         self.update(|status| {
             status.account = Some(account_status(&account));
@@ -310,6 +331,7 @@ impl SyncService {
             status.error = None;
             status.warning = None;
             status.last_sync_at = account.last_sync_at;
+            status.devices = devices;
         });
         self.sync_soon();
         Ok(self.status())
@@ -333,12 +355,49 @@ impl SyncService {
         self.inner.log.disconnect().await?;
         self.update(|status| {
             status.account = None;
+            status.syncing = false;
             status.needs_reconnect = false;
             status.error = None;
             status.warning = None;
-            status.devices = 0;
+            status.devices = Vec::new();
+            status.profile_choice = None;
             status.last_sync_at = None;
         });
+        Ok(self.status())
+    }
+
+    /** Names a device, this one or another, on every device */
+    pub async fn rename_device(
+        &self,
+        site: &str,
+        name: &str,
+    ) -> Result<SyncStatus, SyncServiceError> {
+        self.inner.log.rename_device(site, name).await?;
+        self.devices_changed().await
+    }
+
+    /**
+     * Removes another device from syncing: its files are deleted and ignored, on every device,
+     * and it stops syncing once it hears of it. What it synced stays.
+     */
+    pub async fn remove_device(&self, site: &str) -> Result<SyncStatus, SyncServiceError> {
+        self.inner.log.remove_device(site).await?;
+        self.devices_changed().await
+    }
+
+    /** The rider chose which profile to keep after connecting */
+    pub async fn keep_profile(&self, this_device: bool) -> Result<SyncStatus, SyncServiceError> {
+        if self.status().account.is_none() {
+            return Err(SyncServiceError::NotConnected);
+        }
+        self.inner.log.keep_profile(this_device).await?;
+        self.update(|status| {
+            status.profile_choice = None;
+            if this_device {
+                status.revision = status.revision.wrapping_add(1);
+            }
+        });
+        self.sync_soon();
         Ok(self.status())
     }
 
@@ -365,9 +424,13 @@ impl SyncService {
         let Some(account) = self.inner.log.account().await? else {
             return Ok(());
         };
+        let devices = self.inner.log.devices().await?;
+        let profile_choice = self.inner.log.profile_choice(devices.len() > 1).await?;
         self.update(|status| {
             status.account = Some(account_status(&account));
             status.last_sync_at = account.last_sync_at;
+            status.devices = devices;
+            status.profile_choice = profile_choice;
         });
         let cloud: Arc<dyn CloudFolder> = match account.provider {
             SyncProvider::Folder => {
@@ -431,9 +494,7 @@ impl SyncService {
     ) -> Result<(Arc<dyn CloudFolder>, Option<String>), SyncServiceError> {
         let tokens = Arc::new(self.token_source(client, refresh, tokens));
         let account_name = match provider {
-            SyncProvider::Dropbox => Dropbox::new(tokens.clone())?.account_name().await,
             SyncProvider::GoogleDrive => GoogleDrive::new(tokens.clone())?.account_name().await,
-            SyncProvider::OneDrive => OneDrive::new(tokens.clone())?.account_name().await,
             SyncProvider::Folder => Ok(None),
         };
         let account_name = account_name.unwrap_or_else(|e| {
@@ -468,13 +529,53 @@ impl SyncService {
 
     /** Runs one round. Whether it went through. */
     async fn round(&self) -> bool {
-        let _running = self.inner.running.lock().await;
+        let mut running = self.inner.running.lock().await;
         let Some(folder) = self.inner.folder.read().await.clone() else {
             return false;
         };
         self.update(|status| status.syncing = true);
         let now = chrono::Utc::now().timestamp_millis();
-        let result = round(folder.as_ref(), &self.inner.log, now).await;
+        let result = round_after(
+            folder.as_ref(),
+            &self.inner.log,
+            &self.inner.device_name,
+            now,
+            &mut running,
+        )
+        .await;
+        if let Some(merged) = result
+            .as_ref()
+            .ok()
+            .filter(|report| report.removed)
+            .map(|report| report.rows_changed > 0)
+        {
+            drop(running);
+            self.removed_elsewhere().await;
+            self.update(|status| {
+                status.syncing = false;
+                if merged {
+                    status.revision = status.revision.wrapping_add(1);
+                }
+            });
+            if merged {
+                self.run_on_merged();
+            }
+            return false;
+        }
+        let after = match &result {
+            Ok(report) => {
+                let devices = self.inner.log.devices().await;
+                let choice = self.inner.log.profile_choice(report.devices > 0).await;
+                match (devices, choice) {
+                    (Ok(devices), Ok(choice)) => Some((devices, choice)),
+                    (Err(e), _) | (_, Err(e)) => {
+                        log::warn!(target: LOGGER_TARGET, "Could not read the devices: {e}");
+                        None
+                    }
+                }
+            }
+            Err(_) => None,
+        };
         let unauthorized = result
             .as_ref()
             .err()
@@ -493,9 +594,18 @@ impl SyncService {
             match &result {
                 Ok(report) => {
                     status.error = None;
-                    status.warning = report.warnings.first().cloned();
+                    status.warning = report.warnings.first().cloned().or_else(|| {
+                        report.started_over.then(|| {
+                            "This device's database was copied from another device. It now \
+                             syncs as a device of its own."
+                                .to_owned()
+                        })
+                    });
                     status.last_sync_at = Some(now);
-                    status.devices = report.devices;
+                    if let Some((devices, choice)) = after {
+                        status.devices = devices;
+                        status.profile_choice = choice;
+                    }
                     if merged {
                         status.revision = status.revision.wrapping_add(1);
                     }
@@ -504,17 +614,65 @@ impl SyncService {
             }
         });
         if merged {
-            let hook = self
-                .inner
-                .on_merged
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            if let Some(hook) = hook {
-                hook();
-            }
+            self.run_on_merged();
         }
         result.is_ok()
+    }
+
+    /** What happens after a round merged something: intervals.icu syncs soon */
+    fn run_on_merged(&self) {
+        let hook = self
+            .inner
+            .on_merged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /**
+     * Another device removed this one: it stops syncing, as turned off, and takes a new name
+     * to the others, so turning syncing on again makes it a new device rather than one they
+     * ignore.
+     */
+    async fn removed_elsewhere(&self) {
+        log::warn!(target: LOGGER_TARGET, "Another device removed this one from syncing");
+        if let Err(e) = self.disconnect().await {
+            log::warn!(target: LOGGER_TARGET, "Could not turn syncing off: {e}");
+        }
+        if let Err(e) = self
+            .inner
+            .log
+            .start_over_as_new_device(&self.inner.device_name)
+            .await
+        {
+            log::warn!(target: LOGGER_TARGET, "Could not start over as a new device: {e}");
+        }
+        self.update(|status| {
+            status.error = Some(
+                "Another of your devices removed this one from syncing. Turn syncing on again \
+                 to sync it as a new device."
+                    .into(),
+            );
+        });
+    }
+
+    async fn devices_changed(&self) -> Result<SyncStatus, SyncServiceError> {
+        let devices = self.inner.log.devices().await?;
+        self.update(|status| status.devices = devices);
+        self.sync_soon();
+        Ok(self.status())
+    }
+
+    fn paused(&self) -> bool {
+        self.inner
+            .pause_while
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|paused| paused())
     }
 
     fn update(&self, change: impl FnOnce(&mut SyncStatus)) {
@@ -522,14 +680,50 @@ impl SyncService {
     }
 }
 
+/**
+ * What this device is called to the others until the rider names it: the computer's name, or
+ * what it is.
+ */
+fn default_device_name() -> String {
+    computer_name()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty() && name != "localhost")
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "android") {
+                "Android phone".into()
+            } else if cfg!(target_os = "ios") {
+                "iPhone".into()
+            } else {
+                "Computer".into()
+            }
+        })
+}
+
+fn computer_name() -> Option<String> {
+    if cfg!(target_os = "windows") {
+        return std::env::var("COMPUTERNAME").ok();
+    }
+    if cfg!(target_os = "macos") {
+        let output = std::process::Command::new("scutil")
+            .args(["--get", "ComputerName"])
+            .output()
+            .ok()?;
+        return String::from_utf8(output.stdout).ok();
+    }
+    if cfg!(target_os = "linux") {
+        return std::fs::read_to_string("/etc/hostname")
+            .or_else(|_| std::fs::read_to_string("/proc/sys/kernel/hostname"))
+            .ok();
+    }
+    None
+}
+
 fn folder_for(
     provider: SyncProvider,
     tokens: Arc<TokenSource>,
 ) -> Result<Arc<dyn CloudFolder>, SyncServiceError> {
     Ok(match provider {
-        SyncProvider::Dropbox => Arc::new(Dropbox::new(tokens)?),
         SyncProvider::GoogleDrive => Arc::new(GoogleDrive::new(tokens)?),
-        SyncProvider::OneDrive => Arc::new(OneDrive::new(tokens)?),
         SyncProvider::Folder => return Err(SyncServiceError::NoFolder),
     })
 }
@@ -559,7 +753,7 @@ mod tests {
         let (_dir, _store, service) = device(CloudClients::default());
 
         let error = service
-            .connect(SyncProvider::Dropbox, None, |_| Ok(()))
+            .connect(SyncProvider::GoogleDrive, None, |_| Ok(()))
             .await
             .unwrap_err();
 
@@ -593,7 +787,8 @@ mod tests {
 
         assert_eq!(b.profiles.get().await.unwrap().unwrap().ftp_w, Some(250));
         let status = service_b.status();
-        assert_eq!(status.devices, 1);
+        assert_eq!(status.devices.len(), 2, "this device and A");
+        assert!(status.devices[0].this_device);
         assert_eq!(status.revision, 1);
         assert!(status.last_sync_at.is_some());
         assert_eq!(merged.load(Ordering::SeqCst), 1);
@@ -625,6 +820,76 @@ mod tests {
         );
         next.restore().await.unwrap();
         assert_eq!(next.status().account, None);
+    }
+
+    #[tokio::test]
+    async fn the_profile_choice_waits_for_a_round_that_brings_the_others() {
+        let shared = tempfile::tempdir().unwrap();
+        let folder = shared.path().to_string_lossy().into_owned();
+        let (_da, a, service_a) = device(folders());
+        let (db, b, service_b) = device(folders());
+        b.profiles.save(&profile(200)).await.unwrap();
+        a.profiles.save(&profile(250)).await.unwrap();
+        service_a
+            .connect(SyncProvider::Folder, Some(folder.clone()), |_| Ok(()))
+            .await
+            .unwrap();
+        assert!(service_a.round().await);
+        service_b
+            .connect(SyncProvider::Folder, Some(folder), |_| Ok(()))
+            .await
+            .unwrap();
+
+        // The app quits before B's first round, and starts again
+        let again = Store::open(db.path().join("fiets.db"), Arc::new(|_| {}));
+        let next = SyncService::new(
+            again.sync.clone(),
+            Arc::new(MemoryVault::default()),
+            folders(),
+        );
+        next.restore().await.unwrap();
+        assert!(
+            next.status().profile_choice.is_none(),
+            "nothing to choose yet"
+        );
+        assert!(next.round().await);
+
+        let choice = next.status().profile_choice.expect("asked which to keep");
+        assert_eq!(choice.this_device.ftp_w, Some(200));
+        drop(b);
+    }
+
+    #[tokio::test]
+    async fn the_profile_offered_is_this_device_s_as_it_was_when_the_others_arrived() {
+        let shared = tempfile::tempdir().unwrap();
+        let folder = shared.path().to_string_lossy().into_owned();
+        let (_da, a, service_a) = device(folders());
+        let (_db, b, service_b) = device(folders());
+        b.profiles.save(&profile(200)).await.unwrap();
+        service_b
+            .connect(SyncProvider::Folder, Some(folder.clone()), |_| Ok(()))
+            .await
+            .unwrap();
+        // Alone in the storage so far (or the others' files not copied in yet)
+        assert!(service_b.round().await);
+        assert!(service_b.status().profile_choice.is_none());
+        b.profiles.save(&profile(210)).await.unwrap();
+        assert!(service_b.round().await);
+
+        a.profiles.save(&profile(250)).await.unwrap();
+        service_a
+            .connect(SyncProvider::Folder, Some(folder), |_| Ok(()))
+            .await
+            .unwrap();
+        assert!(service_a.round().await);
+        assert!(service_b.round().await);
+
+        let choice = service_b
+            .status()
+            .profile_choice
+            .expect("asked which to keep");
+        assert_eq!(choice.this_device.ftp_w, Some(210));
+        assert_eq!(choice.synced.ftp_w, Some(250));
     }
 
     #[tokio::test]
@@ -678,6 +943,64 @@ mod tests {
             folder: true,
             ..CloudClients::default()
         }
+    }
+
+    #[tokio::test]
+    async fn a_device_removed_on_another_turns_syncing_off_and_comes_back_as_a_new_one() {
+        let shared = tempfile::tempdir().unwrap();
+        let folder = shared.path().to_string_lossy().into_owned();
+        let (_da, a, service_a) = device(folders());
+        let (_db, b, service_b) = device(folders());
+        for service in [&service_a, &service_b] {
+            service
+                .connect(SyncProvider::Folder, Some(folder.clone()), |_| Ok(()))
+                .await
+                .unwrap();
+            assert!(service.round().await);
+        }
+        assert!(service_a.round().await);
+        let old = b.sync.site_id().await.unwrap();
+
+        service_a.remove_device(&old).await.unwrap();
+        a.profiles.save(&profile(260)).await.unwrap();
+        assert!(service_a.round().await);
+        let revision = service_b.status().revision;
+        assert!(!service_b.round().await);
+
+        let status = service_b.status();
+        assert_eq!(status.account, None);
+        assert!(!status.syncing);
+        assert_eq!(
+            status.revision,
+            revision + 1,
+            "what the last round merged is shown"
+        );
+        assert_eq!(b.profiles.get().await.unwrap().unwrap().ftp_w, Some(260));
+        assert!(status.error.unwrap().contains("removed this one"));
+        assert_ne!(b.sync.site_id().await.unwrap(), old);
+        service_b
+            .connect(SyncProvider::Folder, Some(folder), |_| Ok(()))
+            .await
+            .unwrap();
+        assert!(service_b.round().await);
+        assert!(service_a.round().await);
+        assert_eq!(
+            service_a.status().devices.len(),
+            2,
+            "A and B, under its new id"
+        );
+    }
+
+    #[tokio::test]
+    async fn rounds_wait_while_paused() {
+        let (_dir, _store, service) = device(folders());
+        let riding = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let flag = riding.clone();
+        service.pause_while(Arc::new(move || flag.load(Ordering::SeqCst)));
+
+        assert!(service.paused());
+        riding.store(false, Ordering::SeqCst);
+        assert!(!service.paused());
     }
 
     fn device(clients: CloudClients) -> (tempfile::TempDir, Store, SyncService) {

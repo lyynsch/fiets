@@ -1,5 +1,7 @@
+import { formatWeight, type UserProfile } from '@/profile/profile.models';
+
 /** `SyncProviderDto` in src-tauri/src/ipc/sync.rs: where the devices meet */
-export type SyncProvider = 'dropbox' | 'googleDrive' | 'oneDrive' | 'folder';
+export type SyncProvider = 'googleDrive' | 'folder';
 
 /** `SyncStatusDto` in src-tauri/src/ipc/sync.rs: syncing with the rider's other devices */
 export interface SyncStatus {
@@ -18,10 +20,33 @@ export interface SyncStatus {
   warning: string | null;
   /** The storage no longer takes Fiets's access: connect again */
   needsReconnect: boolean;
-  /** The other devices that sync through the storage */
-  devices: number;
+  /** The devices that sync through the storage, this one first */
+  devices: SyncDevice[];
+  /**
+   * Set after connecting when this device's profile and the synced one differ: the rider picks
+   * which to keep
+   */
+  profileChoice: ProfileChoice | null;
+  /** Rounds wait while a workout runs */
+  paused: boolean;
   /** Changes whenever another device's changes were written here */
   revision: number;
+}
+
+/** `SyncDeviceDto`: a device that syncs through the storage */
+export interface SyncDevice {
+  /** Its site id */
+  id: string;
+  name: string;
+  thisDevice: boolean;
+  /** Unix ms, the newest of its files merged here, null for this device or none yet */
+  seenAt: number | null;
+}
+
+/** `ProfileChoiceDto`: the profile this device had before syncing, and the one it got */
+export interface ProfileChoice {
+  thisDevice: UserProfile;
+  synced: UserProfile;
 }
 
 export interface SyncAccount {
@@ -31,16 +56,14 @@ export interface SyncAccount {
 }
 
 export const PROVIDER_LABELS: Record<SyncProvider, string> = {
-  dropbox: 'Dropbox',
   googleDrive: 'Google Drive',
-  oneDrive: 'OneDrive',
   folder: 'A folder',
 };
 
 /** In the order the buttons show them */
-export const PROVIDERS: SyncProvider[] = ['dropbox', 'googleDrive', 'oneDrive', 'folder'];
+export const PROVIDERS: SyncProvider[] = ['googleDrive', 'folder'];
 
-/** Where Fiets syncs through, as a sentence's end: "Dropbox (lyn@example.com)" */
+/** Where Fiets syncs through, as a sentence's end: "Google Drive (lyn@example.com)" */
 export const accountText = (account: SyncAccount): string => {
   if (account.provider === 'folder') {
     return account.folder ?? 'a folder';
@@ -50,9 +73,35 @@ export const accountText = (account: SyncAccount): string => {
 };
 
 /** The other devices, as a sentence */
-export const devicesText = (devices: number): string => {
-  if (devices === 0) {
+export const devicesText = (devices: SyncDevice[]): string => {
+  const others = devices.filter((device) => !device.thisDevice).length;
+  if (others === 0) {
     return 'No other device syncs here yet. Turn syncing on there with the same storage.';
   }
-  return devices === 1 ? '1 other device syncs here.' : `${devices} other devices sync here.`;
+  return others === 1 ? '1 other device syncs here.' : `${others} other devices sync here.`;
+};
+
+/** The profile's fields that differ between the two, as "label: this device's → synced" */
+export const profileDifferences = (
+  choice: ProfileChoice
+): { label: string; thisDevice: string; synced: string }[] => {
+  const show = (value: string | number | null, unit = '') =>
+    value === null || value === '' ? '—' : `${value}${unit}`;
+  const fields: { label: string; of: (p: UserProfile) => string }[] = [
+    { label: 'Name', of: (p) => show(p.name) },
+    {
+      label: 'Weight',
+      of: (p) => (p.weightKg === null ? '—' : formatWeight(p.weightKg, p.weightUnit)),
+    },
+    { label: 'FTP', of: (p) => show(p.ftp, ' W') },
+    { label: 'Date format', of: (p) => p.dateFormat },
+    { label: 'Weight unit', of: (p) => p.weightUnit },
+  ];
+  return fields
+    .map(({ label, of }) => ({
+      label,
+      thisDevice: of(choice.thisDevice),
+      synced: of(choice.synced),
+    }))
+    .filter((field) => field.thisDevice !== field.synced);
 };

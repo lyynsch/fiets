@@ -48,12 +48,37 @@ export const useConnectSync = () => {
   });
 };
 
-export const useDisconnectSync = () => {
+/** A command that answers with the new status */
+const useStatusMutation = <A>(command: string, args: (arg: A) => Record<string, unknown>) => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: () => invoke<SyncStatus>('disconnect_sync'),
+    mutationFn: (arg: A) => invoke<SyncStatus>(command, args(arg)),
     onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
     onSettled: () => queryClient.invalidateQueries({ queryKey: STATUS_KEY }),
+  });
+};
+
+export const useDisconnectSync = () => useStatusMutation<void>('disconnect_sync', () => ({}));
+
+/** Names a device, on every device */
+export const useRenameSyncDevice = () =>
+  useStatusMutation('rename_sync_device', ({ id, name }: { id: string; name: string }) => ({
+    id,
+    name,
+  }));
+
+/** Removes another device from syncing: its files go, what it synced stays */
+export const useRemoveSyncDevice = () =>
+  useStatusMutation('remove_sync_device', (id: string) => ({ id }));
+
+/** After connecting: keeps this device's profile (everywhere) or the synced one */
+export const useKeepSyncProfile = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (thisDevice: boolean) => invoke<SyncStatus>('keep_sync_profile', { thisDevice }),
+    onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
+    // The profile may have changed
+    onSettled: () => queryClient.invalidateQueries(),
   });
 };
 

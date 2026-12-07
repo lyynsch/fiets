@@ -23,6 +23,11 @@ pub struct IntervalsStatusDto {
     pub needs_reconnect: bool,
     /** Planned rides on intervals.icu that Fiets can't run */
     pub not_runnable: usize,
+    /**
+     * While not connected here: the athlete the plans are linked to (connected on another
+     * device that syncs, or here before), null if none
+     */
+    pub linked_athlete: Option<String>,
     /** Changes whenever the plans or the rides' uploads changed: read them again */
     pub revision: u64,
 }
@@ -45,6 +50,7 @@ impl From<&IntervalsStatus> for IntervalsStatusDto {
             error: status.error.clone(),
             needs_reconnect: status.needs_reconnect,
             not_runnable: status.not_runnable,
+            linked_athlete: status.linked_athlete.clone(),
             revision: status.revision,
         }
     }
@@ -77,6 +83,7 @@ mod tests {
             error: Some("offline".into()),
             needs_reconnect: false,
             not_runnable: 2,
+            linked_athlete: None,
             revision: 7,
         });
 
@@ -91,6 +98,7 @@ mod tests {
                 "error": "offline",
                 "needsReconnect": false,
                 "notRunnable": 2,
+                "linkedAthlete": null,
                 "revision": 7,
             })
         );

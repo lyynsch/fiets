@@ -52,3 +52,39 @@ pub async fn disconnect_sync(sync: State<'_, SyncService>) -> AppResult<SyncStat
 pub fn sync_now(sync: State<'_, SyncService>) {
     sync.sync_soon();
 }
+
+/** Names a device that syncs (this one or another), on every device */
+#[tauri::command(async)]
+pub async fn rename_sync_device(
+    id: String,
+    name: String,
+    sync: State<'_, SyncService>,
+) -> AppResult<SyncStatusDto> {
+    let status = sync.rename_device(&id, &name).await?;
+    Ok(SyncStatusDto::from(&status))
+}
+
+/**
+ * Removes another device from syncing, on every device: its files go and are ignored. What it
+ * synced stays.
+ */
+#[tauri::command(async)]
+pub async fn remove_sync_device(
+    id: String,
+    sync: State<'_, SyncService>,
+) -> AppResult<SyncStatusDto> {
+    let status = sync.remove_device(&id).await?;
+    Ok(SyncStatusDto::from(&status))
+}
+
+/**
+ * After connecting, keeps this device's profile (on every device) or the synced one.
+ */
+#[tauri::command(async)]
+pub async fn keep_sync_profile(
+    this_device: bool,
+    sync: State<'_, SyncService>,
+) -> AppResult<SyncStatusDto> {
+    let status = sync.keep_profile(this_device).await?;
+    Ok(SyncStatusDto::from(&status))
+}

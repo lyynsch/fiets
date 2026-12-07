@@ -41,8 +41,19 @@ const useStatusMutation = (command: string) => {
   });
 };
 
-/** Signs in in the browser; settles once the rider allowed Fiets, refused, or gave up */
-export const useConnectIntervals = () => useStatusMutation('connect_intervals');
+/**
+ * Signs in in the browser; settles once the rider allowed Fiets, refused, or gave up. Another
+ * athlete than the plans are linked to rejects as `anotherAthlete`, unless `replace`.
+ */
+export const useConnectIntervals = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ replace }: { replace: boolean }) =>
+      invoke<IntervalsStatus>('connect_intervals', { replace }),
+    onSuccess: (status) => queryClient.setQueryData(STATUS_KEY, status),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: STATUS_KEY }),
+  });
+};
 
 export const useDisconnectIntervals = () => useStatusMutation('disconnect_intervals');
 

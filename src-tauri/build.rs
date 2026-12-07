@@ -3,12 +3,10 @@ use std::{env, fs};
 /// The OAuth client ids (and Google's client secret, which a desktop app can't keep secret),
 /// compiled in as `FIETS_<NAME>`. Each is taken from the environment if set there, else from
 /// `<NAME>` in the repo root's `.env`. A missing one leaves its service unconnectable.
-const CLIENT_IDS: [&str; 5] = [
+const CLIENT_IDS: [&str; 3] = [
     "INTERVALS_CLIENT_ID",
-    "DROPBOX_CLIENT_ID",
     "GOOGLE_CLIENT_ID",
     "GOOGLE_CLIENT_SECRET",
-    "ONEDRIVE_CLIENT_ID",
 ];
 
 fn client_ids() {

@@ -1,19 +1,28 @@
 //! What Fiets keeps for intervals.icu: the account, each plan's link to its event and the state
 //! they last agreed on, the events of plans deleted in Fiets, and the rides to upload.
 
-use rusqlite::{params, OptionalExtension, Row, Transaction};
 use fiets_workout::record::WorkoutRecord;
 use fiets_workout::workout_parser::{Block, Workout};
+use rusqlite::{params, OptionalExtension, Row, Transaction};
 
 use crate::codec::block::BlocksCodec;
 use crate::codec::completed_workout::CompletedWorkoutCodec;
 use crate::codec::Codec;
+use crate::completed_workouts::recorded_here;
 use crate::database::{unix_ms_now, Database};
 use crate::error::StoreError;
 use crate::planned_workouts::{remove_unused_plan_workouts, PlannedWorkoutId};
 use crate::retry::RetryPolicy;
 use crate::workout_history::{CompletedWorkoutId, PerceivedEffort, UploadStatus};
 use crate::workout_library::WorkoutId;
+
+/**
+ * Whether plan `p`'s link is to an event of the account's athlete. A link made for another
+ * athlete (merged from a device that hadn't heard of the change yet) counts as none: that
+ * athlete's events can't be reached with this account's token.
+ */
+const OWN_LINK: &str = "(p.intervals_athlete_id IS NULL
+  OR p.intervals_athlete_id = (SELECT athlete_id FROM intervals_account))";
 
 /**
  * intervals.icu's side of the database. The token isn't here: the app keeps it in the OS
@@ -54,7 +63,16 @@ pub struct SyncPlan {
     pub synced: Option<SyncedState>,
     /** None once its library workout is deleted, or if it can't be read */
     pub workout: Option<PlanWorkout>,
+    /**
+     * Made on another of the rider's devices within `HOLD_BACK`, while syncing: that device
+     * creates its event, and this one would make a second before the link reaches it. Later
+     * any device may, should the one that made it not be connected to intervals.icu.
+     */
+    pub held_back: bool,
 }
+
+/** How long a plan made on another device is left to it to put on intervals.icu, in ms */
+pub const HOLD_BACK_MS: i64 = 60 * 60 * 1000;
 
 /**
  * What a plan and its event last agreed on.
@@ -122,9 +140,7 @@ impl IntervalsLinks {
     }
 
     pub async fn account(&self) -> Result<Option<IntervalsAccount>, StoreError> {
-        self.database
-            .read(RetryPolicy::Interactive, account)
-            .await
+        self.database.read(RetryPolicy::Interactive, account).await
     }
 
     /**
@@ -146,7 +162,7 @@ impl IntervalsLinks {
                     tx.execute_batch(
                         "UPDATE planned_workouts SET intervals_event_id = NULL,
                            synced_planned_for = NULL, synced_content = NULL,
-                           synced_updated = NULL;
+                           synced_updated = NULL, intervals_athlete_id = NULL;
                          DELETE FROM intervals_deleted_events;
                          DELETE FROM intervals_uploads WHERE status != 'uploaded';",
                     )?;
@@ -165,6 +181,23 @@ impl IntervalsLinks {
                     params![athlete_id, athlete_name, now],
                 )?;
                 account(tx)?.ok_or(StoreError::IntervalsNotConnected)
+            })
+            .await
+    }
+
+    /** How many plans are linked to an event of the account's */
+    pub async fn linked_plans(&self) -> Result<usize, StoreError> {
+        self.database
+            .read(RetryPolicy::Interactive, |tx| {
+                let count: i64 = tx.query_row(
+                    &format!(
+                        "SELECT count(*) FROM planned_workouts p
+                         WHERE p.intervals_event_id IS NOT NULL AND {OWN_LINK}"
+                    ),
+                    [],
+                    |row| row.get(0),
+                )?;
+                Ok(usize::try_from(count).unwrap_or(0))
             })
             .await
     }
@@ -202,6 +235,7 @@ impl IntervalsLinks {
         to: i64,
         events: Vec<i64>,
     ) -> Result<Vec<SyncPlan>, StoreError> {
+        let held_since = unix_ms_now().saturating_sub(HOLD_BACK_MS);
         self.database
             .read(RetryPolicy::Background, move |tx| {
                 let events = format!(
@@ -212,19 +246,28 @@ impl IntervalsLinks {
                         .collect::<Vec<_>>()
                         .join(",")
                 );
-                let mut statement = tx.prepare(
-                    "SELECT p.id, p.plan_key, p.planned_for, p.intervals_event_id,
-                       p.synced_planned_for, p.synced_content, p.synced_updated,
-                       w.id, w.name, w.format_version, w.blocks
+                let mut statement = tx.prepare(&format!(
+                    "SELECT p.id, p.plan_key, p.planned_for,
+                       CASE WHEN {OWN_LINK} THEN p.intervals_event_id END,
+                       CASE WHEN {OWN_LINK} THEN p.synced_planned_for END,
+                       CASE WHEN {OWN_LINK} THEN p.synced_content END,
+                       CASE WHEN {OWN_LINK} THEN p.synced_updated END,
+                       w.id, w.name, w.format_version, w.blocks,
+                       EXISTS (SELECT 1 FROM sync_account) AND p.created_at >= ?4
+                         AND EXISTS (SELECT 1 FROM sync_clock k
+                                     WHERE k.entity = 'plan' AND k.row_key = p.plan_key
+                                       AND k.field = ''
+                                       AND k.site_id != (SELECT site_id FROM sync_state))
                      FROM planned_workouts p LEFT JOIN workouts w ON w.id = p.workout_id
                      WHERE (p.planned_for >= ?1 AND p.planned_for < ?2)
-                        OR p.intervals_event_id IN (SELECT value FROM json_each(?3))
-                        OR (p.intervals_event_id IS NOT NULL
+                        OR (p.intervals_event_id IN (SELECT value FROM json_each(?3))
+                            AND {OWN_LINK})
+                        OR (p.intervals_event_id IS NOT NULL AND {OWN_LINK}
                             AND p.planned_for IS NOT p.synced_planned_for)
                      ORDER BY p.planned_for, p.id",
-                )?;
+                ))?;
                 let plans = statement
-                    .query_map(params![from, to, events], sync_plan_from_row)?
+                    .query_map(params![from, to, events, held_since], sync_plan_from_row)?
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(plans)
             })
@@ -244,7 +287,8 @@ impl IntervalsLinks {
             .write(RetryPolicy::Background, move |tx| {
                 tx.execute(
                     "UPDATE planned_workouts SET intervals_event_id = ?1,
-                       synced_planned_for = ?2, synced_content = ?3, synced_updated = ?4
+                       synced_planned_for = ?2, synced_content = ?3, synced_updated = ?4,
+                       intervals_athlete_id = (SELECT athlete_id FROM intervals_account)
                      WHERE id = ?5",
                     params![
                         event_id,
@@ -334,7 +378,8 @@ impl IntervalsLinks {
                 };
                 tx.execute(
                     "UPDATE planned_workouts SET intervals_event_id = ?1,
-                       synced_planned_for = ?2, synced_content = ?3, synced_updated = ?4
+                       synced_planned_for = ?2, synced_content = ?3, synced_updated = ?4,
+                       intervals_athlete_id = (SELECT athlete_id FROM intervals_account)
                      WHERE id = ?5",
                     params![event_id, planned_for, synced.content, synced.updated, id],
                 )?;
@@ -357,10 +402,19 @@ impl IntervalsLinks {
             .await
     }
 
-    /** The events of plans deleted in Fiets, to delete on intervals.icu */
+    /**
+     * The events of plans deleted in Fiets, to delete on intervals.icu. Those of another
+     * athlete than the account's are dropped: this account can't delete them.
+     */
     pub async fn deleted_events(&self) -> Result<Vec<i64>, StoreError> {
         self.database
-            .read(RetryPolicy::Background, |tx| {
+            .write(RetryPolicy::Background, |tx| {
+                tx.execute(
+                    "DELETE FROM intervals_deleted_events
+                     WHERE athlete_id IS NOT (SELECT athlete_id FROM intervals_account)
+                       AND athlete_id IS NOT NULL",
+                    [],
+                )?;
                 let mut statement =
                     tx.prepare("SELECT event_id FROM intervals_deleted_events ORDER BY event_id")?;
                 let ids = statement.query_map([], |row| row.get(0))?;
@@ -384,7 +438,8 @@ impl IntervalsLinks {
 
     /**
      * Queues the completed workouts started since Fiets was connected that aren't queued yet.
-     * Nothing while it isn't connected.
+     * Nothing while it isn't connected, and never another device's ride (its record isn't
+     * here; that device uploads it).
      */
     pub async fn queue_new_rides(&self) -> Result<usize, StoreError> {
         let now = unix_ms_now();
@@ -395,7 +450,8 @@ impl IntervalsLinks {
                        (completed_workout_id, status, next_attempt_at, updated_at)
                      SELECT c.id, 'pending', ?1, ?1
                      FROM completed_workouts c JOIN intervals_account a ON a.connected = 1
-                     WHERE c.status != 'recording' AND c.started_at >= a.connected_at
+                     WHERE c.status != 'recording' AND c.recorded_here = 1
+                       AND c.started_at >= a.connected_at
                      ON CONFLICT DO NOTHING",
                     [now],
                 )?)
@@ -415,26 +471,20 @@ impl IntervalsLinks {
                     "INSERT INTO intervals_uploads
                        (completed_workout_id, status, next_attempt_at, updated_at)
                      SELECT id, 'pending', ?1, ?1 FROM completed_workouts
-                     WHERE id = ?2 AND status != 'recording'
+                     WHERE id = ?2 AND status != 'recording' AND recorded_here = 1
                      ON CONFLICT (completed_workout_id) DO UPDATE SET
                        status = 'pending', attempts = 0, next_attempt_at = ?1, error = NULL,
                        updated_at = ?1
                      WHERE status != 'uploaded'",
                     params![now, id.0],
                 )?;
-                let exists = inserted > 0
-                    || tx
-                        .query_row(
-                            "SELECT 1 FROM completed_workouts WHERE id = ?1",
-                            [id.0],
-                            |_| Ok(()),
-                        )
-                        .optional()?
-                        .is_some();
-                if exists {
-                    Ok(())
-                } else {
-                    Err(StoreError::CompletedWorkoutNotFound(id.0))
+                if inserted > 0 {
+                    return Ok(());
+                }
+                match recorded_here(tx, id.0)? {
+                    Some(true) => Ok(()),
+                    Some(false) => Err(StoreError::RecordedElsewhere(id.0)),
+                    None => Err(StoreError::CompletedWorkoutNotFound(id.0)),
                 }
             })
             .await
@@ -444,8 +494,9 @@ impl IntervalsLinks {
     pub async fn due_uploads(&self, now: i64, limit: u32) -> Result<Vec<DueUpload>, StoreError> {
         self.database
             .read(RetryPolicy::Background, move |tx| {
-                let mut statement = tx.prepare(
-                    "SELECT c.id, c.recording_id, w.name, p.intervals_event_id, u.attempts,
+                let mut statement = tx.prepare(&format!(
+                    "SELECT c.id, c.recording_id, w.name,
+                       CASE WHEN {OWN_LINK} THEN p.intervals_event_id END, u.attempts,
                        c.format_version, c.data
                      FROM intervals_uploads u
                      JOIN completed_workouts c ON c.id = u.completed_workout_id
@@ -454,7 +505,7 @@ impl IntervalsLinks {
                      WHERE u.status = 'pending' AND u.next_attempt_at <= ?1
                        AND c.data IS NOT NULL
                      ORDER BY u.next_attempt_at, c.id LIMIT ?2",
-                )?;
+                ))?;
                 let rows = statement
                     .query_map(params![now, limit], |row| {
                         Ok((
@@ -678,6 +729,7 @@ fn sync_plan_from_row(row: &Row<'_>) -> rusqlite::Result<SyncPlan> {
         event_id: row.get(3)?,
         synced,
         workout,
+        held_back: row.get(11)?,
     })
 }
 
@@ -699,11 +751,7 @@ mod tests {
         let (_dir, store) = store();
         assert_eq!(store.intervals.account().await.unwrap(), None);
 
-        let account = store
-            .intervals
-            .connect("i1", Some("Lyn"))
-            .await
-            .unwrap();
+        let account = store.intervals.connect("i1", Some("Lyn")).await.unwrap();
         store.intervals.disconnect().await.unwrap();
 
         assert!(account.connected);
@@ -736,7 +784,10 @@ mod tests {
         let plan = pulled(&store, 10, DAY).await;
         let again = pulled(&store, 10, DAY).await;
 
-        assert_eq!(plan, again, "pulling the same event again changes the same plan");
+        assert_eq!(
+            plan, again,
+            "pulling the same event again changes the same plan"
+        );
         let stored = store.plans.get(plan).await.unwrap();
         assert_eq!(stored.workout_name.as_deref(), Some("4x8"));
         assert_eq!(stored.intervals_event_id, Some(10));
@@ -847,7 +898,10 @@ mod tests {
         assert_eq!(store.intervals.deleted_events().await.unwrap(), [10]);
         store.intervals.forget_deleted_event(10).await.unwrap();
         assert!(store.intervals.deleted_events().await.unwrap().is_empty());
-        assert!(store.library.get(workout).await.is_err(), "its own workout went too");
+        assert!(
+            store.library.get(workout).await.is_err(),
+            "its own workout went too"
+        );
     }
 
     #[tokio::test]

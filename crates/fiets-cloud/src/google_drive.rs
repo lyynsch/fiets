@@ -34,7 +34,6 @@ pub fn oauth_client(client_id: String, client_secret: Option<String>) -> OAuthCl
         client_secret,
         scope: Some("https://www.googleapis.com/auth/drive.appdata"),
         extra: &[("access_type", "offline"), ("prompt", "consent")],
-        redirect_host: "127.0.0.1",
     }
 }
 

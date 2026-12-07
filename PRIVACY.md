@@ -44,19 +44,20 @@ any time in intervals.icu's settings.
 ## Syncing between your devices
 
 Only if you turn it on (Profile → Sync between devices), Fiets copies your profile, your workout
-library and your planned workouts (with their links to intervals.icu) to the other devices you
-turn it on for. It does that through a cloud storage of your own choice, never through a
+library, your planned workouts (with their links to intervals.icu), a summary of each ride (when
+it started and ended, how long, which workout and plan, how hard it felt), the intervals.icu
+athlete you connected (id and name, never the token) and each device's name (your computer's
+name at first, which you can change) to the other devices you turn it on for. It does that through a cloud storage of your own choice, never through a
 server of Fiets':
 
-- **Dropbox, Google Drive or OneDrive**: Fiets asks only for access to a folder of its own
-  (Dropbox's and OneDrive's `Apps/Fiets` folder, Google Drive's hidden app data folder), not to
-  your other files, and asks for your account's name or email address to show which account
-  it is. What these services do with the files is covered by their own privacy policies.
+- **Google Drive**: Fiets asks only for access to a folder of its own (Google Drive's hidden
+  app data folder), not to your other files, and asks for your account's name or email address
+  to show which account it is. What these services do with the files is covered by their own privacy policies.
 - **A folder** on your computer: the files go wherever the program that syncs that folder
   (iCloud Drive, Syncthing, a desktop client) takes them.
 
-The files hold the synced data as JSON and a random id per device. Your rides are not synced;
-they stay on the device you rode them on. The storage's sign-in token is kept like the
+The files hold the synced data as JSON and a random id per device. A ride's recording (power,
+heart rate, cadence and speed over time) is not synced; it stays on the device you rode on. The storage's sign-in token is kept like the
 intervals.icu token: in your operating system's keychain, on Android encrypted with a Keystore
 key. Turning syncing off deletes that token; the files stay in the storage, and you can delete
 Fiets' folder there yourself.

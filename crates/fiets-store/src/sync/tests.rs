@@ -5,8 +5,14 @@ use fiets_workout::workout_parser::{Block, Workout};
 use rusqlite::params;
 
 use super::*;
-use crate::test_support::store;
+use fiets_workout::record::RecordEnd;
+use fiets_workout::recorder::{JournalHeader, RecordingJournal};
+
+use crate::database::unix_ms_now;
+use crate::error::StoreError;
+use crate::test_support::{completed, events, finished, header_at, store};
 use crate::user_profiles::{DateFormat, UserProfile, WeightUnit};
+use crate::workout_history::PerceivedEffort;
 use crate::workout_library::{WorkoutId, WorkoutLabels};
 use crate::Store;
 
@@ -369,21 +375,21 @@ async fn a_row_a_newer_fiets_wrote_is_skipped_and_the_rest_merged() {
 async fn connecting_to_another_storage_starts_over() {
     let (_dir, a) = store();
     a.sync
-        .connect(SyncProvider::Dropbox, Some("lyn"), None)
+        .connect(SyncProvider::GoogleDrive, Some("lyn"), None, "A")
         .await
         .unwrap();
     a.sync.uploaded(3, 10).await.unwrap();
 
     let same = a
         .sync
-        .connect(SyncProvider::Dropbox, Some("lyn"), None)
+        .connect(SyncProvider::GoogleDrive, Some("lyn"), None, "A")
         .await
         .unwrap();
     assert_eq!((same.next_seq, same.exported_version), (4, 10));
 
     let other = a
         .sync
-        .connect(SyncProvider::Folder, None, Some("/sync"))
+        .connect(SyncProvider::Folder, None, Some("/sync"), "A")
         .await
         .unwrap();
     assert_eq!((other.next_seq, other.exported_version), (1, 0));
@@ -391,6 +397,509 @@ async fn connecting_to_another_storage_starts_over() {
 
     a.sync.disconnect().await.unwrap();
     assert_eq!(a.sync.account().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn the_latest_edit_wins_however_often_the_other_device_edited() {
+    let ((_da, a), (_db, b)) = (store(), store());
+    a.library
+        .import(FILE, &workout("Sweet spot", 0.9))
+        .await
+        .unwrap();
+    send(&a, &b).await;
+    let (on_a, on_b) = (only_workout(&a).await, only_workout(&b).await);
+
+    for name in ["A one", "A two", "A three"] {
+        a.library.rename(on_a, name).await.unwrap();
+    }
+    later().await;
+    b.library.rename(on_b, "B, later").await.unwrap();
+    exchange(&a, &b).await;
+
+    assert_eq!(a.library.get(on_a).await.unwrap().entry.name, "B, later");
+    assert_same(&a, &b).await;
+}
+
+#[tokio::test]
+async fn a_device_whose_clock_is_behind_still_edits_after_what_it_merged() {
+    let ((_da, a), (_db, b)) = (store(), store());
+    a.profiles.save(&profile("Lyn", Some(250))).await.unwrap();
+    let mut set = changes_of(&a).await;
+    // A's clock runs a day ahead
+    for change in &mut set.changes {
+        if !change.field.is_empty() {
+            change.version += 24 * 60 * 60 * 1000 * tables::HLC_PER_MS;
+        }
+    }
+    b.sync.merge(set.clone()).await.unwrap();
+
+    b.profiles.save(&profile("Lyn", Some(260))).await.unwrap();
+    let back = changes_of(&b).await;
+    let ftp = |set: &ChangeSet| {
+        set.changes
+            .iter()
+            .find(|c| c.entity == "profile" && c.field == "ftp_w")
+            .unwrap()
+            .version
+    };
+    assert!(ftp(&back) > ftp(&set), "B's edit comes after A's");
+}
+
+#[tokio::test]
+async fn a_ride_reaches_the_other_device_as_its_summary_and_its_rating_and_delete_come_back() {
+    let ((_da, a), (_db, b)) = (store(), store());
+    let workout = a
+        .library
+        .import(FILE, &workout("Sweet spot", 0.9))
+        .await
+        .unwrap()
+        .id;
+    let plan = a
+        .plans
+        .plan(workout, 1_765_000_000_000, None)
+        .await
+        .unwrap();
+    let header = JournalHeader {
+        library_id: Some(workout.0),
+        planned_id: Some(plan.id.0),
+        ..header_at(1_765_000_100_000)
+    };
+    let ride = completed(&a, header, RecordEnd::Finished).await;
+
+    send(&a, &b).await;
+
+    let rides = b.history.list().await.unwrap();
+    assert_eq!(rides.len(), 1);
+    let there = &rides[0];
+    assert!(!there.recorded_here);
+    assert_eq!(there.started_at, 1_765_000_100_000);
+    assert_eq!(there.end, RecordEnd::Finished);
+    assert_eq!(there.workout_name.as_deref(), Some("Sweet spot"));
+    let b_plans = b.plans.list(0, i64::MAX).await.unwrap();
+    assert_eq!(b_plans[0].rides.len(), 1, "the plan is done there too");
+    assert!(matches!(
+        b.history.get(there.id).await,
+        Err(StoreError::RecordedElsewhere(_))
+    ));
+    assert!(matches!(
+        b.intervals.request_upload(there.id).await,
+        Err(StoreError::RecordedElsewhere(_))
+    ));
+
+    b.history
+        .set_perceived_effort(there.id, Some(PerceivedEffort::Hard))
+        .await
+        .unwrap();
+    send(&b, &a).await;
+    let here = a.history.get(ride).await.unwrap();
+    assert_eq!(here.perceived_effort, Some(PerceivedEffort::Hard));
+    assert!(here.links.planned_workout_id.is_some(), "its links stay");
+
+    b.history.delete(there.id).await.unwrap();
+    send(&b, &a).await;
+    assert_eq!(a.history.list().await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn a_ride_syncs_once_its_record_is_filed() {
+    let (_da, a) = store();
+    let header = header_at(1_765_000_100_000);
+    a.journal.begin(&header).await.unwrap();
+    let rides = |changes: LocalChanges| {
+        changes
+            .changes
+            .iter()
+            .filter(|c| c.entity == "ride")
+            .count()
+    };
+
+    assert_eq!(rides(a.sync.changes_since(0).await.unwrap()), 0);
+
+    a.journal
+        .finish(
+            &header.recording_id,
+            &finished(&events(), RecordEnd::Stopped, 3_000),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rides(a.sync.changes_since(0).await.unwrap()),
+        5,
+        "it exists, with its summary, workout, plan and rating"
+    );
+}
+
+#[tokio::test]
+async fn the_intervals_athlete_syncs_and_another_one_disconnects_the_other_device() {
+    let ((_da, a), (_db, b)) = (store(), store());
+    a.intervals.connect("i1", Some("Lyn")).await.unwrap();
+
+    send(&a, &b).await;
+    let there = b.intervals.account().await.unwrap().unwrap();
+    assert_eq!(there.athlete_id, "i1");
+    assert!(!there.connected, "B has no token of its own yet");
+
+    b.intervals.connect("i1", Some("Lyn")).await.unwrap();
+    a.intervals.connect("i2", Some("Kim")).await.unwrap();
+    send(&a, &b).await;
+    let there = b.intervals.account().await.unwrap().unwrap();
+    assert_eq!(there.athlete_name.as_deref(), Some("Kim"));
+    assert!(!there.connected, "B's token is Lyn's");
+}
+
+#[tokio::test]
+async fn another_athlete_from_another_device_drops_what_this_one_kept_for_the_previous() {
+    let ((_da, a), (_db, b)) = (store(), store());
+    a.intervals.connect("i1", Some("Lyn")).await.unwrap();
+    let workout = a
+        .library
+        .create(&workout("Threshold", 1.0), &labels(&[]))
+        .await
+        .unwrap();
+    let lyns = a
+        .plans
+        .plan(workout.id, 1_765_000_000_000, None)
+        .await
+        .unwrap();
+    a.intervals.set_synced(lyns.id, 10, synced()).await.unwrap();
+    completed(&a, header_at(unix_ms_now()), RecordEnd::Finished).await;
+    assert_eq!(a.intervals.queue_new_rides().await.unwrap(), 1);
+    send(&a, &b).await;
+
+    b.intervals.connect("i2", Some("Kim")).await.unwrap();
+    let kims = b
+        .plans
+        .plan(
+            b.library.list().await.unwrap()[0].id,
+            1_765_100_000_000,
+            None,
+        )
+        .await
+        .unwrap();
+    b.intervals.set_synced(kims.id, 20, synced()).await.unwrap();
+    send(&b, &a).await;
+    a.intervals.connect("i2", Some("Kim")).await.unwrap();
+
+    assert!(
+        a.intervals
+            .due_uploads(i64::MAX, 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "Lyn's ride doesn't go to Kim"
+    );
+    let events: Vec<Option<i64>> = a
+        .intervals
+        .plans(0, i64::MAX, vec![])
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|plan| plan.event_id)
+        .collect();
+    assert_eq!(events.len(), 2);
+    assert!(events.contains(&None), "Lyn's link is gone: {events:?}");
+    assert!(events.contains(&Some(20)), "Kim's stays: {events:?}");
+    send(&a, &b).await;
+    assert_same(&a, &b).await;
+}
+
+#[tokio::test]
+async fn links_and_deletes_made_for_the_previous_athlete_after_the_change_are_left_out() {
+    let ((_da, a), (_db, b)) = (store(), store());
+    a.intervals.connect("i1", Some("Lyn")).await.unwrap();
+    let workout = a
+        .library
+        .create(&workout("Threshold", 1.0), &labels(&[]))
+        .await
+        .unwrap();
+    let plan_at = |day: i64| 1_765_000_000_000 + day * 86_400_000;
+    let mut plans = Vec::new();
+    for day in 0..3 {
+        plans.push(a.plans.plan(workout.id, plan_at(day), None).await.unwrap());
+    }
+    send(&a, &b).await;
+    // B connects Kim. Before A hears of it, A links one plan to Lyn's event and deletes
+    // another that was linked to one.
+    b.intervals.connect("i2", Some("Kim")).await.unwrap();
+    a.intervals
+        .set_synced(plans[0].id, 10, synced())
+        .await
+        .unwrap();
+    a.intervals
+        .set_synced(plans[1].id, 11, synced())
+        .await
+        .unwrap();
+    a.plans.delete(plans[1].id).await.unwrap();
+    assert_eq!(a.intervals.deleted_events().await.unwrap(), [11]);
+
+    exchange(&a, &b).await;
+
+    for (device, store) in [("A", &a), ("B", &b)] {
+        let linked: Vec<Option<i64>> = store
+            .intervals
+            .plans(0, i64::MAX, vec![10])
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|plan| plan.event_id)
+            .collect();
+        assert_eq!(
+            linked,
+            [None, None],
+            "{device}: Lyn's event is no link for Kim"
+        );
+        assert!(
+            store.intervals.deleted_events().await.unwrap().is_empty(),
+            "{device}: Kim's token can't delete Lyn's event"
+        );
+        assert_eq!(store.intervals.linked_plans().await.unwrap(), 0, "{device}");
+    }
+}
+
+#[tokio::test]
+async fn a_disconnected_device_loses_the_first_sync_of_the_athlete() {
+    let ((_da, a), (_db, b)) = (store(), store());
+    b.intervals.connect("i2", Some("Kim")).await.unwrap();
+    a.intervals.connect("i1", Some("Lyn")).await.unwrap();
+    a.intervals.disconnect().await.unwrap();
+    // As the migration records a database from before syncing
+    for store in [&a, &b] {
+        store
+            .sync
+            .database
+            .write(crate::retry::RetryPolicy::Interactive, |tx| {
+                tx.execute_batch(&format!(
+                    "DELETE FROM sync_clock; {}",
+                    super::tables::backfill_sql()
+                ))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    exchange(&a, &b).await;
+
+    let account = b.intervals.account().await.unwrap().unwrap();
+    assert_eq!(
+        (account.athlete_id.as_str(), account.connected),
+        ("i2", true)
+    );
+    assert_eq!(
+        a.intervals.account().await.unwrap().unwrap().athlete_id,
+        "i2"
+    );
+}
+
+#[tokio::test]
+async fn a_plan_made_on_another_device_is_left_to_it_to_put_on_intervals() {
+    let ((_da, a), (_db, b)) = (store(), store());
+    b.sync
+        .connect(SyncProvider::Folder, None, Some("/sync"), "B")
+        .await
+        .unwrap();
+    let workout = a
+        .library
+        .create(&workout("Threshold", 1.0), &labels(&[]))
+        .await
+        .unwrap();
+    a.plans
+        .plan(workout.id, 1_765_000_000_000, None)
+        .await
+        .unwrap();
+    send(&a, &b).await;
+    let mine = b.library.list().await.unwrap()[0].id;
+    b.plans.plan(mine, 1_765_000_000_000, None).await.unwrap();
+
+    let plans = b.intervals.plans(0, i64::MAX, vec![]).await.unwrap();
+
+    let held: Vec<bool> = plans.iter().map(|plan| plan.held_back).collect();
+    assert_eq!(held.iter().filter(|h| **h).count(), 1, "A's: {held:?}");
+    assert_eq!(held.len(), 2);
+    assert!(
+        a.intervals
+            .plans(0, i64::MAX, vec![])
+            .await
+            .unwrap()
+            .iter()
+            .all(|plan| !plan.held_back),
+        "A doesn't sync, and made it"
+    );
+}
+
+#[tokio::test]
+async fn another_storage_forgets_the_devices_of_the_one_before() {
+    let ((_da, a), (_db, b)) = (store(), store());
+    for (store, name) in [(&a, "Laptop"), (&b, "Phone")] {
+        store
+            .sync
+            .connect(SyncProvider::Folder, None, Some("/sync"), name)
+            .await
+            .unwrap();
+    }
+    exchange(&a, &b).await;
+    assert_eq!(a.sync.devices().await.unwrap().len(), 2);
+
+    a.sync
+        .connect(SyncProvider::Folder, None, Some("/elsewhere"), "Laptop")
+        .await
+        .unwrap();
+
+    let names: Vec<String> = a
+        .sync
+        .devices()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    assert_eq!(names, ["Laptop"]);
+    assert!(
+        !b.sync.removed().await.unwrap() && {
+            send(&a, &b).await;
+            !b.sync.removed().await.unwrap()
+        },
+        "forgetting it is no removal"
+    );
+    send(&b, &a).await;
+    assert_eq!(
+        a.sync.devices().await.unwrap().len(),
+        2,
+        "its files bring it back"
+    );
+}
+
+#[tokio::test]
+async fn devices_are_named_renamed_and_removed_on_every_device() {
+    let ((_da, a), (_db, b)) = (store(), store());
+    a.sync
+        .connect(SyncProvider::Folder, None, Some("/sync"), "Laptop")
+        .await
+        .unwrap();
+    b.sync
+        .connect(SyncProvider::Folder, None, Some("/sync"), "Phone")
+        .await
+        .unwrap();
+    exchange(&a, &b).await;
+    let names = |devices: Vec<SyncDevice>| {
+        devices
+            .into_iter()
+            .map(|d| (d.name, d.this_device))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(a.sync.devices().await.unwrap()),
+        [("Laptop".into(), true), ("Phone".into(), false)]
+    );
+
+    let phone = b.sync.site_id().await.unwrap();
+    a.sync.rename_device(&phone, " Pixel ").await.unwrap();
+    send(&a, &b).await;
+    assert_eq!(
+        names(b.sync.devices().await.unwrap()),
+        [("Pixel".into(), true), ("Laptop".into(), false)]
+    );
+
+    a.sync.remove_device(&phone).await.unwrap();
+    send(&a, &b).await;
+    assert_eq!(a.sync.removed_devices().await.unwrap(), [phone]);
+    assert!(b.sync.removed().await.unwrap(), "B hears it was removed");
+    assert!(!a.sync.removed().await.unwrap());
+    let own = a.sync.site_id().await.unwrap();
+    a.sync.remove_device(&own).await.unwrap();
+    assert_eq!(
+        names(a.sync.devices().await.unwrap()),
+        [("Laptop".into(), true)],
+        "not itself"
+    );
+}
+
+#[tokio::test]
+async fn a_device_that_starts_over_uploads_everything_again_under_a_new_name() {
+    let (_da, a) = store();
+    a.sync
+        .connect(SyncProvider::Folder, None, Some("/sync"), "Laptop")
+        .await
+        .unwrap();
+    a.library
+        .import(FILE, &workout("Sweet spot", 0.9))
+        .await
+        .unwrap();
+    let own = changes_of(&a).await;
+    a.sync
+        .uploaded(3, own.changes.len() as i64 + 100)
+        .await
+        .unwrap();
+    assert!(a.sync.wrote(own.clone()).await.unwrap());
+    let mut copy = own.clone();
+    copy.changes[0].version += 1;
+    assert!(!a.sync.wrote(copy).await.unwrap(), "a change it never saw");
+
+    let old = a.sync.site_id().await.unwrap();
+    a.sync
+        .start_over_as_new_device("Laptop (copy)")
+        .await
+        .unwrap();
+
+    let new = a.sync.site_id().await.unwrap();
+    assert_ne!(new, old);
+    let account = a.sync.account().await.unwrap().unwrap();
+    assert_eq!((account.next_seq, account.exported_version), (1, 0));
+    let again = a.sync.changes_since(0).await.unwrap().changes;
+    assert!(again.iter().all(|c| c.site == new), "{again:?}");
+    assert!(again.iter().any(|c| c.entity == "workout"));
+}
+
+#[tokio::test]
+async fn the_rider_chooses_which_profile_to_keep_after_connecting() {
+    let ((_da, a), (_db, b)) = (store(), store());
+    b.profiles.save(&profile("Kim", Some(200))).await.unwrap();
+    later().await;
+    a.profiles.save(&profile("Lyn", Some(250))).await.unwrap();
+    b.sync
+        .connect(SyncProvider::Folder, None, Some("/sync"), "B")
+        .await
+        .unwrap();
+
+    send(&a, &b).await;
+    assert_eq!(
+        b.profiles.get().await.unwrap().unwrap().name,
+        "Lyn",
+        "the later one"
+    );
+    let choice = b.sync.profile_choice(true).await.unwrap().unwrap();
+    assert_eq!(choice.this_device, profile("Kim", Some(200)));
+    assert_eq!(choice.synced, profile("Lyn", Some(250)));
+
+    b.sync.keep_profile(true).await.unwrap();
+    assert_eq!(b.sync.profile_choice(true).await.unwrap(), None);
+    send(&b, &a).await;
+    assert_eq!(
+        a.profiles.get().await.unwrap(),
+        Some(profile("Kim", Some(200)))
+    );
+}
+
+#[tokio::test]
+async fn the_first_device_to_sync_has_no_profile_to_choose_until_others_arrive() {
+    let (_da, a) = store();
+    a.profiles.save(&profile("Lyn", Some(250))).await.unwrap();
+    a.sync
+        .connect(SyncProvider::Folder, None, Some("/sync"), "A")
+        .await
+        .unwrap();
+    a.profiles.save(&profile("Lyn", Some(255))).await.unwrap();
+
+    assert_eq!(a.sync.profile_choice(false).await.unwrap(), None);
+    // A round while it is alone in the storage: its profile as it is now is the one to offer
+    a.sync.refresh_profile_before().await.unwrap();
+    assert_eq!(
+        a.sync.profile_choice(true).await.unwrap(),
+        None,
+        "the others brought the same profile: settled for good"
+    );
+    a.profiles.save(&profile("Lyn", Some(260))).await.unwrap();
+    assert_eq!(a.sync.profile_choice(true).await.unwrap(), None);
 }
 
 /** A's changes as one file */
@@ -486,6 +995,11 @@ async fn link_event(store: &Store, plan: i64, event: i64) {
         .unwrap();
 }
 
+/** Lets the wall clock move on, so the next edit is later to every device */
+async fn later() {
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+}
+
 fn workout(name: &str, power: f64) -> Workout {
     Workout {
         name: name.into(),
@@ -511,5 +1025,13 @@ fn profile(name: &str, ftp_w: Option<u16>) -> UserProfile {
         ftp_w,
         date_format: DateFormat::System,
         weight_unit: WeightUnit::Kg,
+    }
+}
+
+fn synced() -> crate::intervals::SyncedState {
+    crate::intervals::SyncedState {
+        planned_for: 1_765_000_000_000,
+        content: "zwo".to_owned(),
+        updated: None,
     }
 }

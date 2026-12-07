@@ -7,12 +7,20 @@ interface ConfirmDeleteProps {
   /** What deleting does and what stays */
   description: ReactNode;
   onConfirm: () => void;
+  /** The button that deletes, "Delete" unless the deleting has a better name */
+  confirmLabel?: string;
   /** The button that asks */
   children: ReactElement;
 }
 
 /** Asks before deleting: `children` opens the question, and only Delete there deletes. */
-export const ConfirmDelete = ({ title, description, onConfirm, children }: ConfirmDeleteProps) => {
+export const ConfirmDelete = ({
+  title,
+  description,
+  onConfirm,
+  confirmLabel = 'Delete',
+  children,
+}: ConfirmDeleteProps) => {
   const [open, setOpen] = useState(false);
 
   const confirm = () => {
@@ -38,7 +46,7 @@ export const ConfirmDelete = ({ title, description, onConfirm, children }: Confi
                 <Button variant="outline">Cancel</Button>
               </Dialog.ActionTrigger>
               <Button colorPalette="red" onClick={confirm}>
-                Delete
+                {confirmLabel}
               </Button>
             </Dialog.Footer>
             <Dialog.CloseTrigger asChild>

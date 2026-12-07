@@ -16,14 +16,19 @@ pub fn get_intervals_status(intervals: State<'_, IntervalsService>) -> Intervals
 
 /**
  * Opens intervals.icu's sign-in in the browser and waits (up to 5 min) for the rider to allow
- * Fiets, then syncs. `cancel_connect_intervals` stops the wait.
+ * Fiets, then syncs. `cancel_connect_intervals` stops the wait. Another athlete than the plans
+ * are linked to fails as `anotherAthlete`, unless `replace` (the rider said so: their plans
+ * are unlinked).
  */
 #[tauri::command(async)]
 pub async fn connect_intervals<R: Runtime>(
+    replace: Option<bool>,
     app: AppHandle<R>,
     intervals: State<'_, IntervalsService>,
 ) -> AppResult<IntervalsStatusDto> {
-    let status = intervals.connect(|url| open_in_browser(&app, url)).await?;
+    let status = intervals
+        .connect(replace.unwrap_or(false), |url| open_in_browser(&app, url))
+        .await?;
     Ok(IntervalsStatusDto::from(&status))
 }
 

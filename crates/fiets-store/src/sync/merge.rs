@@ -1,7 +1,8 @@
 //! Merging a peer's changes: first into `sync_clock`, field by field (the higher version wins,
 //! a tie goes to the greater site id), then each row whose fields changed is written into its
 //! table from the clock. While that happens `sync_state.applying` is 1, so the triggers don't
-//! record the peer's changes as this device's.
+//! record the peer's changes as this device's. The clock (`sync_state.hlc`) moves past every
+//! version merged, so this device's next edit is later than all it has seen.
 
 use std::collections::BTreeSet;
 
@@ -10,7 +11,9 @@ use serde_json::Value;
 
 use crate::error::StoreError;
 
-use super::tables::{DELETED_EVENT, EXISTS, PLAN, PROFILE, WORKOUT, WORKOUT_TAG};
+use super::tables::{
+    DELETED_EVENT, DEVICE, EXISTS, INTERVALS_ATHLETE, PLAN, PROFILE, RIDE, WORKOUT, WORKOUT_TAG,
+};
 use super::Change;
 
 const LOGGER_TARGET: &str = "SyncMerge";
@@ -51,13 +54,33 @@ impl Fields {
 enum Written {
     Changed,
     Unchanged,
-    /** A workout that this device didn't have: its tags and plans may now be written */
-    NewWorkout(String),
+    /** A row this device didn't have: the rows that refer to it may now be written */
+    New,
 }
+
+/** The order a merge writes rows in: a row before those that refer to it */
+const ORDER: [&str; 8] = [
+    PROFILE,
+    WORKOUT,
+    WORKOUT_TAG,
+    PLAN,
+    RIDE,
+    INTERVALS_ATHLETE,
+    DEVICE,
+    DELETED_EVENT,
+];
 
 pub(crate) fn merge(tx: &Transaction<'_>, changes: &[Change]) -> Result<MergeReport, StoreError> {
     let mut report = MergeReport::default();
     let mut touched: BTreeSet<(String, String)> = BTreeSet::new();
+    let latest = changes
+        .iter()
+        .filter(|change| change.field != EXISTS)
+        .map(|change| change.version)
+        .max();
+    if let Some(latest) = latest {
+        tx.execute("UPDATE sync_state SET hlc = max(hlc, ?1)", [latest])?;
+    }
     for change in changes {
         if wins(tx, change)? {
             tx.execute(
@@ -83,8 +106,7 @@ pub(crate) fn merge(tx: &Transaction<'_>, changes: &[Change]) -> Result<MergeRep
 
     tx.execute("UPDATE sync_state SET applying = 1", [])?;
     let mut queue: Vec<(String, String)> = Vec::new();
-    // A workout before its tags and plans
-    for entity in [PROFILE, WORKOUT, WORKOUT_TAG, PLAN, DELETED_EVENT] {
+    for entity in ORDER {
         queue.extend(touched.iter().filter(|(e, _)| e == entity).cloned());
     }
     let mut done: BTreeSet<(String, String)> = BTreeSet::new();
@@ -97,9 +119,9 @@ pub(crate) fn merge(tx: &Transaction<'_>, changes: &[Change]) -> Result<MergeRep
         match write_row(tx, &entity, &key)? {
             Some(Written::Unchanged) => {}
             Some(Written::Changed) => report.rows += 1,
-            Some(Written::NewWorkout(sync_id)) => {
+            Some(Written::New) => {
                 report.rows += 1;
-                queue.extend(dependents(tx, &sync_id)?);
+                queue.extend(dependents(tx, &entity, &key)?);
             }
             None => report.skipped += 1,
         }
@@ -136,6 +158,9 @@ fn write_row(tx: &Transaction<'_>, entity: &str, key: &str) -> Result<Option<Wri
         WORKOUT => write_workout(tx, key, &fields),
         WORKOUT_TAG => write_tag(tx, key, &fields),
         PLAN => write_plan(tx, key, &fields),
+        RIDE => write_ride(tx, key, &fields),
+        INTERVALS_ATHLETE => write_athlete(tx, &fields),
+        DEVICE => write_device(tx, key, &fields),
         DELETED_EVENT => write_deleted_event(tx, key, &fields),
         // From a newer Fiets: kept in the clock, for when this device knows it.
         _ => Ok(None),
@@ -190,16 +215,30 @@ fn read_fields(tx: &Transaction<'_>, entity: &str, key: &str) -> Result<Fields, 
     Ok(fields)
 }
 
-/** The workouts, tags and plans that refer to a workout this device just got */
-fn dependents(tx: &Transaction<'_>, sync_id: &str) -> Result<Vec<(String, String)>, StoreError> {
-    let mut statement = tx.prepare(
-        "SELECT entity, row_key FROM sync_clock
-         WHERE (entity = ?1 AND field = '' AND json_extract(row_key, '$[0]') = ?3)
-            OR (entity = ?2 AND field = 'workout' AND json_extract(value, '$[0]') = ?3)",
-    )?;
-    let rows = statement.query_map(params![WORKOUT_TAG, PLAN, sync_id], |row| {
-        Ok((row.get(0)?, row.get(1)?))
-    })?;
+/**
+ * The rows that refer to a row this device just got: a workout's tags, plans and rides, a
+ * plan's rides. They may have come before it, and are written again now.
+ */
+fn dependents(
+    tx: &Transaction<'_>,
+    entity: &str,
+    key: &str,
+) -> Result<Vec<(String, String)>, StoreError> {
+    let sql = match entity {
+        WORKOUT => {
+            "SELECT entity, row_key FROM sync_clock
+             WHERE (entity = 'workout_tag' AND field = '' AND json_extract(row_key, '$[0]') = ?1)
+                OR (entity IN ('plan', 'ride') AND field = 'workout'
+                    AND json_extract(value, '$[0]') = ?1)"
+        }
+        PLAN => {
+            "SELECT entity, row_key FROM sync_clock
+             WHERE entity = 'ride' AND field = 'plan' AND json_extract(value, '$[0]') = ?1"
+        }
+        _ => return Ok(Vec::new()),
+    };
+    let mut statement = tx.prepare(sql)?;
+    let rows = statement.query_map([key], |row| Ok((row.get(0)?, row.get(1)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
@@ -350,7 +389,7 @@ fn write_workout(
     Ok(Some(if exists {
         changed_or_not(changed)
     } else {
-        Written::NewWorkout(sync_id.to_owned())
+        Written::New
     }))
 }
 
@@ -405,11 +444,12 @@ fn write_plan(
         return Ok(Some(changed_or_not(deleted > 0)));
     }
     let intervals = fields.group("intervals").and_then(|values| match values {
-        [event, planned_for, content, updated] => Some((
+        [event, planned_for, content, updated, athlete] => Some((
             event.as_i64(),
             planned_for.as_i64(),
             updated_text(content),
             updated_text(updated),
+            updated_text(athlete),
         )),
         _ => None,
     });
@@ -502,16 +542,225 @@ fn write_plan(
             &plan_key,
         )?;
     }
-    if let Some((event, planned_for, content, updated)) = intervals {
+    if let Some((event, planned_for, content, updated, athlete)) = intervals {
         changed |= tx.execute(
             "UPDATE planned_workouts SET intervals_event_id = ?1, synced_planned_for = ?2,
-               synced_content = ?3, synced_updated = ?4
+               synced_content = ?3, synced_updated = ?4, intervals_athlete_id = ?6
              WHERE plan_key = ?5 AND NOT (intervals_event_id IS ?1 AND synced_planned_for IS ?2
-               AND synced_content IS ?3 AND synced_updated IS ?4)",
-            params![event, planned_for, content, updated, plan_key],
+               AND synced_content IS ?3 AND synced_updated IS ?4 AND intervals_athlete_id IS ?6)",
+            params![event, planned_for, content, updated, plan_key, athlete],
         )? > 0;
     }
+    Ok(Some(if exists {
+        changed_or_not(changed)
+    } else {
+        Written::New
+    }))
+}
+
+/**
+ * A ride: one recorded here keeps its record and takes the rider's later changes (how hard it
+ * felt, its links); another device's is its summary alone (`recorded_here` 0).
+ */
+fn write_ride(
+    tx: &Transaction<'_>,
+    recording_id: &str,
+    fields: &Fields,
+) -> Result<Option<Written>, StoreError> {
+    let Some(alive) = fields.alive() else {
+        return Ok(None);
+    };
+    if !alive {
+        let deleted = tx.execute(
+            "DELETE FROM completed_workouts WHERE recording_id = ?1 AND status != 'recording'",
+            [recording_id],
+        )?;
+        return Ok(Some(changed_or_not(deleted > 0)));
+    }
+    let summary = fields.group("ride").and_then(|values| match values {
+        [started, ended, Value::String(status), elapsed, paused] => Some((
+            started.as_i64()?,
+            ended.as_i64(),
+            status.clone(),
+            elapsed.as_i64(),
+            paused.as_i64(),
+        )),
+        _ => None,
+    });
+    let recorded_here: Option<bool> = tx
+        .query_row(
+            "SELECT recorded_here FROM completed_workouts WHERE recording_id = ?1",
+            [recording_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let mut changed = false;
+    match (recorded_here, &summary) {
+        (None, Some((started, ended, status, elapsed, paused))) => {
+            tx.execute(
+                "INSERT INTO completed_workouts (recording_id, run_id, started_at, ended_at,
+                   status, elapsed_ms, paused_ms, recorded_here)
+                 VALUES (?1, '', ?2, ?3, ?4, ?5, ?6, 0)",
+                params![recording_id, started, ended, status, elapsed, paused],
+            )?;
+            changed = true;
+        }
+        (None, None) => return Ok(None),
+        (Some(false), Some((started, ended, status, elapsed, paused))) => {
+            changed |= tx.execute(
+                "UPDATE completed_workouts SET started_at = ?1, ended_at = ?2, status = ?3,
+                   elapsed_ms = ?4, paused_ms = ?5
+                 WHERE recording_id = ?6 AND NOT (started_at IS ?1 AND ended_at IS ?2
+                   AND status IS ?3 AND elapsed_ms IS ?4 AND paused_ms IS ?5)",
+                params![started, ended, status, elapsed, paused, recording_id],
+            )? > 0;
+        }
+        // Recorded here: its own record says how it went.
+        (Some(_), _) => {}
+    }
+    if let Some(values) = fields.group("workout") {
+        let workout_id = match values {
+            [Value::String(sync_id)] => local_workout(tx, sync_id)?,
+            _ => None,
+        };
+        changed |= set(
+            tx,
+            "completed_workouts",
+            "workout_id",
+            &workout_id,
+            "recording_id",
+            &recording_id,
+        )?;
+    }
+    if let Some(values) = fields.group("plan") {
+        let plan_id: Option<i64> = match values {
+            [Value::String(plan_key)] => tx
+                .query_row(
+                    "SELECT id FROM planned_workouts WHERE plan_key = ?1",
+                    [plan_key],
+                    |row| row.get(0),
+                )
+                .optional()?,
+            _ => None,
+        };
+        changed |= set(
+            tx,
+            "completed_workouts",
+            "planned_workout_id",
+            &plan_id,
+            "recording_id",
+            &recording_id,
+        )?;
+    }
+    if fields.group("perceived_effort").is_some() {
+        changed |= set(
+            tx,
+            "completed_workouts",
+            "perceived_effort",
+            &text(fields, "perceived_effort"),
+            "recording_id",
+            &recording_id,
+        )?;
+    }
     Ok(Some(changed_or_not(changed)))
+}
+
+/**
+ * Whose intervals.icu account the plans' links are. Another athlete than this device's means
+ * the rider connected them on another device: the token here is for the one before, so this
+ * device counts as disconnected until the rider connects it again, and what it kept for the
+ * one before goes, as connecting another athlete here does (`forget_previous_athlete`).
+ */
+fn write_athlete(tx: &Transaction<'_>, fields: &Fields) -> Result<Option<Written>, StoreError> {
+    let Some([Value::String(athlete_id), athlete_name]) = fields.group("athlete") else {
+        return Ok(None);
+    };
+    let athlete_name = athlete_name.as_str();
+    let current: Option<String> = tx
+        .query_row(
+            "SELECT athlete_id FROM intervals_account WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let changed = match current {
+        None => tx.execute(
+            "INSERT INTO intervals_account (id, athlete_id, athlete_name, connected, connected_at)
+             VALUES (1, ?1, ?2, 0, ?3)",
+            params![athlete_id, athlete_name, crate::database::unix_ms_now()],
+        )?,
+        Some(current) if current != *athlete_id => {
+            forget_previous_athlete(tx, athlete_id)?;
+            tx.execute(
+                "UPDATE intervals_account SET athlete_id = ?1, athlete_name = ?2, connected = 0,
+                   last_sync_at = NULL
+                 WHERE id = 1",
+                params![athlete_id, athlete_name],
+            )?
+        }
+        Some(_) => tx.execute(
+            "UPDATE intervals_account SET athlete_name = ?1
+             WHERE id = 1 AND athlete_name IS NOT ?1",
+            params![athlete_name],
+        )?,
+    };
+    Ok(Some(changed_or_not(changed > 0)))
+}
+
+/**
+ * What this device kept for the athletes before `athlete`, whom another device connected: its
+ * uploads still waiting (they'd go to the new athlete's account), the plans' links to their
+ * events and the deletes of their events. The new athlete's links stay. The unlinks and
+ * deletes are this device's own changes, so the others get them too. What arrives for a
+ * previous athlete later is left out where it is read (`IntervalsLinks`).
+ */
+fn forget_previous_athlete(tx: &Transaction<'_>, athlete: &str) -> Result<(), StoreError> {
+    tx.execute(
+        "DELETE FROM intervals_uploads WHERE status != 'uploaded'",
+        [],
+    )?;
+    tx.execute("UPDATE sync_state SET applying = 0", [])?;
+    let forget = || -> Result<(), StoreError> {
+        tx.execute(
+            "UPDATE planned_workouts SET intervals_event_id = NULL, synced_planned_for = NULL,
+               synced_content = NULL, synced_updated = NULL, intervals_athlete_id = NULL
+             WHERE intervals_athlete_id IS NOT NULL AND intervals_athlete_id != ?1",
+            [athlete],
+        )?;
+        tx.execute(
+            "DELETE FROM intervals_deleted_events
+             WHERE athlete_id IS NOT NULL AND athlete_id != ?1",
+            [athlete],
+        )?;
+        Ok(())
+    };
+    let forgotten = forget();
+    tx.execute("UPDATE sync_state SET applying = 1", [])?;
+    forgotten
+}
+
+/** A device that syncs, by its name; a removed one is deleted */
+fn write_device(
+    tx: &Transaction<'_>,
+    site_id: &str,
+    fields: &Fields,
+) -> Result<Option<Written>, StoreError> {
+    let Some(alive) = fields.alive() else {
+        return Ok(None);
+    };
+    if !alive {
+        let deleted = tx.execute("DELETE FROM sync_devices WHERE site_id = ?1", [site_id])?;
+        return Ok(Some(changed_or_not(deleted > 0)));
+    }
+    let Some(name) = text(fields, "name") else {
+        return Ok(None);
+    };
+    let changed = tx.execute(
+        "INSERT INTO sync_devices (site_id, name) VALUES (?1, ?2)
+         ON CONFLICT DO UPDATE SET name = excluded.name WHERE name IS NOT excluded.name",
+        params![site_id, name],
+    )?;
+    Ok(Some(changed_or_not(changed > 0)))
 }
 
 fn write_deleted_event(
@@ -524,8 +773,10 @@ fn write_deleted_event(
     };
     let changed = if alive {
         tx.execute(
-            "INSERT INTO intervals_deleted_events (event_id) VALUES (?1) ON CONFLICT DO NOTHING",
-            [event],
+            "INSERT INTO intervals_deleted_events (event_id, athlete_id) VALUES (?1, ?2)
+             ON CONFLICT DO UPDATE SET athlete_id = excluded.athlete_id
+               WHERE athlete_id IS NOT excluded.athlete_id",
+            params![event, text(fields, "athlete_id")],
         )?
     } else {
         tx.execute(

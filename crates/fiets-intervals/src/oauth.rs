@@ -31,6 +31,15 @@ pub const CALLBACK_PATH: &str = "/intervals/callback";
 /** How long a request from the browser may take to arrive in full */
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REQUEST_BYTES: usize = 8 * 1024;
+/**
+ * How long the code is tried while the network can't be reached. A phone (Android 15 and
+ * later) cuts a background app off the network: the browser's answer comes in over
+ * 127.0.0.1, but the exchange has to wait until the rider is back in Fiets. The code stays
+ * valid for a few minutes.
+ */
+const EXCHANGE_PATIENCE: Duration = Duration::from_secs(3 * 60);
+/** How often the exchange is tried again meanwhile */
+const EXCHANGE_RETRY: Duration = Duration::from_secs(2);
 
 /**
  * One sign-in: what the browser is sent to, and what Fiets needs to finish it.
@@ -115,7 +124,7 @@ impl SignIn {
                 break answer?;
             }
         };
-        exchange(&self.client_id, &code, &self.verifier, &self.redirect_uri).await
+        while_offline(|| exchange(&self.client_id, &code, &self.verifier, &self.redirect_uri)).await
     }
 
     #[cfg(test)]
@@ -128,10 +137,7 @@ impl SignIn {
  * The code the browser brought, an error for a refusal, or None for a request that isn't the
  * answer. Each one gets a page saying what happened.
  */
-async fn answer(
-    mut stream: TcpStream,
-    state: &str,
-) -> Option<Result<String, IntervalsError>> {
+async fn answer(mut stream: TcpStream, state: &str) -> Option<Result<String, IntervalsError>> {
     let target = read_target(&mut stream).await?;
     let url = Url::parse(&format!("http://127.0.0.1{target}")).ok()?;
     if url.path() != CALLBACK_PATH {
@@ -155,7 +161,7 @@ async fn answer(
         ))
     };
     let page = match &result {
-        Ok(_) => "Fiets is connected to intervals.icu. You can close this window.",
+        Ok(_) => "Done here. Go back to Fiets to finish connecting intervals.icu.",
         Err(IntervalsError::Denied) => "Fiets was not connected. You can close this window.",
         Err(_) => "Something went wrong. Close this window and try again in Fiets.",
     };
@@ -168,8 +174,7 @@ async fn read_target(stream: &mut TcpStream) -> Option<String> {
     let mut request = Vec::new();
     let mut buffer = [0_u8; 1024];
     let read = async {
-        while !request.windows(4).any(|w| w == b"\r\n\r\n") && request.len() < MAX_REQUEST_BYTES
-        {
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") && request.len() < MAX_REQUEST_BYTES {
             let n = stream.read(&mut buffer).await.ok()?;
             if n == 0 {
                 break;
@@ -199,6 +204,27 @@ async fn respond(stream: &mut TcpStream, status: &str, text: &str) {
         log::debug!(target: LOGGER_TARGET, "Could not answer the browser: {e}");
     }
     let _ = stream.shutdown().await;
+}
+
+/**
+ * `exchange` until it goes through or fails for another reason than the network, for at most
+ * `EXCHANGE_PATIENCE`.
+ */
+async fn while_offline<T, F, Fut>(mut exchange: F) -> Result<T, IntervalsError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, IntervalsError>>,
+{
+    let deadline = tokio::time::Instant::now() + EXCHANGE_PATIENCE;
+    loop {
+        match exchange().await {
+            Err(IntervalsError::Network(e)) if tokio::time::Instant::now() < deadline => {
+                log::info!(target: LOGGER_TARGET, "Could not exchange the code yet, trying again: {e}");
+                tokio::time::sleep(EXCHANGE_RETRY).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 /** Trades the browser's code for a token */
@@ -280,9 +306,7 @@ mod tests {
         assert_eq!(query["code_challenge"], challenge(&sign_in.verifier));
         assert_eq!(query["code_challenge_method"], "S256");
         assert_eq!(query["redirect_uri"], sign_in.redirect_uri());
-        assert!(sign_in
-            .redirect_uri()
-            .starts_with("http://127.0.0.1:"));
+        assert!(sign_in.redirect_uri().starts_with("http://127.0.0.1:"));
         assert!(sign_in.redirect_uri().ends_with(CALLBACK_PATH));
     }
 
@@ -303,8 +327,35 @@ mod tests {
         let page = get(port, &format!("{CALLBACK_PATH}?code=c0de&state={state}")).await;
 
         assert!(favicon.starts_with("HTTP/1.1 404"));
-        assert!(page.contains("You can close this window"));
+        assert!(page.contains("Go back to Fiets to finish connecting intervals.icu"));
         assert_eq!(waiting.await.unwrap().unwrap(), "c0de");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_code_is_tried_again_while_the_network_is_away_and_not_for_ever() {
+        let tries = std::sync::atomic::AtomicUsize::new(0);
+        let back_on_the_third: Result<&str, IntervalsError> = while_offline(|| {
+            let n = tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if n < 2 {
+                    Err(IntervalsError::Network("blocked".into()))
+                } else {
+                    Ok("tokens")
+                }
+            }
+        })
+        .await;
+        assert_eq!(back_on_the_third.unwrap(), "tokens");
+
+        let started = tokio::time::Instant::now();
+        let never: Result<(), IntervalsError> =
+            while_offline(|| async { Err(IntervalsError::Network("blocked".into())) }).await;
+        assert!(matches!(never, Err(IntervalsError::Network(_))));
+        assert!(started.elapsed() >= EXCHANGE_PATIENCE);
+
+        let refused: Result<(), IntervalsError> =
+            while_offline(|| async { Err(IntervalsError::Denied) }).await;
+        assert!(matches!(refused, Err(IntervalsError::Denied)));
     }
 
     #[tokio::test]

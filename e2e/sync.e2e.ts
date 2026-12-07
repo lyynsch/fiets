@@ -10,7 +10,7 @@ test.describe('sync between devices', () => {
 
     await expect(page.getByRole('button', { name: 'A folder…' })).toBeVisible();
     // The e2e server has no client ids
-    await expect(page.getByRole('button', { name: 'Dropbox' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Google Drive' })).toHaveCount(0);
     const status = await backend.invoke<SyncStatus>('get_sync_status');
     expect(status.account).toBeNull();
   });
@@ -35,6 +35,14 @@ test.describe('sync between devices', () => {
     expect(readdirSync(join(folder, 'Fiets sync')).some((f) => f.endsWith('.changes.json'))).toBe(
       true
     );
+    await expect(page.getByText('This device', { exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: /^Rename / }).click();
+    await page.getByRole('textbox', { name: 'Device name' }).fill('Test bench');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText('Test bench')).toBeVisible();
+    const named = await backend.invoke<SyncStatus>('get_sync_status');
+    expect(named.devices.map((device) => device.name)).toEqual(['Test bench']);
 
     await page.getByRole('button', { name: 'Turn off' }).click();
 

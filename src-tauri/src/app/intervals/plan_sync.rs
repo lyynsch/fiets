@@ -86,8 +86,12 @@ pub async fn sync_plans<Tz: TimeZone>(
         report.changed_there += 1;
     }
 
-    let oldest = today.checked_sub_days(Days::new(DAYS_BACK)).unwrap_or(today);
-    let newest = today.checked_add_days(Days::new(DAYS_AHEAD)).unwrap_or(today);
+    let oldest = today
+        .checked_sub_days(Days::new(DAYS_BACK))
+        .unwrap_or(today);
+    let newest = today
+        .checked_add_days(Days::new(DAYS_AHEAD))
+        .unwrap_or(today);
     let mut events: HashMap<EventId, Remote> = api
         .list_planned(oldest, newest)
         .await?
@@ -122,7 +126,10 @@ pub async fn sync_plans<Tz: TimeZone>(
     remotes.sort_by_key(|remote| remote.event.id);
     let plan = reconcile(
         &locals.iter().map(Local::sync_view).collect::<Vec<_>>(),
-        &remotes.iter().map(|remote| remote.sync_view()).collect::<Vec<_>>(),
+        &remotes
+            .iter()
+            .map(|remote| remote.sync_view())
+            .collect::<Vec<_>>(),
         &gone,
     );
     report.not_runnable = plan.not_runnable.len();
@@ -275,6 +282,7 @@ impl Local {
             content_changed: synced.is_some_and(|s| Some(&s.content) != self.content.as_ref()),
             has_workout: self.workout.is_some(),
             synced_updated: synced.and_then(|s| s.updated.clone()),
+            held_back: self.plan.held_back,
         }
     }
 
@@ -383,7 +391,13 @@ mod tests {
             WorkoutParser::new().parse(zwo, "").unwrap().blocks,
             sweet_spot()
         );
-        assert_eq!(fake.calls().iter().filter(|c| c.starts_with("create")).count(), 1);
+        assert_eq!(
+            fake.calls()
+                .iter()
+                .filter(|c| c.starts_with("create"))
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -464,12 +478,21 @@ mod tests {
     async fn an_event_fiets_cant_run_is_left_alone() {
         let (_dir, store, fake) = setup();
         fake.add_event(day(3), "Easy spin, no steps", None);
-        fake.add_event(day(3), "Odd", Some("<workout_file><workout><Swim Duration=\"60\"/></workout></workout_file>"));
+        fake.add_event(
+            day(3),
+            "Odd",
+            Some("<workout_file><workout><Swim Duration=\"60\"/></workout></workout_file>"),
+        );
 
         let report = sync(&fake, &store).await.unwrap();
 
         assert_eq!(report.not_runnable, 2);
-        assert!(store.plans.list(i64::MIN, i64::MAX).await.unwrap().is_empty());
+        assert!(store
+            .plans
+            .list(i64::MIN, i64::MAX)
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]

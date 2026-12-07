@@ -4,9 +4,10 @@
 //! `snapshot`), merging a peer's changes (`merge`) and where each device's files are up to.
 //!
 //! The model is cr-sqlite's, in plain SQL: triggers (`tables.rs`) record each local change of a
-//! synced row in `sync_clock`, field by field. A field's version counts its changes; on a merge
-//! the higher version wins, a tie goes to the greater site id, so every device ends with the
-//! same value whatever order the files come in. A row's existence is a field of its own whose
+//! synced row in `sync_clock`, field by field. A field's version is a hybrid logical clock (the
+//! time of the edit, kept ahead of every version seen); on a merge the higher version wins, a
+//! tie goes to the greater site id, so every device ends with the same value whatever order the
+//! files come in, and that is the latest edit. A row's existence is a field of its own whose
 //! version is odd while it exists: a delete beats an edit made before it was seen.
 
 mod merge;
@@ -20,6 +21,7 @@ use crate::codec::changeset::ChangeSetCodec;
 use crate::database::{unix_ms_now, Database};
 use crate::error::StoreError;
 use crate::retry::RetryPolicy;
+use crate::user_profiles::{profile_in, UserProfile};
 
 pub use merge::MergeReport;
 
@@ -79,9 +81,7 @@ impl ChangeSet {
 /** Where the devices meet */
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncProvider {
-    Dropbox,
     GoogleDrive,
-    OneDrive,
     /** A folder on this computer that another program keeps in step (iCloud Drive, Syncthing) */
     Folder,
 }
@@ -113,6 +113,28 @@ pub struct Peer {
     pub applied_seq: u64,
     /** Unix ms, when a new file of theirs was last merged */
     pub seen_at: i64,
+}
+
+/**
+ * A device that syncs, as the rider named it.
+ */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncDevice {
+    pub site: String,
+    pub name: String,
+    pub this_device: bool,
+    /** Unix ms, when a new file of theirs was last merged here; None for this device */
+    pub seen_at: Option<i64>,
+}
+
+/**
+ * The two profiles a device that just connected may keep: the one it had, and the one the
+ * other devices' merged into it.
+ */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileChoice {
+    pub this_device: UserProfile,
+    pub synced: UserProfile,
 }
 
 /**
@@ -159,18 +181,21 @@ impl SyncLog {
     }
 
     /**
-     * Syncs through `provider` from now on. Another storage than before starts over: every
-     * local change is uploaded again, every peer's file merged again (which changes nothing
-     * that is merged already).
+     * Syncs through `provider` from now on, as `device_name` unless the device has a name.
+     * Another storage than before starts over: every local change is uploaded again, every
+     * peer's file merged again (which changes nothing that is merged already), and the
+     * profile is kept aside for the rider to choose, should the other devices' differ.
      */
     pub async fn connect(
         &self,
         provider: SyncProvider,
         account_name: Option<&str>,
         folder: Option<&str>,
+        device_name: &str,
     ) -> Result<SyncAccount, StoreError> {
         let account_name = account_name.map(str::to_owned);
         let folder = folder.map(str::to_owned);
+        let device_name = device_name.to_owned();
         let now = unix_ms_now();
         self.database
             .write(RetryPolicy::Interactive, move |tx| {
@@ -187,7 +212,33 @@ impl SyncLog {
                          VALUES (1, ?1, ?2, ?3, ?4)",
                         params![provider_name(provider), account_name, folder, now],
                     )?;
+                    // The devices of another storage don't sync through this one: forgotten
+                    // here only (not a change the others get), until their files say otherwise.
+                    // Removed ones stay removed.
+                    tx.execute_batch(
+                        "UPDATE sync_state SET applying = 1;
+                         DELETE FROM sync_clock WHERE entity = 'device'
+                           AND row_key != (SELECT site_id FROM sync_state)
+                           AND row_key IN (SELECT row_key FROM sync_clock
+                                           WHERE entity = 'device' AND field = ''
+                                             AND version % 2 = 1);
+                         DELETE FROM sync_devices
+                           WHERE site_id != (SELECT site_id FROM sync_state);
+                         UPDATE sync_state SET applying = 0;",
+                    )?;
+                    tx.execute_batch(
+                        "DELETE FROM sync_profile_before;
+                         INSERT INTO sync_profile_before
+                           (id, name, weight_g, ftp_w, date_format, weight_unit)
+                         SELECT id, name, weight_g, ftp_w, date_format, weight_unit
+                         FROM user_profile;",
+                    )?;
                 }
+                tx.execute(
+                    "INSERT INTO sync_devices (site_id, name)
+                     VALUES ((SELECT site_id FROM sync_state), ?1) ON CONFLICT DO NOTHING",
+                    [&device_name],
+                )?;
                 account(tx)?.ok_or(StoreError::SyncNotConnected)
             })
             .await
@@ -200,8 +251,238 @@ impl SyncLog {
     pub async fn disconnect(&self) -> Result<(), StoreError> {
         self.database
             .write(RetryPolicy::Interactive, |tx| {
-                tx.execute("DELETE FROM sync_account", [])?;
-                tx.execute("DELETE FROM sync_peers", [])?;
+                tx.execute_batch(
+                    "DELETE FROM sync_account; DELETE FROM sync_peers;
+                     DELETE FROM sync_profile_before;",
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    /**
+     * Makes this device a new one to the others, named `device_name`: a new site id, its
+     * own changes uploaded again under it from file 1. For a database that is a copy of
+     * another device's (both would write the same files), and for a device another removed.
+     */
+    pub async fn start_over_as_new_device(&self, device_name: &str) -> Result<(), StoreError> {
+        let device_name = device_name.to_owned();
+        self.database
+            .write(RetryPolicy::Interactive, move |tx| {
+                let old: String =
+                    tx.query_row("SELECT site_id FROM sync_state", [], |row| row.get(0))?;
+                tx.execute_batch(
+                    "UPDATE sync_state SET site_id = lower(hex(randomblob(16)));
+                     UPDATE sync_account SET exported_version = 0, next_seq = 1,
+                       snapshot_seq = NULL, snapshot_at = NULL;",
+                )?;
+                tx.execute(
+                    "UPDATE sync_clock SET site_id = (SELECT site_id FROM sync_state)
+                     WHERE site_id = ?1 AND db_version > 0",
+                    [&old],
+                )?;
+                tx.execute(
+                    "INSERT INTO sync_devices (site_id, name)
+                     VALUES ((SELECT site_id FROM sync_state), ?1)",
+                    [&device_name],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    /** The devices that sync through the storage, this one first */
+    pub async fn devices(&self) -> Result<Vec<SyncDevice>, StoreError> {
+        self.database
+            .read(RetryPolicy::Interactive, |tx| {
+                let mut statement = tx.prepare(
+                    "SELECT d.site_id, d.name, d.site_id = s.site_id, p.seen_at
+                     FROM sync_devices d JOIN sync_state s
+                     LEFT JOIN sync_peers p ON p.site_id = d.site_id
+                     ORDER BY d.site_id != s.site_id, d.name COLLATE NOCASE, d.site_id",
+                )?;
+                let devices = statement.query_map([], |row| {
+                    Ok(SyncDevice {
+                        site: row.get(0)?,
+                        name: row.get(1)?,
+                        this_device: row.get(2)?,
+                        seen_at: row.get(3)?,
+                    })
+                })?;
+                Ok(devices.collect::<Result<_, _>>()?)
+            })
+            .await
+    }
+
+    /** Names a device, for every device. A name of spaces only is refused. */
+    pub async fn rename_device(&self, site: &str, name: &str) -> Result<(), StoreError> {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return Err(StoreError::EmptyName);
+        }
+        let site = site.to_owned();
+        self.database
+            .write(RetryPolicy::Interactive, move |tx| {
+                tx.execute(
+                    "UPDATE sync_devices SET name = ?1 WHERE site_id = ?2",
+                    params![name, site],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    /**
+     * Removes another device from syncing, on every device: its files are no longer read,
+     * and it stops syncing once it hears of it. What it synced stays. This device can't be
+     * removed; turn syncing off instead.
+     */
+    pub async fn remove_device(&self, site: &str) -> Result<(), StoreError> {
+        let site = site.to_owned();
+        self.database
+            .write(RetryPolicy::Interactive, move |tx| {
+                tx.execute(
+                    "DELETE FROM sync_devices
+                     WHERE site_id = ?1 AND site_id != (SELECT site_id FROM sync_state)",
+                    [&site],
+                )?;
+                tx.execute("DELETE FROM sync_peers WHERE site_id = ?1", [&site])?;
+                Ok(())
+            })
+            .await
+    }
+
+    /** The devices that were removed: their files are ignored */
+    pub async fn removed_devices(&self) -> Result<Vec<String>, StoreError> {
+        self.database
+            .read(RetryPolicy::Background, |tx| {
+                let mut statement = tx.prepare(
+                    "SELECT row_key FROM sync_clock
+                     WHERE entity = 'device' AND field = '' AND version % 2 = 0",
+                )?;
+                let sites = statement.query_map([], |row| row.get(0))?;
+                Ok(sites.collect::<Result<_, _>>()?)
+            })
+            .await
+    }
+
+    /** Whether another device removed this one from syncing */
+    pub async fn removed(&self) -> Result<bool, StoreError> {
+        self.database
+            .read(RetryPolicy::Background, |tx| {
+                Ok(tx
+                    .query_row(
+                        "SELECT version % 2 = 0 FROM sync_clock
+                         WHERE entity = 'device' AND field = ''
+                           AND row_key = (SELECT site_id FROM sync_state)",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(false))
+            })
+            .await
+    }
+
+    /**
+     * Whether a file under this device's name holds nothing this device hasn't seen: it wrote
+     * it (and stopped before noting so). One that holds changes it never saw was written by a
+     * copy of its database.
+     */
+    pub async fn wrote(&self, set: ChangeSet) -> Result<bool, StoreError> {
+        let set = Arc::new(set);
+        self.database
+            .read(RetryPolicy::Background, move |tx| {
+                let mut statement = tx.prepare(
+                    "SELECT version FROM sync_clock
+                     WHERE entity = ?1 AND row_key = ?2 AND field = ?3",
+                )?;
+                for change in &set.changes {
+                    let version: Option<i64> = statement
+                        .query_row(params![change.entity, change.key, change.field], |row| {
+                            row.get(0)
+                        })
+                        .optional()?;
+                    if version.is_none_or(|version| version < change.version) {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            })
+            .await
+    }
+
+    /**
+     * The profiles to choose from after connecting, while the one this device had differs
+     * from the merged one. `others` says whether other devices sync here yet: without them
+     * there is nothing to choose yet. With them, the same profile settles it for good.
+     */
+    pub async fn profile_choice(&self, others: bool) -> Result<Option<ProfileChoice>, StoreError> {
+        self.database
+            .write(RetryPolicy::Background, move |tx| {
+                let Some(this_device) = profile_in(tx, "sync_profile_before")? else {
+                    return Ok(None);
+                };
+                match profile_in(tx, "user_profile")? {
+                    Some(synced) if others && synced != this_device => Ok(Some(ProfileChoice {
+                        this_device,
+                        synced,
+                    })),
+                    Some(_) if others => {
+                        tx.execute("DELETE FROM sync_profile_before", [])?;
+                        Ok(None)
+                    }
+                    _ => Ok(None),
+                }
+            })
+            .await
+    }
+
+    /**
+     * While no other device's files have shown up in the storage, this device's profile as it
+     * is now is the one to offer once they do: the rider may have edited it since connecting,
+     * and a folder's sync client may bring the others' files late. Nothing once the choice is
+     * settled.
+     */
+    pub async fn refresh_profile_before(&self) -> Result<(), StoreError> {
+        self.database
+            .write(RetryPolicy::Background, |tx| {
+                tx.execute(
+                    "UPDATE sync_profile_before
+                     SET (name, weight_g, ftp_w, date_format, weight_unit) =
+                       (SELECT name, weight_g, ftp_w, date_format, weight_unit
+                        FROM user_profile WHERE id = 1)
+                     WHERE id = 1 AND EXISTS (SELECT 1 FROM user_profile WHERE id = 1)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    /**
+     * The rider chose: this device's profile goes back in place, as an edit made now, so it
+     * wins on every device; or the synced one stays.
+     */
+    pub async fn keep_profile(&self, this_device: bool) -> Result<(), StoreError> {
+        let now = unix_ms_now();
+        self.database
+            .write(RetryPolicy::Interactive, move |tx| {
+                if this_device {
+                    tx.execute(
+                        "INSERT INTO user_profile
+                           (id, name, weight_g, ftp_w, date_format, weight_unit, updated_at)
+                         SELECT id, name, weight_g, ftp_w, date_format, weight_unit, ?1
+                         FROM sync_profile_before WHERE id = 1
+                         ON CONFLICT (id) DO UPDATE SET name = excluded.name,
+                           weight_g = excluded.weight_g, ftp_w = excluded.ftp_w,
+                           date_format = excluded.date_format,
+                           weight_unit = excluded.weight_unit,
+                           updated_at = excluded.updated_at",
+                        [now],
+                    )?;
+                }
+                tx.execute("DELETE FROM sync_profile_before", [])?;
                 Ok(())
             })
             .await
@@ -395,18 +676,14 @@ fn changes<P: rusqlite::Params>(
 
 fn provider_name(provider: SyncProvider) -> &'static str {
     match provider {
-        SyncProvider::Dropbox => "dropbox",
         SyncProvider::GoogleDrive => "google_drive",
-        SyncProvider::OneDrive => "onedrive",
         SyncProvider::Folder => "folder",
     }
 }
 
 fn provider_from_name(name: &str) -> Option<SyncProvider> {
     match name {
-        "dropbox" => Some(SyncProvider::Dropbox),
         "google_drive" => Some(SyncProvider::GoogleDrive),
-        "onedrive" => Some(SyncProvider::OneDrive),
         "folder" => Some(SyncProvider::Folder),
         _ => None,
     }

@@ -17,6 +17,11 @@ export interface IntervalsStatus {
   needsReconnect: boolean;
   /** Planned rides on intervals.icu that Fiets can't run */
   notRunnable: number;
+  /**
+   * While not connected here: the athlete the plans are linked to (connected on another device
+   * that syncs, or here before), null if none
+   */
+  linkedAthlete: string | null;
   /** Changes whenever the plans or the rides' uploads changed */
   revision: number;
 }

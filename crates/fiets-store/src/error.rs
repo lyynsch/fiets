@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use fiets_workout::validation::WorkoutValidationError;
 use rusqlite::ErrorCode;
 use thiserror::Error;
-use fiets_workout::validation::WorkoutValidationError;
 
 /**
  * Where the store reports what no caller sees: a damaged file it set aside while opening
@@ -71,6 +71,9 @@ pub enum StoreError {
     RecordingNotFound(String),
     #[error("The completed workout isn't in the history (any more).")]
     CompletedWorkoutNotFound(i64),
+    /** Another device's ride, synced without its record: its series are on that device */
+    #[error("This ride was recorded on another device: its chart and numbers are there.")]
+    RecordedElsewhere(i64),
     #[error("The planned workout isn't in the plan (any more).")]
     PlannedWorkoutNotFound(i64),
     /** A plan whose library workout was deleted, so there is nothing to ride */
@@ -133,6 +136,7 @@ impl StoreError {
             | StoreError::InvalidProfile(_)
             | StoreError::RecordingNotFound(_)
             | StoreError::CompletedWorkoutNotFound(_)
+            | StoreError::RecordedElsewhere(_)
             | StoreError::PlannedWorkoutNotFound(_)
             | StoreError::PlannedWorkoutDeleted(_)
             | StoreError::JournalWithoutStart(_)

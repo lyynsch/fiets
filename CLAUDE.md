@@ -30,9 +30,8 @@ lints and the profiles (keep `panic = "unwind"`), so `target/` and `clippy.toml`
 tests that crate without Tauri. Connecting to intervals.icu needs Fiets's OAuth client id at build
 time: `INTERVALS_CLIENT_ID` in the gitignored `.env` (read by `src-tauri/build.rs`) or
 `FIETS_INTERVALS_CLIENT_ID=<id> npm run tauri dev`, which wins (without it the profile says the build
-can't connect). Syncing through Dropbox, Google Drive or OneDrive needs
-`DROPBOX_CLIENT_ID`, `GOOGLE_CLIENT_ID` (+ `GOOGLE_CLIENT_SECRET`) and `ONEDRIVE_CLIENT_ID` the same
-way (`FIETS_<NAME>` in the environment); without one that storage isn't offered.
+can't connect). Syncing through Google Drive needs `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`
+the same way (`FIETS_<NAME>` in the environment); without them only a folder is offered.
 
 | Task | Command |
 |---|---|
@@ -97,7 +96,9 @@ src-tauri/src/
                    to 2 s for a connect in progress and for the recordings, then hands the
                    records still unsaved to a RecordFallback: Recovery in the app), testing.rs (the tests' FakeConnector and helpers)),
                    intervals/ (IntervalsService: connect (OAuth in the browser, token in the OS
-                   keychain), status watch, the loop: uploads every minute, plans every
+                   keychain; another athlete than the plans are linked to only when asked:
+                   AnotherAthlete), status watch (linked_athlete: connected on another device),
+                   an account changed by another device drops this one's token, the loop: uploads every minute, plans every
                    30 min and soon after a plan or library change or a ride's end;
                    plan_sync.rs (sync_plans: deletes, list, reconcile, run the actions;
                    LocalDays: unix ms <-> the rider's day), uploads.rs (upload_due: queue, FIT,
@@ -106,10 +107,14 @@ src-tauri/src/
                    sync/ (SyncService: syncing with the rider's other devices, opt-in; connect
                    (OAuth in the browser or a folder), status watch for SYNC_STATUS, the loop: a
                    round at startup, ~5 s after a local change (polls the clock's version),
-                   every 3 min and when asked; on_merged: intervals.icu syncs soon; CloudClients:
-                   the build's registrations; engine.rs (round: list, merge each other
-                   device's new files in order, a snapshot over a gap, upload this device's
-                   changes, a snapshot every 7 days or 50 files and prune); Tauri-free, tested
+                   every 3 min and when asked, none while riding (pause_while); on_merged:
+                   intervals.icu syncs soon; the devices (named after the computer, renamed,
+                   removed), the profile choice after connecting; removed elsewhere: off and a
+                   new site id; CloudClients: the build's registrations (Google Drive, a
+                   folder); engine.rs (round: removed devices' files deleted and skipped, a
+                   copied database (a file of its id it didn't write) becomes a new device,
+                   merge each other device's new files in order, a snapshot over a gap, upload
+                   this device's changes, a snapshot every 7 days or 50 files and prune); Tauri-free, tested
                    against MemoryFolder and folders in temp dirs),
                    vault.rs (TokenVault: one secret per VaultEntry (Intervals, CloudSync) in the
                    OS keychain; MemoryVault),
@@ -221,10 +226,10 @@ crates/
                    SyncActions; intervals.icu wins a conflict), error.rs (IntervalsError,
                    is_transient); testing.rs FakeIntervals (feature `testing`)
   fiets-cloud/    the rider's own storage for syncing, as one flat folder of named files:
-                   folder.rs (CloudFolder: list/read/write/delete), dropbox.rs, google_drive.rs
-                   (appDataFolder, ids by name), onedrive.rs (approot), local.rs (LocalFolder:
+                   folder.rs (CloudFolder: list/read/write/delete), google_drive.rs
+                   (appDataFolder, ids by name), local.rs (LocalFolder:
                    `Fiets sync` in a picked folder, atomic writes, iCloud's placeholders),
-                   oauth.rs (OAuthClient per provider, SignIn: PKCE and a listener on port 41828,
+                   oauth.rs (OAuthClient, SignIn: PKCE and a 127.0.0.1 listener on any port,
                    refresh), tokens.rs (TokenSource: access tokens renewed, a replaced refresh
                    token handed back), error.rs (CloudError, is_transient); testing.rs
                    MemoryFolder (feature `testing`)
@@ -279,14 +284,19 @@ crates/
                    planned_workouts beside completed_workouts, which link a plan; a workout's name
                    only in workouts),
                    sync/ (SyncLog: syncing's half in the database; tables.rs (the synced
-                   entities, their keys and column groups, the triggers that record each local
-                   change in sync_clock, frozen with version 2), merge.rs (merge: a peer's
+                   entities (profile, workouts, tags, plans, rides' summaries, the intervals.icu
+                   athlete, devices, deleted events), their keys and column groups, the triggers
+                   that record each local change in sync_clock with a hybrid logical clock
+                   version (sync_state.hlc), frozen with version 2), merge.rs (merge: a peer's
                    fields into the clock (higher version, then site id, wins), then each touched
                    row into its table with the triggers off, a row that fails skipped in a
-                   savepoint; two plans of one intervals.icu event: the smaller key stays);
+                   savepoint; a ride from elsewhere: recorded_here 0, no data; two plans of one
+                   intervals.icu event: the smaller key stays);
                    ChangeSet (a device's changes or snapshot, codec/changeset.rs v1 with a golden
-                   file), changes_since/snapshot/uploaded/merge/peers, SyncAccount per
-                   SyncProvider; tests.rs: two databases editing offline and merging),
+                   file), changes_since/snapshot/uploaded/merge/peers, devices/rename/remove,
+                   start_over_as_new_device, wrote (a file is this database's), profile_choice/
+                   keep_profile, SyncAccount per SyncProvider; tests.rs: two databases editing
+                   offline and merging),
                    retry.rs (RetryPolicy: Interactive, Background), error.rs (StoreError,
                    is_transient, CodecError; ErrorSink for files set aside), codec/ (Codec
                    trait; block.rs: BlocksCodec with the frozen `mod v1`, golden file in
@@ -339,7 +349,7 @@ src/
                    ridden dragged to today or a later day (@dnd-kit), its time of day kept,
                    shown there before the reload) or ListView (upcoming, today, past; show earlier; the profiles too), the
                    view remembered, the list in a narrow window; EntryDrawer: a plan (ride,
-                   move, note, delete, copy its own workout from intervals.icu to the library) or a ride (stats, chart, ride again, delete);
+                   move, note, delete, copy its own workout from intervals.icu to the library) or a ride (stats, chart, ride again, delete; one recorded on another device: its summary and rating only);
                    PlanDialog: plan a library workout for a day
   library/         LibraryPage: the library's workouts as cards or a list (name, category, tags,
                    duration, power profile (StoredWorkoutProfile: loaded by id, as in the calendar); LibraryFilterBar: search by name, filters by category,
@@ -387,11 +397,13 @@ src/
                    /workout?workout=<id>. A change to either reloads both
   sync/            SyncConnection (the profile's "Sync between devices" card: off with a button
                    per storage the build has (a folder through the directory dialog), signing in,
-                   on: where, the other devices, last sync, sync now, turn off), useSync
+                   on: where, which profile to keep after connecting, paused while riding, the
+                   devices (rename, remove), last sync, sync now, turn off), useSync
                    (useFollowSync in App.tsx: SYNC_STATUS into the query cache, a new revision
                    reloads every query), sync.models.ts
-  intervals/       IntervalsConnection (the profile's card: connect, account, last sync, sync now,
-                   disconnect), RideUpload (a ride's upload: open, upload, try again; in the
+  intervals/       IntervalsConnection (the profile's card: connect (asks before another athlete),
+                   account, whose the plans are while another device holds it, last sync, sync
+                   now, disconnect), RideUpload (a ride's upload: open, upload, try again; in the
                    calendar's ride and the summary), useIntervals (useFollowIntervals in App.tsx:
                    INTERVALS_STATUS into the query cache, a new revision reloads plans and history)
   profile/         ProfilePage: read-only rows, one field edited at a time and saved alone (name,

@@ -35,6 +35,8 @@ pub struct CompletedWorkoutSummary {
     pub upload: Option<UploadDto>,
     /** How hard the rider found it, null until they say */
     pub perceived_effort: Option<PerceivedEffortDto>,
+    /** False for another device's ride, synced without its series: they are on that device */
+    pub recorded_here: bool,
 }
 
 /**
@@ -175,6 +177,7 @@ impl From<HistoryEntry> for CompletedWorkoutSummary {
             planned_workout_id: planned_workout_id(entry.links),
             upload: entry.upload.map(UploadDto::from),
             perceived_effort: entry.perceived_effort.map(PerceivedEffortDto::from),
+            recorded_here: entry.recorded_here,
         }
     }
 }
@@ -222,6 +225,7 @@ impl From<CompletedWorkout> for CompletedWorkoutDetail {
                 planned_workout_id: planned_workout_id(completed.links),
                 upload: completed.upload.map(UploadDto::from),
                 perceived_effort: completed.perceived_effort.map(PerceivedEffortDto::from),
+                recorded_here: true,
             },
             ftp: recording.ftp_w,
             stats: RideStats::of(&record).into(),
@@ -275,6 +279,7 @@ mod tests {
                 error: None,
             }),
             perceived_effort: Some(PerceivedEffort::VeryHard),
+            recorded_here: true,
         });
 
         assert_eq!(
@@ -292,6 +297,7 @@ mod tests {
                 "plannedWorkoutId": 5,
                 "upload": { "status": "uploaded", "activityId": "i123", "error": null },
                 "perceivedEffort": "veryHard",
+                "recordedHere": true,
             })
         );
     }
@@ -309,6 +315,7 @@ mod tests {
             links: RideLinks::default(),
             upload: None,
             perceived_effort: None,
+            recorded_here: false,
         });
 
         let json = serde_json::to_value(summary).unwrap();

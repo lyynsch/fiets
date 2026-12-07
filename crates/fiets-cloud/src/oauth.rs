@@ -21,38 +21,43 @@ use crate::http::{check, client as http_client};
 const LOGGER_TARGET: &str = "CloudOAuth";
 
 /**
- * Where the browser comes back to: `http://127.0.0.1:41828/sync/callback` (`localhost` for
- * Microsoft), registered with each provider as it is. Dropbox compares the port too, so it
- * can't be any free one. Not intervals.icu's port, so both can sign in at once.
+ * Where the browser comes back to: `http://127.0.0.1:<port>/sync/callback`, on any free port
+ * (Google takes any loopback port for a desktop client), so a busy port can't stop it.
  */
-pub const CALLBACK_PORT: u16 = 41828;
 pub const CALLBACK_PATH: &str = "/sync/callback";
 /** How long a request from the browser may take to arrive in full */
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REQUEST_BYTES: usize = 8 * 1024;
 /** An access token is renewed this long before it runs out */
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
+/**
+ * How long the code is tried while the network can't be reached. A phone (Android 15 and
+ * later) cuts a background app off the network: the browser's answer comes in over
+ * 127.0.0.1, but the exchange has to wait until the rider is back in Fiets. The code stays
+ * valid for a few minutes.
+ */
+const EXCHANGE_PATIENCE: Duration = Duration::from_secs(3 * 60);
+/** How often the exchange is tried again meanwhile */
+const EXCHANGE_RETRY: Duration = Duration::from_secs(2);
 
 /**
  * A provider's OAuth endpoints and Fiets's registration with it.
  */
 #[derive(Debug, Clone)]
 pub struct OAuthClient {
-    /** For messages, such as "Dropbox" */
+    /** For messages, such as "Google Drive" */
     pub provider: &'static str,
     pub authorize_url: &'static str,
     pub token_url: &'static str,
     pub client_id: String,
     /**
      * Google's desktop clients have one, which can't be kept secret in an app anyone can
-     * download; Google knows and relies on PKCE. The others have none.
+     * download; Google knows and relies on PKCE.
      */
     pub client_secret: Option<String>,
     pub scope: Option<&'static str>,
     /** More query parameters for the authorize page, such as asking for a refresh token */
     pub extra: &'static [(&'static str, &'static str)],
-    /** How the redirect URI names this device: "127.0.0.1" or "localhost" */
-    pub redirect_host: &'static str,
 }
 
 /**
@@ -79,20 +84,16 @@ pub struct SignIn {
 }
 
 impl SignIn {
-    /** Starts listening on 127.0.0.1 for the browser to come back. */
+    /** Starts listening on 127.0.0.1, on a free port, for the browser to come back. */
     pub async fn start(client: OAuthClient) -> Result<SignIn, CloudError> {
-        SignIn::start_on(client, CALLBACK_PORT).await
-    }
-
-    async fn start_on(client: OAuthClient, port: u16) -> Result<SignIn, CloudError> {
-        let listener = TcpListener::bind(("127.0.0.1", port))
+        let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
-            .map_err(|e| CloudError::Loopback(format!("port {port}: {e}")))?;
+            .map_err(|e| CloudError::Loopback(e.to_string()))?;
         let port = listener
             .local_addr()
             .map_err(|e| CloudError::Loopback(e.to_string()))?
             .port();
-        let redirect_uri = format!("http://{}:{port}{CALLBACK_PATH}", client.redirect_host);
+        let redirect_uri = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
         Ok(SignIn {
             client,
             verifier: random_text(),
@@ -138,16 +139,40 @@ impl SignIn {
                 break answer?;
             }
         };
-        let mut form = vec![
-            ("grant_type", "authorization_code"),
-            ("code", code.as_str()),
-            ("code_verifier", self.verifier.as_str()),
-            ("redirect_uri", self.redirect_uri.as_str()),
-        ];
-        if let Some(scope) = self.client.scope {
-            form.push(("scope", scope));
+        while_offline(|| {
+            let mut form = vec![
+                ("grant_type", "authorization_code"),
+                ("code", code.as_str()),
+                ("code_verifier", self.verifier.as_str()),
+                ("redirect_uri", self.redirect_uri.as_str()),
+            ];
+            if let Some(scope) = self.client.scope {
+                form.push(("scope", scope));
+            }
+            token_request(&self.client, form)
+        })
+        .await
+    }
+}
+
+/**
+ * `exchange` until it goes through or fails for another reason than the network, for at most
+ * `EXCHANGE_PATIENCE`.
+ */
+async fn while_offline<T, F, Fut>(mut exchange: F) -> Result<T, CloudError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, CloudError>>,
+{
+    let deadline = tokio::time::Instant::now() + EXCHANGE_PATIENCE;
+    loop {
+        match exchange().await {
+            Err(CloudError::Network(e)) if tokio::time::Instant::now() < deadline => {
+                log::info!(target: LOGGER_TARGET, "Could not exchange the code yet, trying again: {e}");
+                tokio::time::sleep(EXCHANGE_RETRY).await;
+            }
+            result => return result,
         }
-        token_request(&self.client, form).await
     }
 }
 
@@ -236,7 +261,7 @@ async fn answer(
         ))
     };
     let page = match &result {
-        Ok(_) => format!("Fiets is connected to {provider}. You can close this window."),
+        Ok(_) => format!("Done here. Go back to Fiets to finish connecting {provider}."),
         Err(CloudError::Denied) => "Fiets was not connected. You can close this window.".into(),
         Err(_) => "Something went wrong. Close this window and try again in Fiets.".into(),
     };
@@ -308,29 +333,24 @@ mod tests {
 
     #[tokio::test]
     async fn the_authorize_url_asks_for_a_code_with_pkce_and_the_provider_s_extras() {
-        let sign_in = SignIn::start_on(crate::dropbox::oauth_client("app".into()), 0)
+        let sign_in = SignIn::start(crate::google_drive::oauth_client("app".into(), None))
             .await
             .unwrap();
 
         let url = Url::parse(&sign_in.authorize_url().unwrap()).unwrap();
 
-        assert_eq!(url.host_str(), Some("www.dropbox.com"));
+        assert_eq!(url.host_str(), Some("accounts.google.com"));
         let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(query["client_id"], "app");
         assert_eq!(query["code_challenge"], challenge(&sign_in.verifier));
         assert_eq!(query["code_challenge_method"], "S256");
-        assert_eq!(query["token_access_type"], "offline");
+        assert_eq!(query["access_type"], "offline");
+        assert_eq!(
+            query["scope"],
+            "https://www.googleapis.com/auth/drive.appdata"
+        );
         assert!(query["redirect_uri"].starts_with("http://127.0.0.1:"));
         assert!(query["redirect_uri"].ends_with(CALLBACK_PATH));
-    }
-
-    #[tokio::test]
-    async fn microsoft_s_redirect_names_localhost() {
-        let sign_in = SignIn::start_on(crate::onedrive::oauth_client("app".into()), 0)
-            .await
-            .unwrap();
-
-        assert!(sign_in.redirect_uri.starts_with("http://localhost:"));
     }
 
     #[tokio::test]
@@ -341,7 +361,7 @@ mod tests {
         let waiting = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
-                if let Some(answer) = answer(stream, "s1", "Dropbox").await {
+                if let Some(answer) = answer(stream, "s1", "Google Drive").await {
                     return answer;
                 }
             }
@@ -350,8 +370,35 @@ mod tests {
         let page = get(port, &format!("{CALLBACK_PATH}?code=c0de&state=s1")).await;
 
         assert!(favicon.starts_with("HTTP/1.1 404"));
-        assert!(page.contains("connected to Dropbox"));
+        assert!(page.contains("Go back to Fiets to finish connecting Google Drive"));
         assert_eq!(waiting.await.unwrap().unwrap(), "c0de");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_code_is_tried_again_while_the_network_is_away_and_not_for_ever() {
+        let tries = std::sync::atomic::AtomicUsize::new(0);
+        let back_on_the_third: Result<&str, CloudError> = while_offline(|| {
+            let n = tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if n < 2 {
+                    Err(CloudError::Network("blocked".into()))
+                } else {
+                    Ok("tokens")
+                }
+            }
+        })
+        .await;
+        assert_eq!(back_on_the_third.unwrap(), "tokens");
+
+        let started = tokio::time::Instant::now();
+        let never: Result<(), CloudError> =
+            while_offline(|| async { Err(CloudError::Network("blocked".into())) }).await;
+        assert!(matches!(never, Err(CloudError::Network(_))));
+        assert!(started.elapsed() >= EXCHANGE_PATIENCE);
+
+        let refused: Result<(), CloudError> =
+            while_offline(|| async { Err(CloudError::Denied) }).await;
+        assert!(matches!(refused, Err(CloudError::Denied)));
     }
 
     #[tokio::test]
@@ -364,7 +411,7 @@ mod tests {
             let port = listener.local_addr().unwrap().port();
             let waiting = tokio::spawn(async move {
                 let (stream, _) = listener.accept().await.unwrap();
-                answer(stream, "s1", "Dropbox").await.unwrap()
+                answer(stream, "s1", "Google Drive").await.unwrap()
             });
 
             get(port, &format!("{CALLBACK_PATH}?{query}")).await;

@@ -1,9 +1,9 @@
 //! The `completed_workouts` rows and their journal, which the journal, recovery and the
 //! history share.
 
-use rusqlite::{params, OptionalExtension, Transaction};
 use fiets_workout::record::{RecordEnd, StampedEvent, WorkoutRecord};
 use fiets_workout::recorder::JournalHeader;
+use rusqlite::{params, OptionalExtension, Transaction};
 
 use crate::codec::completed_workout::CompletedWorkoutCodec;
 use crate::codec::journal::JournalCodec;
@@ -105,4 +105,15 @@ pub(crate) fn write_record(
         [id],
     )?;
     Ok(())
+}
+
+/** Whether the completed workout `id` was recorded on this device; None if there is none */
+pub(crate) fn recorded_here(tx: &Transaction<'_>, id: i64) -> Result<Option<bool>, StoreError> {
+    Ok(tx
+        .query_row(
+            "SELECT recorded_here FROM completed_workouts WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
