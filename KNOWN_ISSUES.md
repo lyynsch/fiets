@@ -108,20 +108,27 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 Open questions are in `docs/SYNC_OPEN_DECISIONS.md`; these are what the current code does.
 
-- **Not tried with the real storages.** Dropbox, Google Drive and OneDrive are written to their
-  documented APIs, but no build has had client ids yet, so signing in and the file calls are
-  untested against the services. The folder storage and the merge are tested.
-- **Signing in to a storage needs port 41828**, as intervals.icu's needs 41827: Dropbox compares
-  the port of the redirect URI.
-- **A copied database syncs as the same device.** The site id is in the database, so a database
-  copied to a second device (a restored backup) writes files under the first one's name. Each
-  device's own files never go back in numbering, but the two would overwrite each other's.
-- **Plans deleted or unlinked by connecting another intervals.icu athlete** on one device are
-  unlinked on all synced devices: the links sync, the account doesn't.
+- **Not tried with Google Drive.** It is written to the documented API, but no build has had a
+  client id yet, so signing in and the file calls are untested against the service. The folder
+  storage and the merge are tested. Neither is tried on Android.
+- **A device whose clock is far ahead wins** every conflict on a field it edits until real time
+  catches up: a field's version is the wall time of its edit (a hybrid logical clock). A device
+  behind still edits after everything it merged.
+- **A copied database is only noticed once both copies have written.** The copy that finds a
+  file under its id that it didn't write takes a new id; until then (or if the copy wrote
+  nothing newer) the two may overwrite one file each.
+- **A ride recorded on another device can't be uploaded from here**: its recording stays where
+  it was made, and so does its upload to intervals.icu. Its rating syncs and is sent from there.
+- **A plan made on a device that stays offline for over an hour** may still get two
+  intervals.icu events: another device creates it after `HOLD_BACK_MS`, and so does the first
+  once it is back. The second event is pulled in as a second plan.
+- **Connecting another intervals.icu athlete asks first, then signs in again**: the first
+  sign-in's token isn't kept while the rider decides.
 - **A plan's own workout from intervals.icu that a device removes once unused** is removed on
   every device, even where a ride still uses it: there the ride loses its workout's name.
-- **The first sync of two devices with a profile each** keeps, per field, the device with the
-  greater site id: effectively a random one.
+- **The first sync of two devices with a profile each** shows the later-edited fields until the
+  rider picks a profile in the card; the choice is asked only on the device that connected
+  last.
 - **A file deleted or edited by hand in the storage** isn't noticed: a device that misses one of
   another's changes files waits for it until that device writes its next snapshot.
 

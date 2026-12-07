@@ -1,5 +1,3 @@
-use serde::ser::{Serialize, SerializeStruct, Serializer};
-use thiserror::Error;
 use fiets_ftms::{
     connectivity::{ConnectionError, SubscriptionError},
     control_point::ControlPointError,
@@ -7,6 +5,8 @@ use fiets_ftms::{
 };
 use fiets_store::error::StoreError;
 use fiets_workout::workout_file::WorkoutFileError;
+use serde::ser::{Serialize, SerializeStruct, Serializer};
+use thiserror::Error;
 
 use crate::{
     app::intervals::IntervalsServiceError,
@@ -57,6 +57,12 @@ pub enum AppError {
     /** Connecting to intervals.icu, or a call to it, failed */
     #[error(transparent)]
     Intervals(IntervalsServiceError),
+    /**
+     * The rider signed in to another intervals.icu athlete than the plans are linked to: the
+     * frontend asks before connecting it (which unlinks them, on every synced device)
+     */
+    #[error("Your plans are linked to {linked}'s intervals.icu account, and you signed in as {signed_in}. Connecting {signed_in} unlinks them.")]
+    AnotherAthlete { linked: String, signed_in: String },
     /** Connecting the storage to sync through, or syncing, failed */
     #[error(transparent)]
     Sync(SyncServiceError),
@@ -83,6 +89,7 @@ impl AppError {
             AppError::Workout(_) => "workout",
             AppError::Storage(_) => "storage",
             AppError::Intervals(_) => "intervals",
+            AppError::AnotherAthlete { .. } => "anotherAthlete",
             AppError::Sync(_) => "sync",
         }
     }
@@ -106,6 +113,9 @@ impl From<IntervalsServiceError> for AppError {
     fn from(error: IntervalsServiceError) -> Self {
         match error {
             IntervalsServiceError::Storage(error) => AppError::Storage(error),
+            IntervalsServiceError::AnotherAthlete { linked, signed_in } => {
+                AppError::AnotherAthlete { linked, signed_in }
+            }
             error => AppError::Intervals(error),
         }
     }
@@ -200,6 +210,7 @@ mod tests {
             | AppError::Workout(_)
             | AppError::Storage(_)
             | AppError::Intervals(_)
+            | AppError::AnotherAthlete { .. }
             | AppError::Sync(_) => (),
         };
         vec![
@@ -218,6 +229,10 @@ mod tests {
             AppError::Workout(WorkoutError::NotRunning),
             AppError::Storage(StoreError::WorkerGone),
             AppError::Intervals(IntervalsServiceError::NotConfigured),
+            AppError::AnotherAthlete {
+                linked: "A".into(),
+                signed_in: "B".into(),
+            },
             AppError::Sync(SyncServiceError::NotConfigured),
         ]
     }

@@ -79,16 +79,16 @@ mod tests {
     #[test]
     fn the_network_a_rate_limit_and_server_errors_are_transient() {
         assert!(CloudError::Network("reset".into()).is_transient());
-        assert!(CloudError::RateLimited("Dropbox", None).is_transient());
+        assert!(CloudError::RateLimited("Google Drive", None).is_transient());
         assert!(http(503).is_transient());
         assert!(!http(400).is_transient());
-        assert!(!CloudError::Unauthorized("Dropbox").is_transient());
-        assert!(!CloudError::Full("Dropbox").is_transient());
+        assert!(!CloudError::Unauthorized("Google Drive").is_transient());
+        assert!(!CloudError::Full("Google Drive").is_transient());
     }
 
     fn http(status: u16) -> CloudError {
         CloudError::Http {
-            provider: "Dropbox",
+            provider: "Google Drive",
             status,
             message: String::new(),
         }

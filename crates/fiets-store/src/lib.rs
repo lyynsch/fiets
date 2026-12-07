@@ -130,6 +130,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_version_1_database_from_before_the_release_is_migrated_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fiets.db");
+        std::fs::copy(V1_DATABASE, &path).unwrap();
+        // What builds before 2026-12-06 made: version 1 without the perceived effort
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE completed_workouts DROP COLUMN perceived_effort;
+                 ALTER TABLE intervals_uploads DROP COLUMN effort_sent;",
+            )
+            .unwrap();
+
+        let store = Store::open(path, Arc::new(|_| {}));
+
+        assert_eq!(store.schema_version().await.unwrap(), 2);
+        assert_eq!(store.history.list().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_migration_that_fails_again_and_again_keeps_one_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fiets.db");
+        std::fs::copy(V1_DATABASE, &path).unwrap();
+        let mut connection = rusqlite::Connection::open(&path).unwrap();
+        // A table the migration creates, so it fails each time
+        connection
+            .execute_batch("CREATE TABLE sync_state (x INTEGER);")
+            .unwrap();
+
+        for _ in 0..3 {
+            assert!(schema::migrate_if_older(&mut connection, &path).is_err());
+        }
+
+        let backups = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().starts_with("fiets.db.v1-backup-")
+            })
+            .count();
+        assert_eq!(backups, 1);
+    }
+
+    #[tokio::test]
+    async fn a_broken_or_older_copy_is_no_reason_to_skip_the_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fiets.db");
+        // Half a copy from an attempt that ran out of disk
+        let truncated = std::fs::read(V1_DATABASE).unwrap();
+        std::fs::write(
+            dir.path().join("fiets.db.v1-backup-1"),
+            &truncated[..truncated.len() / 3],
+        )
+        .unwrap();
+        // A whole copy, but taken before the database was restored
+        std::fs::copy(V1_DATABASE, dir.path().join("fiets.db.v1-backup-2")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::copy(V1_DATABASE, &path).unwrap();
+
+        let store = Store::open(path, Arc::new(|_| {}));
+
+        assert_eq!(store.schema_version().await.unwrap(), 2);
+        let backups: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("fiets.db.v1-backup-"))
+            .collect();
+        assert_eq!(backups.len(), 3, "{backups:?}");
+        assert!(!backups.iter().any(|name| name.ends_with(".partial")));
+    }
+
+    #[tokio::test]
     async fn a_version_1_database_is_migrated_with_a_copy_and_keeps_its_data() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fiets.db");
@@ -150,7 +223,25 @@ mod tests {
             synced.iter().map(|c| c.entity.as_str()).collect();
         assert_eq!(
             entities,
-            ["profile", "workout", "workout_tag"].into_iter().collect()
+            ["profile", "ride", "workout", "workout_tag"]
+                .into_iter()
+                .collect()
+        );
+        let profile_version = synced
+            .iter()
+            .find(|c| c.entity == "profile" && c.field == "name")
+            .unwrap()
+            .version;
+        let updated_at: i64 = synced
+            .iter()
+            .find(|c| c.entity == "profile" && c.field == "updated_at")
+            .and_then(|c| c.value.as_deref())
+            .map(|value| serde_json::from_str::<[i64; 1]>(value).unwrap()[0])
+            .unwrap();
+        assert_eq!(
+            profile_version,
+            updated_at * sync::tables::HLC_PER_MS,
+            "versioned by when it was last changed, so the latest profile wins a first sync"
         );
         assert_eq!(store.profiles.get().await.unwrap().unwrap().name, "Lyn");
         let workouts = store.library.list().await.unwrap();

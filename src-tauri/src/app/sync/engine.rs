@@ -7,8 +7,13 @@
 //! order; when the next one is gone (pruned) it reads that device's latest snapshot instead,
 //! which holds all of them. A file that hasn't arrived yet (a folder another program syncs)
 //! leaves the files after it for a later round.
+//!
+//! A device the rider removed (on any device) is ignored, and its files are deleted. A file
+//! under this device's name that it never wrote means its database was copied to another
+//! device: this one starts over under a new name, so the two never write the same files.
 
 use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
 use fiets_cloud::error::CloudError;
@@ -23,6 +28,8 @@ const PREFIX: &str = "fiets-v1-";
 pub const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /** ... or once it has written this many changes files since the last one */
 pub const SNAPSHOT_AFTER_FILES: u64 = 50;
+/** How long a file under this device's name may stay unreadable before it counts as damaged */
+pub const UNREADABLE_GRACE_MS: i64 = 60 * 60 * 1000;
 
 #[derive(Debug, Error)]
 pub enum RoundError {
@@ -30,6 +37,9 @@ pub enum RoundError {
     Cloud(#[from] CloudError),
     #[error(transparent)]
     Storage(#[from] StoreError),
+    /** A file under this device's name that can't be read: still arriving, or damaged */
+    #[error("{name} in the storage can't be read yet ({reason}). Syncing waits for it.")]
+    OwnFileUnreadable { name: String, reason: String },
 }
 
 impl RoundError {
@@ -52,6 +62,10 @@ pub struct RoundReport {
     pub uploaded: bool,
     /** Problems that didn't stop the round, such as a device running a newer Fiets */
     pub warnings: Vec<String>,
+    /** Another device removed this one: it no longer syncs */
+    pub removed: bool,
+    /** This database was a copy of another device's: it syncs as a new device from now on */
+    pub started_over: bool,
 }
 
 /** A sync file's name, taken apart */
@@ -97,31 +111,63 @@ fn file_name(site: &str, seq: u64, kind: Kind) -> String {
 
 /**
  * Merges what is new from the other devices, then uploads this device's changes and, when
- * due, a snapshot. `now` is unix ms.
+ * due, a snapshot. `now` is unix ms. A round on its own: an unreadable file under this
+ * device's name is always waited for.
  */
+#[cfg(test)]
 pub async fn round(
     folder: &dyn CloudFolder,
     log: &SyncLog,
+    device_name: &str,
     now: i64,
 ) -> Result<RoundReport, RoundError> {
-    let site = log.site_id().await?;
+    round_after(
+        folder,
+        log,
+        device_name,
+        now,
+        &mut UnreadableOwnFile::default(),
+    )
+    .await
+}
+
+/**
+ * A round that follows the ones before: `unreadable` is what they found unreadable under this
+ * device's name, so a file that stays so is deleted in the end.
+ */
+pub async fn round_after(
+    folder: &dyn CloudFolder,
+    log: &SyncLog,
+    device_name: &str,
+    now: i64,
+    unreadable: &mut UnreadableOwnFile,
+) -> Result<RoundReport, RoundError> {
+    let mut site = log.site_id().await?;
     let names = folder.list().await?;
     let mut files: BTreeMap<&str, Vec<FileName<'_>>> = BTreeMap::new();
     for name in names.iter().filter_map(|name| FileName::parse(name)) {
         files.entry(name.site).or_default().push(name);
     }
-    let mut report = RoundReport {
-        devices: files.keys().filter(|s| **s != site).count(),
-        ..RoundReport::default()
-    };
+    let mut report = RoundReport::default();
 
-    // This device's files may be there already (connected again, or a copy of its database
-    // that synced before): never write over them.
-    if let Some(last) = files
-        .get(site.as_str())
-        .and_then(|own| own.iter().map(|f| f.seq).max())
-    {
-        log.files_up_to(last).await?;
+    for removed in log.removed_devices().await? {
+        for file in files.remove(removed.as_str()).into_iter().flatten() {
+            let name = file_name(file.site, file.seq, file.kind);
+            if let Err(e) = folder.delete(&name).await {
+                log::warn!(target: LOGGER_TARGET, "Could not delete {name} of a removed device: {e}");
+            }
+        }
+    }
+
+    if own_files_written_elsewhere(folder, log, &site, &files, now, unreadable).await? {
+        log::warn!(target: LOGGER_TARGET, "Another device writes as this one (a copy of its database): starting over as a new device");
+        log.start_over_as_new_device(device_name).await?;
+        site = log.site_id().await?;
+        report.started_over = true;
+    }
+    report.devices = files.keys().filter(|s| **s != site).count();
+    if report.devices == 0 {
+        log.refresh_profile_before().await?;
     }
 
     let peers: BTreeMap<String, u64> = log
@@ -146,10 +192,124 @@ pub async fn round(
         }
     }
 
+    if log.removed().await? {
+        report.removed = true;
+        return Ok(report);
+    }
     push(folder, log, &site, now, &mut report).await?;
     snapshot_and_prune(folder, log, &site, files.get(site.as_str()), now).await?;
     log.set_last_sync(now).await?;
     Ok(report)
+}
+
+/**
+ * Looks at the files under this device's name that come after what it noted it wrote. Right
+ * after connecting again they are its own from before: the next file comes after them. A
+ * file it wrote and then stopped before noting holds nothing new to it. Any other is from a
+ * copy of its database on another device: true.
+ *
+ * One that can't be read (half there, or damaged) is neither: the round waits for it, rather
+ * than start over as a new device or write over it. Once it has stayed the same for
+ * `UNREADABLE_GRACE_MS`, it is damaged for good: it is deleted (nobody can read it, and the
+ * other devices wait for it) and the file before it is looked at instead. This device's
+ * changes are still in its database, so its next file holds them again; a copy that wrote it
+ * finds a file under its name it didn't write, and starts over with everything it has.
+ */
+async fn own_files_written_elsewhere(
+    folder: &dyn CloudFolder,
+    log: &SyncLog,
+    site: &str,
+    files: &BTreeMap<&str, Vec<FileName<'_>>>,
+    now: i64,
+    unreadable: &mut UnreadableOwnFile,
+) -> Result<bool, RoundError> {
+    let account = log.account().await?.ok_or(StoreError::SyncNotConnected)?;
+    let mut after_noted: Vec<&FileName<'_>> = files
+        .get(site)
+        .into_iter()
+        .flatten()
+        .filter(|f| f.seq >= account.next_seq)
+        .collect();
+    after_noted.sort_by(|a, b| b.seq.cmp(&a.seq));
+    let Some(newest) = after_noted.first() else {
+        return Ok(false);
+    };
+    if account.next_seq <= 1 {
+        log.files_up_to(newest.seq).await?;
+        return Ok(false);
+    }
+    for last in after_noted {
+        let name = file_name(site, last.seq, last.kind);
+        let bytes = match folder.read(&name).await {
+            Ok(bytes) => bytes,
+            Err(CloudError::NotFound(_)) => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        let wrote = match ChangeSet::decode(&bytes) {
+            Ok(set) => log.wrote(set).await?,
+            // A newer Fiets with this device's name: not this one
+            Err(StoreError::Codec(CodecError::UnknownVersion(_))) => false,
+            Err(e) => {
+                if !unreadable.damaged_for_good(&name, &bytes, now) {
+                    return Err(RoundError::OwnFileUnreadable {
+                        name,
+                        reason: e.to_string(),
+                    });
+                }
+                log::warn!(target: LOGGER_TARGET, "{name} has stayed unreadable, deleting it: {e}");
+                folder.delete(&name).await?;
+                *unreadable = UnreadableOwnFile::default();
+                continue;
+            }
+        };
+        *unreadable = UnreadableOwnFile::default();
+        if !wrote {
+            return Ok(true);
+        }
+        log.files_up_to(last.seq).await?;
+        return Ok(false);
+    }
+    Ok(false)
+}
+
+/**
+ * The unreadable file under this device's name a round last found: which, what it held and
+ * since when. A round that finds it the same again knows how long it has been so.
+ */
+#[derive(Debug, Default)]
+pub struct UnreadableOwnFile {
+    seen: Option<Unreadable>,
+}
+
+#[derive(Debug)]
+struct Unreadable {
+    name: String,
+    /** A hash of its bytes */
+    content: u64,
+    /** Unix ms */
+    since: i64,
+}
+
+impl UnreadableOwnFile {
+    /** Whether `name`, holding `bytes`, has been so for `UNREADABLE_GRACE_MS` at `now` */
+    fn damaged_for_good(&mut self, name: &str, bytes: &[u8], now: i64) -> bool {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let content = hasher.finish();
+        match &self.seen {
+            Some(seen) if seen.name == name && seen.content == content => {
+                now.saturating_sub(seen.since) >= UNREADABLE_GRACE_MS
+            }
+            _ => {
+                self.seen = Some(Unreadable {
+                    name: name.to_owned(),
+                    content,
+                    since: now,
+                });
+                false
+            }
+        }
+    }
 }
 
 /** Merges one device's files after `applied`, in order, through a snapshot over a gap */
@@ -352,8 +512,8 @@ mod tests {
             .create(&workout("Threshold", 1.0), &WorkoutLabels::default())
             .await
             .unwrap();
-        round(&folder, &a.sync, 0).await.unwrap();
-        let first = round(&folder, &b.sync, 0).await.unwrap();
+        round(&folder, &a.sync, "Device", 0).await.unwrap();
+        let first = round(&folder, &b.sync, "Device", 0).await.unwrap();
         assert!(first.rows_changed >= 2, "{first:?}");
         assert_eq!(first.devices, 1);
 
@@ -363,9 +523,9 @@ mod tests {
         b.plans.plan(on_b, 1_000, Some("from B")).await.unwrap();
         b.profiles.save(&profile(Some(265))).await.unwrap();
 
-        round(&folder, &b.sync, 1).await.unwrap();
-        round(&folder, &a.sync, 1).await.unwrap();
-        round(&folder, &b.sync, 2).await.unwrap();
+        round(&folder, &b.sync, "Device", 1).await.unwrap();
+        round(&folder, &a.sync, "Device", 1).await.unwrap();
+        round(&folder, &b.sync, "Device", 2).await.unwrap();
 
         for device in [&a, &b] {
             let library = device.library.list().await.unwrap();
@@ -386,8 +546,8 @@ mod tests {
         let (_dir, a) = device().await;
         a.profiles.save(&profile(Some(250))).await.unwrap();
 
-        assert!(round(&folder, &a.sync, 0).await.unwrap().uploaded);
-        assert!(!round(&folder, &a.sync, 1).await.unwrap().uploaded);
+        assert!(round(&folder, &a.sync, "Device", 0).await.unwrap().uploaded);
+        assert!(!round(&folder, &a.sync, "Device", 1).await.unwrap().uploaded);
         assert_eq!(folder.names().len(), 1);
     }
 
@@ -396,14 +556,19 @@ mod tests {
         let folder = MemoryFolder::default();
         let (_dir, a) = device().await;
         a.profiles.save(&profile(Some(250))).await.unwrap();
-        round(&folder, &a.sync, 0).await.unwrap();
+        round(&folder, &a.sync, "Device", 0).await.unwrap();
 
         a.sync.disconnect().await.unwrap();
         a.sync
-            .connect(fiets_store::sync::SyncProvider::Folder, None, Some("/x"))
+            .connect(
+                fiets_store::sync::SyncProvider::Folder,
+                None,
+                Some("/x"),
+                "Device",
+            )
             .await
             .unwrap();
-        round(&folder, &a.sync, 1).await.unwrap();
+        round(&folder, &a.sync, "Device", 1).await.unwrap();
 
         let site = a.sync.site_id().await.unwrap();
         assert_eq!(
@@ -422,14 +587,18 @@ mod tests {
         let t0 = a.sync.account().await.unwrap().unwrap().connected_at;
         for ftp in 1..=3 {
             a.profiles.save(&profile(Some(200 + ftp))).await.unwrap();
-            round(&folder, &a.sync, t0).await.unwrap();
+            round(&folder, &a.sync, "Device", t0).await.unwrap();
         }
         // A week later: a snapshot of file 4, whose changes stay for now
         a.profiles.save(&profile(Some(250))).await.unwrap();
-        round(&folder, &a.sync, t0 + 8 * DAY).await.unwrap();
+        round(&folder, &a.sync, "Device", t0 + 8 * DAY)
+            .await
+            .unwrap();
         // Another week: the files up to that snapshot go
         a.profiles.save(&profile(Some(260))).await.unwrap();
-        round(&folder, &a.sync, t0 + 16 * DAY).await.unwrap();
+        round(&folder, &a.sync, "Device", t0 + 16 * DAY)
+            .await
+            .unwrap();
 
         let site = a.sync.site_id().await.unwrap();
         assert_eq!(
@@ -439,7 +608,9 @@ mod tests {
                 file_name(&site, 5, Kind::Snapshot)
             ]
         );
-        round(&folder, &c.sync, t0 + 16 * DAY).await.unwrap();
+        round(&folder, &c.sync, "Device", t0 + 16 * DAY)
+            .await
+            .unwrap();
         assert_eq!(c.profiles.get().await.unwrap().unwrap().ftp_w, Some(260));
         assert_eq!(c.sync.peers().await.unwrap()[0].applied_seq, 5);
     }
@@ -449,19 +620,19 @@ mod tests {
         let folder = MemoryFolder::default();
         let ((_da, a), (_db, b)) = (device().await, device().await);
         a.profiles.save(&profile(Some(201))).await.unwrap();
-        round(&folder, &a.sync, 0).await.unwrap();
+        round(&folder, &a.sync, "Device", 0).await.unwrap();
         a.profiles.save(&profile(Some(202))).await.unwrap();
-        round(&folder, &a.sync, 0).await.unwrap();
+        round(&folder, &a.sync, "Device", 0).await.unwrap();
         let site = a.sync.site_id().await.unwrap();
         let first = file_name(&site, 1, Kind::Changes);
         let held = folder.read(&first).await.unwrap();
         folder.delete(&first).await.unwrap();
 
-        round(&folder, &b.sync, 0).await.unwrap();
+        round(&folder, &b.sync, "Device", 0).await.unwrap();
         assert_eq!(b.profiles.get().await.unwrap(), None);
 
         folder.write(&first, held).await.unwrap();
-        round(&folder, &b.sync, 0).await.unwrap();
+        round(&folder, &b.sync, "Device", 0).await.unwrap();
         assert_eq!(b.profiles.get().await.unwrap().unwrap().ftp_w, Some(202));
     }
 
@@ -478,10 +649,198 @@ mod tests {
             .unwrap();
         b.profiles.save(&profile(Some(250))).await.unwrap();
 
-        let report = round(&folder, &b.sync, 0).await.unwrap();
+        let report = round(&folder, &b.sync, "Device", 0).await.unwrap();
 
         assert_eq!(report.warnings.len(), 1);
         assert!(report.uploaded);
+    }
+
+    #[tokio::test]
+    async fn a_removed_device_s_files_go_and_it_stops_syncing() {
+        let folder = MemoryFolder::default();
+        let ((_da, a), (_db, b)) = (device().await, device().await);
+        a.profiles.save(&profile(Some(250))).await.unwrap();
+        b.profiles.save(&profile(Some(260))).await.unwrap();
+        round(&folder, &a.sync, "A", 0).await.unwrap();
+        round(&folder, &b.sync, "B", 0).await.unwrap();
+        round(&folder, &a.sync, "A", 1).await.unwrap();
+        let phone = b.sync.site_id().await.unwrap();
+
+        a.sync.remove_device(&phone).await.unwrap();
+        let report = round(&folder, &a.sync, "A", 2).await.unwrap();
+
+        assert_eq!(report.devices, 0);
+        assert!(folder.names().iter().all(|name| !name.contains(&phone)));
+        b.profiles.save(&profile(Some(270))).await.unwrap();
+        let removed = round(&folder, &b.sync, "B", 3).await.unwrap();
+        assert!(removed.removed);
+        assert!(!removed.uploaded, "it no longer writes");
+        assert!(folder.names().iter().all(|name| !name.contains(&phone)));
+    }
+
+    #[tokio::test]
+    async fn a_file_under_this_device_s_name_that_it_never_wrote_makes_it_a_new_device() {
+        let folder = MemoryFolder::default();
+        let (_dir, a) = device().await;
+        a.profiles.save(&profile(Some(250))).await.unwrap();
+        round(&folder, &a.sync, "Laptop", 0).await.unwrap();
+        a.profiles.save(&profile(Some(255))).await.unwrap();
+        round(&folder, &a.sync, "Laptop", 1).await.unwrap();
+        let site = a.sync.site_id().await.unwrap();
+        // A copy of the database, restored elsewhere, wrote its own file 3 meanwhile.
+        let mut copy = a.sync.snapshot().await.unwrap().changes;
+        for change in &mut copy {
+            change.version += 1;
+        }
+        let set = ChangeSet {
+            site: site.clone(),
+            seq: 3,
+            kind: ChangeSetKind::Changes,
+            created_at: 2,
+            changes: copy,
+        };
+        folder
+            .write(&file_name(&site, 3, Kind::Changes), set.encode().unwrap())
+            .await
+            .unwrap();
+
+        let report = round(&folder, &a.sync, "Laptop", 3).await.unwrap();
+
+        assert!(report.started_over);
+        let new = a.sync.site_id().await.unwrap();
+        assert_ne!(new, site);
+        assert!(folder.names().contains(&file_name(&new, 1, Kind::Changes)));
+        assert_eq!(report.devices, 1, "the copy is the other device now");
+    }
+
+    #[tokio::test]
+    async fn a_damaged_file_under_this_device_s_name_holds_the_round_back() {
+        let folder = MemoryFolder::default();
+        let (_dir, a) = device().await;
+        a.profiles.save(&profile(Some(250))).await.unwrap();
+        round(&folder, &a.sync, "Laptop", 0).await.unwrap();
+        a.profiles.save(&profile(Some(255))).await.unwrap();
+        let site = a.sync.site_id().await.unwrap();
+        let next = a.sync.account().await.unwrap().unwrap().next_seq;
+        let name = file_name(&site, next, Kind::Changes);
+        // Written, then cut short by a sync client before it was noted
+        folder
+            .write(&name, b"{\"v\":1,\"site\"".to_vec())
+            .await
+            .unwrap();
+
+        let error = round(&folder, &a.sync, "Laptop", 2).await.unwrap_err();
+
+        assert!(
+            matches!(error, RoundError::OwnFileUnreadable { .. }),
+            "{error}"
+        );
+        assert_eq!(
+            a.sync.site_id().await.unwrap(),
+            site,
+            "still the same device"
+        );
+        assert_eq!(folder.read(&name).await.unwrap(), b"{\"v\":1,\"site\"");
+    }
+
+    #[tokio::test]
+    async fn a_file_under_this_device_s_name_that_stays_unreadable_is_written_again() {
+        let folder = MemoryFolder::default();
+        let (_dir, a) = device().await;
+        a.profiles.save(&profile(Some(250))).await.unwrap();
+        round(&folder, &a.sync, "Laptop", 0).await.unwrap();
+        a.profiles.save(&profile(Some(255))).await.unwrap();
+        let site = a.sync.site_id().await.unwrap();
+        let next = a.sync.account().await.unwrap().unwrap().next_seq;
+        let name = file_name(&site, next, Kind::Changes);
+        let mut unreadable = UnreadableOwnFile::default();
+        let start = 1_000_000;
+
+        folder.write(&name, b"{\"v\":1".to_vec()).await.unwrap();
+        assert!(
+            round_after(&folder, &a.sync, "Laptop", start, &mut unreadable)
+                .await
+                .is_err()
+        );
+        // Still arriving: the wait starts again
+        folder
+            .write(&name, b"{\"v\":1,\"si".to_vec())
+            .await
+            .unwrap();
+        assert!(round_after(
+            &folder,
+            &a.sync,
+            "Laptop",
+            start + UNREADABLE_GRACE_MS,
+            &mut unreadable
+        )
+        .await
+        .is_err());
+        assert!(round_after(
+            &folder,
+            &a.sync,
+            "Laptop",
+            start + 2 * UNREADABLE_GRACE_MS - 1,
+            &mut unreadable
+        )
+        .await
+        .is_err());
+
+        let report = round_after(
+            &folder,
+            &a.sync,
+            "Laptop",
+            start + 2 * UNREADABLE_GRACE_MS,
+            &mut unreadable,
+        )
+        .await
+        .unwrap();
+
+        assert!(!report.started_over);
+        assert_eq!(
+            a.sync.site_id().await.unwrap(),
+            site,
+            "still the same device"
+        );
+        let written = ChangeSet::decode(&folder.read(&name).await.unwrap()).unwrap();
+        assert_eq!(written.site, site, "its changes written again in its place");
+        assert!(a.sync.wrote(written).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_file_it_wrote_but_did_not_note_is_its_own() {
+        let folder = MemoryFolder::default();
+        let (_dir, a) = device().await;
+        a.profiles.save(&profile(Some(250))).await.unwrap();
+        round(&folder, &a.sync, "Laptop", 0).await.unwrap();
+        a.profiles.save(&profile(Some(255))).await.unwrap();
+        let site = a.sync.site_id().await.unwrap();
+        let account = a.sync.account().await.unwrap().unwrap();
+        let local = a
+            .sync
+            .changes_since(account.exported_version)
+            .await
+            .unwrap();
+        let set = ChangeSet {
+            site: site.clone(),
+            seq: account.next_seq,
+            kind: ChangeSetKind::Changes,
+            created_at: 1,
+            changes: local.changes,
+        };
+        folder
+            .write(
+                &file_name(&site, account.next_seq, Kind::Changes),
+                set.encode().unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let report = round(&folder, &a.sync, "Laptop", 2).await.unwrap();
+
+        assert!(!report.started_over);
+        assert_eq!(a.sync.site_id().await.unwrap(), site);
+        assert_eq!(a.sync.account().await.unwrap().unwrap().next_seq, 4);
     }
 
     async fn device() -> (tempfile::TempDir, Store) {
@@ -493,6 +852,7 @@ mod tests {
                 fiets_store::sync::SyncProvider::Folder,
                 None,
                 Some("/shared"),
+                "Device",
             )
             .await
             .unwrap();

@@ -68,6 +68,14 @@ export const CalendarPage = () => {
 
   const selected = findEntry(entries, selection);
   const selectedPlan = selected?.kind === 'plan' ? selected : undefined;
+  // A ride ridden for a plan shown is no entry of its own, so it is looked up among the rides,
+  // then among the plans' (one ridden on a day outside the range, or the rides not loaded yet)
+  const selectedRide =
+    selection?.kind === 'ride'
+      ? (rides.data ?? [])
+          .concat((plans.data ?? []).flatMap((plan) => plan.rides))
+          .find((ride) => ride.id === selection.id)
+      : undefined;
   const select = ({ kind, id }: EntrySelection) => setSelection({ kind, id });
   const reschedule = useReschedulePlannedWorkout();
   const move = ({ plan }: PlanEntry, day: number) =>
@@ -139,6 +147,7 @@ export const CalendarPage = () => {
       <EntryDrawer
         selection={selection}
         plan={selectedPlan}
+        ride={selectedRide}
         onSelect={select}
         onClose={() => setSelection(null)}
       />

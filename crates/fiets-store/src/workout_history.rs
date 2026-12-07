@@ -4,6 +4,7 @@ use rusqlite::{params, OptionalExtension, Row};
 
 use crate::codec::completed_workout::CompletedWorkoutCodec;
 use crate::codec::Codec;
+use crate::completed_workouts::recorded_here;
 use crate::database::Database;
 use crate::error::StoreError;
 use crate::planned_workouts::PlannedWorkoutId;
@@ -68,6 +69,11 @@ pub struct HistoryEntry {
     pub upload: Option<UploadState>,
     /** How hard the rider found it, None until they say */
     pub perceived_effort: Option<PerceivedEffort>,
+    /**
+     * False for another device's ride, synced without its record: listed and counted, but
+     * its series are on that device
+     */
+    pub recorded_here: bool,
 }
 
 /**
@@ -146,7 +152,7 @@ impl UploadStatus {
 
 pub(crate) const ENTRY_COLUMNS: &str = "c.id, w.name, c.started_at, c.ended_at, c.status,
      c.elapsed_ms, c.paused_ms, c.workout_id, c.planned_workout_id, u.status, u.activity_id,
-     u.error, c.perceived_effort";
+     u.error, c.perceived_effort, c.recorded_here";
 /**
  * A completed workout `c` with its library workout `w`, if it is still there, and its upload
  * `u`, if it has one
@@ -210,7 +216,13 @@ impl WorkoutHistory {
                         stored_from_row,
                     )
                     .optional()?;
-                decode(row.ok_or(StoreError::CompletedWorkoutNotFound(id.0))?)
+                match row {
+                    Some(row) => decode(row),
+                    None if recorded_here(tx, id.0)? == Some(false) => {
+                        Err(StoreError::RecordedElsewhere(id.0))
+                    }
+                    None => Err(StoreError::CompletedWorkoutNotFound(id.0)),
+                }
             })
             .await
     }
@@ -355,6 +367,7 @@ pub(crate) fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
         links: links_from_row(row, 7)?,
         upload: upload_from_row(row, 9)?,
         perceived_effort: effort_from_row(row, 12)?,
+        recorded_here: row.get(13)?,
     })
 }
 
@@ -413,6 +426,7 @@ mod tests {
                 links: RideLinks::default(),
                 upload: None,
                 perceived_effort: None,
+                recorded_here: true,
             }
         );
     }

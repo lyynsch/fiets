@@ -332,9 +332,12 @@ fn open_checked(path: &Path) -> Result<Connection, StoreError> {
         log::warn!(target: LOGGER_TARGET, "The database runs in {journal_mode} mode, not WAL");
     }
     connection.pragma_update(None, "synchronous", SYNCHRONOUS_FULL)?;
-    connection.pragma_update(None, "foreign_keys", true)?;
+    // Off while creating or migrating: rebuilding a table must not cascade into its children.
+    // Each migration checks the keys before it commits.
+    connection.pragma_update(None, "foreign_keys", false)?;
     schema::create_if_new(&mut connection)?;
     schema::migrate_if_older(&mut connection, path)?;
+    connection.pragma_update(None, "foreign_keys", true)?;
     log::info!(target: LOGGER_TARGET, "Opened the database at {}", path.display());
     Ok(connection)
 }

@@ -82,6 +82,7 @@ mod tests {
                 },
                 upload: None,
                 perceived_effort: None,
+                recorded_here: true,
             }],
         });
 

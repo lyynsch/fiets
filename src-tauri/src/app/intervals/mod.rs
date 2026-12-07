@@ -10,20 +10,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Local;
-use thiserror::Error;
-use tokio::sync::{oneshot, watch, Mutex, Notify, RwLock};
-use tokio::time::Instant;
-use fiets_intervals::api::{AccessToken, IntervalsApi};
+use fiets_intervals::api::{AccessToken, Athlete, IntervalsApi};
 use fiets_intervals::client::IntervalsClient;
 use fiets_intervals::error::IntervalsError;
 use fiets_intervals::oauth::{Authorization, SignIn};
 use fiets_store::error::StoreError;
 use fiets_store::intervals::IntervalsLinks;
 use fiets_store::workout_history::CompletedWorkoutId;
+use thiserror::Error;
+use tokio::sync::{oneshot, watch, Mutex, Notify, RwLock};
+use tokio::time::Instant;
 
+use crate::app::vault::{TokenVault, VaultError};
 use plan_sync::{sync_plans, LocalDays};
 use uploads::{send_efforts, upload_due};
-use crate::app::vault::{TokenVault, VaultError};
 
 const LOGGER_TARGET: &str = "Intervals";
 
@@ -62,6 +62,11 @@ pub struct IntervalsStatus {
     pub needs_reconnect: bool,
     /** Planned rides on intervals.icu that Fiets can't run */
     pub not_runnable: usize,
+    /**
+     * While not connected here: the athlete the plans are linked to (connected on another
+     * device that syncs, or here before), by name
+     */
+    pub linked_athlete: Option<String>,
     /** Bumped whenever a sync changed the plans or the rides' uploads: read them again */
     pub revision: u64,
 }
@@ -80,6 +85,12 @@ pub enum IntervalsServiceError {
     AlreadyConnecting,
     #[error("Could not open the browser: {0}")]
     Browser(String),
+    /**
+     * Signed in as another athlete than the plans are linked to (maybe on another device):
+     * not connected, unless the rider says so
+     */
+    #[error("Your plans are linked to {linked}'s intervals.icu account, and you signed in as {signed_in}.")]
+    AnotherAthlete { linked: String, signed_in: String },
     #[error(transparent)]
     Intervals(#[from] IntervalsError),
     #[error(transparent)]
@@ -192,6 +203,7 @@ impl IntervalsService {
         }
         let mut plans_synced: Option<Instant> = None;
         loop {
+            self.follow_linked_athlete().await;
             let plans_due = self.inner.plans_due.swap(false, Ordering::SeqCst)
                 || plans_synced.is_none_or(|at| at.elapsed() >= PLAN_INTERVAL);
             if self.round(plans_due).await && plans_due {
@@ -207,10 +219,13 @@ impl IntervalsService {
     /**
      * Signs the rider in: opens the authorize page with `open_browser` and waits for them to
      * come back (at most `SIGN_IN_TIMEOUT`, or until `cancel_connect`). Then keeps the token,
-     * remembers the account and syncs.
+     * remembers the account and syncs. Another athlete than the plans are linked to (here or,
+     * synced, on another device) is refused with `AnotherAthlete` unless `replace`: connecting
+     * them unlinks the plans everywhere.
      */
     pub async fn connect(
         &self,
+        replace: bool,
         open_browser: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<IntervalsStatus, IntervalsServiceError> {
         let client_id = self
@@ -231,7 +246,27 @@ impl IntervalsService {
         *self.inner.cancel_sign_in.lock().await = None;
         self.update(|status| status.connecting = false);
         let authorization = result?;
+        if !replace {
+            self.same_athlete(&authorization.athlete).await?;
+        }
         self.connected(authorization).await
+    }
+
+    /**
+     * Fails with `AnotherAthlete` if the plans are linked to events of another athlete than
+     * `athlete`: connecting them would unlink every plan, on every device that syncs.
+     */
+    async fn same_athlete(&self, athlete: &Athlete) -> Result<(), IntervalsServiceError> {
+        let Some(linked) = self.inner.links.account().await? else {
+            return Ok(());
+        };
+        if linked.athlete_id == athlete.id || self.inner.links.linked_plans().await? == 0 {
+            return Ok(());
+        }
+        Err(IntervalsServiceError::AnotherAthlete {
+            linked: linked.athlete_name.unwrap_or(linked.athlete_id),
+            signed_in: athlete.name.clone().unwrap_or_else(|| athlete.id.clone()),
+        })
     }
 
     /** Stops waiting for the browser */
@@ -266,6 +301,14 @@ impl IntervalsService {
     /** Uploads and syncs the plans soon */
     pub fn sync_soon(&self) {
         self.inner.plans_due.store(true, Ordering::SeqCst);
+        self.inner.wake.notify_one();
+    }
+
+    /**
+     * The app is in front again: a round now, which also catches up on a plan sync that failed
+     * meanwhile (it stays due until one goes through)
+     */
+    pub fn resumed(&self) {
         self.inner.wake.notify_one();
     }
 
@@ -363,6 +406,9 @@ impl IntervalsService {
         let Some(api) = self.inner.api.read().await.clone() else {
             return false;
         };
+        if !self.still_connected().await {
+            return false;
+        }
         self.update(|status| status.syncing = true);
         let now = chrono::Utc::now().timestamp_millis();
         let mut changed = false;
@@ -396,7 +442,10 @@ impl IntervalsService {
             }
         }
 
-        let unauthorized = matches!(error, Some(SyncError::Intervals(IntervalsError::Unauthorized)));
+        let unauthorized = matches!(
+            error,
+            Some(SyncError::Intervals(IntervalsError::Unauthorized))
+        );
         if unauthorized {
             *self.inner.api.write().await = None;
         }
@@ -420,6 +469,60 @@ impl IntervalsService {
         synced
     }
 
+    /**
+     * Whether the account is still the one this device's token is for. Another device that
+     * connected another athlete changed it here too (syncing): the token is the old athlete's,
+     * so this device forgets it and asks the rider to connect again.
+     */
+    async fn still_connected(&self) -> bool {
+        let account = match self.inner.links.account().await {
+            Ok(account) => account,
+            Err(e) => {
+                log::warn!(target: LOGGER_TARGET, "Could not read the account: {e}");
+                return true;
+            }
+        };
+        let ours = self.status().account.map(|a| a.athlete_id);
+        let same = account
+            .as_ref()
+            .is_some_and(|a| a.connected && Some(&a.athlete_id) == ours.as_ref());
+        if same {
+            return true;
+        }
+        log::warn!(target: LOGGER_TARGET, "Another device connected another intervals.icu athlete");
+        *self.inner.api.write().await = None;
+        if let Err(e) = self.inner.vault.delete().await {
+            log::warn!(target: LOGGER_TARGET, "Could not forget the token: {e}");
+        }
+        let name = account.map(|a| a.athlete_name.unwrap_or(a.athlete_id));
+        self.update(|status| {
+            status.account = None;
+            status.error = name.map(|name| {
+                format!(
+                    "Another of your devices connected intervals.icu as {name}. Connect here \
+                     again to sync with that account."
+                )
+            });
+        });
+        false
+    }
+
+    /** Shows whose account the plans are linked to while this device isn't connected */
+    async fn follow_linked_athlete(&self) {
+        let linked = match self.inner.links.account().await {
+            Ok(account) => account
+                .filter(|a| !a.connected)
+                .map(|a| a.athlete_name.unwrap_or(a.athlete_id)),
+            Err(e) => {
+                log::warn!(target: LOGGER_TARGET, "Could not read the account: {e}");
+                return;
+            }
+        };
+        if self.status().linked_athlete != linked {
+            self.update(|status| status.linked_athlete = linked);
+        }
+    }
+
     fn bump_revision(&self) {
         self.update(|status| status.revision = status.revision.wrapping_add(1));
     }
@@ -436,7 +539,6 @@ fn real_clients() -> ClientFactory {
 
 #[cfg(test)]
 mod tests {
-    use fiets_intervals::api::Athlete;
     use fiets_intervals::testing::FakeIntervals;
     use fiets_store::Store;
 
@@ -449,7 +551,7 @@ mod tests {
     async fn without_a_client_id_connecting_is_refused() {
         let (_dir, service, _fake, _vault) = setup(None);
 
-        let error = service.connect(|_| Ok(())).await.unwrap_err();
+        let error = service.connect(false, |_| Ok(())).await.unwrap_err();
 
         assert!(matches!(error, IntervalsServiceError::NotConfigured));
         assert!(!service.status().configured);
@@ -511,6 +613,91 @@ mod tests {
 
         assert_eq!(next.status().account.unwrap().athlete_id, "i1");
         assert!(next.round(true).await);
+    }
+
+    #[tokio::test]
+    async fn another_athlete_than_the_plans_are_linked_to_is_asked_about_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("fiets.db"), Arc::new(|_| {}));
+        let fake = Arc::new(FakeIntervals::default());
+        let service = service_on(
+            &store,
+            &fake,
+            Arc::new(MemoryVault::default()),
+            Some("fiets"),
+        );
+        let kim = Athlete {
+            id: "i2".into(),
+            name: Some("Kim".into()),
+        };
+        assert!(
+            service.same_athlete(&kim).await.is_ok(),
+            "nothing linked yet"
+        );
+
+        service.connected(authorization()).await.unwrap();
+        assert!(
+            service.same_athlete(&kim).await.is_ok(),
+            "no plan linked yet"
+        );
+        let workout = store
+            .library
+            .create(
+                &fiets_workout::workout_parser::Workout {
+                    name: "Steady".into(),
+                    blocks: vec![fiets_workout::workout_parser::Block::SteadyState {
+                        duration_ms: 60_000,
+                        power: 0.7,
+                        cadence: None,
+                    }],
+                },
+                &fiets_store::workout_library::WorkoutLabels::default(),
+            )
+            .await
+            .unwrap();
+        let plan = store.plans.plan(workout.id, 0, None).await.unwrap();
+        store
+            .intervals
+            .set_synced(
+                plan.id,
+                42,
+                fiets_store::intervals::SyncedState {
+                    planned_for: 0,
+                    content: String::new(),
+                    updated: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let error = service.same_athlete(&kim).await.unwrap_err();
+        assert!(
+            matches!(&error, IntervalsServiceError::AnotherAthlete { linked, signed_in }
+                if linked == "Lyn" && signed_in == "Kim"),
+            "{error:?}"
+        );
+        assert!(service.same_athlete(&authorization().athlete).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn another_athlete_connected_on_another_device_disconnects_this_one() {
+        let (_dir, service, _fake, vault) = setup(Some("fiets"));
+        service.connected(authorization()).await.unwrap();
+        // What a merge of another device's change does
+        service
+            .inner
+            .links
+            .connect("i2", Some("Kim"))
+            .await
+            .unwrap();
+        service.inner.links.disconnect().await.unwrap();
+
+        assert!(!service.round(true).await);
+
+        let status = service.status();
+        assert_eq!(status.account, None);
+        assert!(status.error.unwrap().contains("as Kim"));
+        assert_eq!(vault.load().await.unwrap(), None, "the token was Lyn's");
     }
 
     fn authorization() -> Authorization {

@@ -25,3 +25,14 @@
 -keep class io.github.gedgygedgy.rust.** { *; }
 # The activity's native method, which starts btleplug.
 -keepclasseswithmembernames class * { native <methods>; }
+# Android's default rules (proguard-android-optimize.txt) aren't among this build's files, and
+# they keep what reflection reads. Without these the release build crashes at start: Jackson,
+# which Tauri's PluginManager sets up, asks an enum for its values().
+-keepclassmembers enum * {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+# Jackson reads annotations and generic types, and finds its own classes by reflection.
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keep class com.fasterxml.jackson.** { *; }
+-dontwarn com.fasterxml.jackson.**

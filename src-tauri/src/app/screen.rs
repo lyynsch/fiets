@@ -93,7 +93,8 @@ impl DesktopScreen {
     }
 }
 
-fn is_riding(progress: Option<&WorkoutProgress>) -> bool {
+/** Whether a workout runs or is paused: the ride screen is up */
+pub fn is_riding(progress: Option<&WorkoutProgress>) -> bool {
     progress.is_some_and(|p| matches!(p.phase, Phase::Running | Phase::Paused))
 }
 

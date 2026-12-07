@@ -9,7 +9,9 @@
 //!   one the rider can't see in Fiets.
 //! - Deleted on one side: deleted on the other (Fiets keeps the rides ridden for it).
 //! - A new event Fiets can run becomes a plan; one it can't run is left alone and counted.
-//! - A new plan becomes an event, keyed on the plan so a retry can't add it twice.
+//! - A new plan becomes an event, keyed on the plan so a retry can't add it twice. One that is
+//!   held back (made on another of the rider's devices, which puts it there itself) isn't,
+//!   but is linked to its event once that is listed.
 
 use std::collections::{HashMap, HashSet};
 
@@ -32,6 +34,8 @@ pub struct LocalPlan<P> {
     pub has_workout: bool,
     /** The event's `updated` when they last agreed */
     pub synced_updated: Option<String>,
+    /** Not to be created on intervals.icu (yet): another device made it and does that */
+    pub held_back: bool,
 }
 
 /**
@@ -138,7 +142,7 @@ pub fn reconcile<P: Clone + Eq + std::hash::Hash>(
                 });
             }
             Some(_) => {}
-            None if plan.has_workout => actions.push(SyncAction::Create {
+            None if plan.has_workout && !plan.held_back => actions.push(SyncAction::Create {
                 plan: plan.id.clone(),
             }),
             None => {}
@@ -209,6 +213,26 @@ mod tests {
         let result = reconcile(&[new_plan(1), without], &[], &HashSet::new());
 
         assert_eq!(result.actions, [SyncAction::Create { plan: 1 }]);
+    }
+
+    #[test]
+    fn a_plan_held_back_is_not_created_but_linked_to_the_event_its_device_made() {
+        let mut held = new_plan(1);
+        held.held_back = true;
+        let mut made = event(10, "u1");
+        made.external_id = Some("key-1".into());
+
+        assert_eq!(
+            reconcile(std::slice::from_ref(&held), &[], &HashSet::new()).actions,
+            []
+        );
+        assert_eq!(
+            reconcile(&[held], &[made], &HashSet::new()).actions,
+            [SyncAction::Pull {
+                plan: Some(1),
+                event: EventId(10)
+            }]
+        );
     }
 
     #[test]
@@ -303,6 +327,7 @@ mod tests {
             content_changed: false,
             has_workout: true,
             synced_updated: None,
+            held_back: false,
         }
     }
 

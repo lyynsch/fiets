@@ -18,7 +18,7 @@ import { ConfirmDelete } from '@/components/ConfirmDelete';
 import { DateField } from '@/components/DateField';
 import { toaster } from '@/components/ui/toaster';
 import { errorMessage, showError } from '@/errors';
-import { END_LABELS } from '@/history/history.models';
+import { CompletedWorkoutSummary, END_LABELS } from '@/history/history.models';
 import { PerceivedEffortPicker } from '@/history/PerceivedEffortPicker';
 import { RideStatsGrid } from '@/history/RideStats';
 import { useCompletedWorkout, useDeleteCompletedWorkout } from '@/history/useHistory';
@@ -39,12 +39,15 @@ interface EntryDrawerProps {
   selection: EntrySelection | null;
   /** The selected plan, if a plan is selected and still there */
   plan: PlanEntry | undefined;
+  /** The selected ride's summary, if a ride is selected and its summary is loaded (among the
+   * rides or the plans') */
+  ride: CompletedWorkoutSummary | undefined;
   onSelect: (selection: EntrySelection) => void;
   onClose: () => void;
 }
 
 /** The selected entry's details at the side: a plan to ride, move or note, or a ride's stats. */
-export const EntryDrawer = ({ selection, plan, onSelect, onClose }: EntryDrawerProps) => (
+export const EntryDrawer = ({ selection, plan, ride, onSelect, onClose }: EntryDrawerProps) => (
   <Drawer.Root
     open={selection !== null}
     onOpenChange={(e) => !e.open && onClose()}
@@ -56,9 +59,12 @@ export const EntryDrawer = ({ selection, plan, onSelect, onClose }: EntryDrawerP
           {selection?.kind === 'plan' && plan && (
             <PlanDetails key={plan.id} entry={plan} onSelect={onSelect} onClose={onClose} />
           )}
-          {selection?.kind === 'ride' && (
-            <RideDetails key={selection.id} id={selection.id} onClose={onClose} />
-          )}
+          {selection?.kind === 'ride' &&
+            (ride && !ride.recordedHere ? (
+              <RideElsewhere key={ride.id} ride={ride} onClose={onClose} />
+            ) : (
+              <RideDetails key={selection.id} id={selection.id} onClose={onClose} />
+            ))}
           <Drawer.CloseTrigger asChild>
             <CloseButton size="sm" />
           </Drawer.CloseTrigger>
@@ -227,6 +233,64 @@ const PlanDetails = ({ entry: { plan, status }, onSelect, onClose }: PlanDetails
           onClick={() => navigate(`/workout?plan=${plan.id}`)}>
           Ride
         </Button>
+      </Drawer.Footer>
+    </>
+  );
+};
+
+/**
+ * A ride another device recorded: its summary synced here, its chart, numbers and upload stay
+ * on that device. How hard it felt syncs both ways.
+ */
+const RideElsewhere = ({
+  ride,
+  onClose,
+}: {
+  ride: CompletedWorkoutSummary;
+  onClose: () => void;
+}) => {
+  const navigate = useNavigate();
+  const dateFormat = useDateFormat();
+  const remove = useDeleteCompletedWorkout();
+
+  const deleteRide = () =>
+    remove.mutate(ride.id, {
+      onSuccess: onClose,
+      onError: (e) => showError('Failed to delete the workout', e),
+    });
+
+  return (
+    <>
+      <Drawer.Header>
+        <Stack gap={1}>
+          <Drawer.Title>{ride.workoutName ?? DELETED_WORKOUT}</Drawer.Title>
+          <Text textStyle="sm" color="fg.muted">
+            {formatDateTime(new Date(ride.startedAt), dateFormat)} · {END_LABELS[ride.end]} ·{' '}
+            {formatDuration(ride.workoutMs)}
+          </Text>
+        </Stack>
+      </Drawer.Header>
+      <Drawer.Body>
+        <Stack gap={6}>
+          <Text color="fg.muted">
+            Recorded on another of your devices. Its chart and numbers, and its upload to
+            intervals.icu, are there.
+          </Text>
+          <PerceivedEffortPicker ride={ride} />
+        </Stack>
+      </Drawer.Body>
+      <Drawer.Footer>
+        <ConfirmDelete
+          title="Delete this ride?"
+          description="It is deleted on every device that syncs, its recording too. The plan it was ridden for and the workout in your library stay."
+          onConfirm={deleteRide}>
+          <Button variant="outline" colorPalette="red" loading={remove.isPending}>
+            Delete
+          </Button>
+        </ConfirmDelete>
+        {ride.workoutId != null && (
+          <Button onClick={() => navigate(`/workout?workout=${ride.workoutId}`)}>Ride again</Button>
+        )}
       </Drawer.Footer>
     </>
   );

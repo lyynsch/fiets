@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use fiets_store::sync::SyncProvider;
+use fiets_store::sync::{ProfileChoice, SyncDevice, SyncProvider};
 
 use crate::app::sync::{SyncAccountStatus, SyncStatus};
+use crate::ipc::profile::UserProfile;
 
 /**
  * Where the devices meet. `SyncProvider` in src/sync/sync.models.ts. Also an argument.
@@ -10,16 +11,14 @@ use crate::app::sync::{SyncAccountStatus, SyncStatus};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SyncProviderDto {
-    Dropbox,
     GoogleDrive,
-    OneDrive,
     Folder,
 }
 
 /**
  * Syncing with the rider's other devices. `SyncStatus` in src/sync/sync.models.ts.
  */
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatusDto {
     /** The providers this build can connect */
@@ -37,10 +36,34 @@ pub struct SyncStatusDto {
     pub warning: Option<String>,
     /** The storage no longer takes Fiets's access: connect again */
     pub needs_reconnect: bool,
-    /** The other devices that sync through the storage */
-    pub devices: usize,
+    /** The devices that sync through the storage, this one first */
+    pub devices: Vec<SyncDeviceDto>,
+    /** After connecting, this device's profile and the synced one differ: which to keep */
+    pub profile_choice: Option<ProfileChoiceDto>,
+    /** Waiting for the ride to end */
+    pub paused: bool,
     /** Changes whenever another device's changes were written here: read everything again */
     pub revision: u64,
+}
+
+/** `SyncDevice` in src/sync/sync.models.ts */
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDeviceDto {
+    /** Its id, for renaming or removing it */
+    pub id: String,
+    pub name: String,
+    pub this_device: bool,
+    /** Unix ms, when its changes last arrived here; null for this device */
+    pub seen_at: Option<i64>,
+}
+
+/** `ProfileChoice` in src/sync/sync.models.ts */
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileChoiceDto {
+    pub this_device: UserProfile,
+    pub synced: UserProfile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -54,9 +77,7 @@ pub struct SyncAccountDto {
 impl From<SyncProvider> for SyncProviderDto {
     fn from(provider: SyncProvider) -> SyncProviderDto {
         match provider {
-            SyncProvider::Dropbox => SyncProviderDto::Dropbox,
             SyncProvider::GoogleDrive => SyncProviderDto::GoogleDrive,
-            SyncProvider::OneDrive => SyncProviderDto::OneDrive,
             SyncProvider::Folder => SyncProviderDto::Folder,
         }
     }
@@ -65,9 +86,7 @@ impl From<SyncProvider> for SyncProviderDto {
 impl From<SyncProviderDto> for SyncProvider {
     fn from(provider: SyncProviderDto) -> SyncProvider {
         match provider {
-            SyncProviderDto::Dropbox => SyncProvider::Dropbox,
             SyncProviderDto::GoogleDrive => SyncProvider::GoogleDrive,
-            SyncProviderDto::OneDrive => SyncProvider::OneDrive,
             SyncProviderDto::Folder => SyncProvider::Folder,
         }
     }
@@ -89,8 +108,30 @@ impl From<&SyncStatus> for SyncStatusDto {
             error: status.error.clone(),
             warning: status.warning.clone(),
             needs_reconnect: status.needs_reconnect,
-            devices: status.devices,
+            devices: status.devices.iter().map(SyncDeviceDto::from).collect(),
+            profile_choice: status.profile_choice.clone().map(ProfileChoiceDto::from),
+            paused: status.paused,
             revision: status.revision,
+        }
+    }
+}
+
+impl From<&SyncDevice> for SyncDeviceDto {
+    fn from(device: &SyncDevice) -> SyncDeviceDto {
+        SyncDeviceDto {
+            id: device.site.clone(),
+            name: device.name.clone(),
+            this_device: device.this_device,
+            seen_at: device.seen_at,
+        }
+    }
+}
+
+impl From<ProfileChoice> for ProfileChoiceDto {
+    fn from(choice: ProfileChoice) -> ProfileChoiceDto {
+        ProfileChoiceDto {
+            this_device: choice.this_device.into(),
+            synced: choice.synced.into(),
         }
     }
 }
@@ -114,7 +155,7 @@ mod tests {
         let status = SyncStatusDto::from(&SyncStatus {
             available: vec![SyncProvider::GoogleDrive, SyncProvider::Folder],
             account: Some(SyncAccountStatus {
-                provider: SyncProvider::OneDrive,
+                provider: SyncProvider::GoogleDrive,
                 account_name: Some("Lyn".into()),
                 folder: None,
             }),
@@ -124,7 +165,14 @@ mod tests {
             error: None,
             warning: Some("newer".into()),
             needs_reconnect: false,
-            devices: 2,
+            devices: vec![SyncDevice {
+                site: "a1".into(),
+                name: "Laptop".into(),
+                this_device: true,
+                seen_at: None,
+            }],
+            profile_choice: None,
+            paused: false,
             revision: 7,
         });
 
@@ -132,14 +180,16 @@ mod tests {
             serde_json::to_value(status).unwrap(),
             serde_json::json!({
                 "available": ["googleDrive", "folder"],
-                "account": { "provider": "oneDrive", "accountName": "Lyn", "folder": null },
+                "account": { "provider": "googleDrive", "accountName": "Lyn", "folder": null },
                 "connecting": false,
                 "syncing": true,
                 "lastSyncAt": 1_000,
                 "error": null,
                 "warning": "newer",
                 "needsReconnect": false,
-                "devices": 2,
+                "devices": [{ "id": "a1", "name": "Laptop", "thisDevice": true, "seenAt": null }],
+                "profileChoice": null,
+                "paused": false,
                 "revision": 7,
             })
         );
@@ -147,8 +197,8 @@ mod tests {
 
     #[test]
     fn a_provider_argument_reads_back() {
-        let provider: SyncProviderDto = serde_json::from_str("\"dropbox\"").unwrap();
+        let provider: SyncProviderDto = serde_json::from_str("\"googleDrive\"").unwrap();
 
-        assert_eq!(SyncProvider::from(provider), SyncProvider::Dropbox);
+        assert_eq!(SyncProvider::from(provider), SyncProvider::GoogleDrive);
     }
 }

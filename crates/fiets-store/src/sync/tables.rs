@@ -5,6 +5,12 @@
 //! Each synced row is an entity (`ENTITIES`) with a key every device agrees on (a UUID, never
 //! the local integer id) and its columns in groups. A group changes as a whole: a workout's
 //! blocks, their format and their duration can't be mixed from two devices' edits.
+//!
+//! A group's version is a hybrid logical clock (`sync_state.hlc`): wall-clock ms times 65536
+//! plus a counter, never less than any version this device has seen. So the latest edit wins,
+//! and a device whose clock is behind still writes after what it merged. A row's existence
+//! (`EXISTS`) is versioned by its causal length instead: odd while the row exists, one more on
+//! each delete or insert, so a delete wins over an edit made before it was seen.
 
 /** How a column group is written into `sync_clock.value`: a JSON array, `{r}` the row */
 pub(crate) struct Group {
@@ -25,12 +31,17 @@ pub(crate) struct Entity {
     /** SQL that is true when the row can be keyed: a tag whose workout is gone can't */
     pub keyed: &'static str,
     pub groups: &'static [Group],
+    /** SQL giving the unix ms an existing row was last changed, for the first versions */
+    pub changed_at: &'static str,
 }
 
 pub(crate) const PROFILE: &str = "profile";
 pub(crate) const WORKOUT: &str = "workout";
 pub(crate) const WORKOUT_TAG: &str = "workout_tag";
 pub(crate) const PLAN: &str = "plan";
+pub(crate) const RIDE: &str = "ride";
+pub(crate) const INTERVALS_ATHLETE: &str = "intervals_athlete";
+pub(crate) const DEVICE: &str = "device";
 pub(crate) const DELETED_EVENT: &str = "deleted_event";
 
 /** The field that says whether the row exists: odd while it does, even once deleted */
@@ -48,9 +59,10 @@ macro_rules! single {
 }
 
 /**
- * Every synced table, in the order a merge writes them: a workout before its tags and plans.
- * What stays on one device: the rides (intervals.icu has them), the recording journal, the
- * intervals.icu account and uploads (each device's own connection) and the last devices.
+ * Every synced table, in the order a merge writes them: a workout before its tags and plans,
+ * a plan before its rides. What stays on one device: a ride's record (its series: only its
+ * summary syncs), the recording journal, the intervals.icu connection and uploads (each
+ * device's own token; only whose account it is syncs) and the last devices.
  */
 pub(crate) const ENTITIES: &[Entity] = &[
     Entity {
@@ -66,6 +78,7 @@ pub(crate) const ENTITIES: &[Entity] = &[
             single!("weight_unit"),
             single!("updated_at"),
         ],
+        changed_at: "{r}.updated_at",
     },
     Entity {
         name: WORKOUT,
@@ -84,6 +97,7 @@ pub(crate) const ENTITIES: &[Entity] = &[
             single!("category"),
             single!("plan_only"),
         ],
+        changed_at: "{r}.imported_at",
     },
     Entity {
         name: WORKOUT_TAG,
@@ -91,6 +105,7 @@ pub(crate) const ENTITIES: &[Entity] = &[
         key: "json_array((SELECT sync_id FROM workouts WHERE id = {r}.workout_id), lower({r}.tag))",
         keyed: "(SELECT sync_id FROM workouts WHERE id = {r}.workout_id) IS NOT NULL",
         groups: &[single!("tag")],
+        changed_at: "(SELECT imported_at FROM workouts WHERE id = {r}.workout_id)",
     },
     Entity {
         name: PLAN,
@@ -113,18 +128,76 @@ pub(crate) const ENTITIES: &[Entity] = &[
                     "synced_planned_for",
                     "synced_content",
                     "synced_updated",
+                    "intervals_athlete_id",
                 ],
                 value: "json_array({r}.intervals_event_id, {r}.synced_planned_for, \
-                        {r}.synced_content, {r}.synced_updated)",
+                        {r}.synced_content, {r}.synced_updated, {r}.intervals_athlete_id)",
             },
         ],
+        changed_at: "{r}.created_at",
+    },
+    Entity {
+        name: RIDE,
+        table: "completed_workouts",
+        key: "{r}.recording_id",
+        // A ride still recording isn't one yet: it appears once its record is filed.
+        keyed: "{r}.status != 'recording'",
+        groups: &[
+            Group {
+                name: "ride",
+                columns: &[
+                    "started_at",
+                    "ended_at",
+                    "status",
+                    "elapsed_ms",
+                    "paused_ms",
+                ],
+                value: "json_array({r}.started_at, {r}.ended_at, {r}.status, {r}.elapsed_ms, \
+                        {r}.paused_ms)",
+            },
+            Group {
+                name: "workout",
+                columns: &["workout_id"],
+                value: "json_array((SELECT sync_id FROM workouts WHERE id = {r}.workout_id))",
+            },
+            Group {
+                name: "plan",
+                columns: &["planned_workout_id"],
+                value: "json_array((SELECT plan_key FROM planned_workouts \
+                        WHERE id = {r}.planned_workout_id))",
+            },
+            single!("perceived_effort"),
+        ],
+        changed_at: "coalesce({r}.ended_at, {r}.started_at)",
+    },
+    Entity {
+        name: INTERVALS_ATHLETE,
+        table: "intervals_account",
+        key: "CAST({r}.id AS TEXT)",
+        keyed: "1",
+        groups: &[Group {
+            name: "athlete",
+            columns: &["athlete_id", "athlete_name"],
+            value: "",
+        }],
+        // A device that is no longer connected loses a first sync to one that is.
+        changed_at: "CASE WHEN {r}.connected = 1 THEN {r}.connected_at ELSE 0 END",
+    },
+    Entity {
+        name: DEVICE,
+        table: "sync_devices",
+        key: "{r}.site_id",
+        keyed: "1",
+        groups: &[single!("name")],
+        changed_at: "0",
     },
     Entity {
         name: DELETED_EVENT,
         table: "intervals_deleted_events",
         key: "CAST({r}.event_id AS TEXT)",
         keyed: "1",
-        groups: &[],
+        groups: &[single!("athlete_id")],
+        changed_at: "0",
     },
 ];
 
@@ -148,24 +221,43 @@ impl Entity {
     fn keyed_sql(&self, r: &str) -> String {
         self.keyed.replace("{r}", r)
     }
+
+    fn changed_at_sql(&self, r: &str) -> String {
+        self.changed_at.replace("{r}", r)
+    }
+
+    /** Whether a row can become keyed by an update (a ride once its record is filed) */
+    fn appears_by_update(&self) -> bool {
+        self.name == RIDE
+    }
 }
 
 /** True unless a merge is writing a peer's changes */
 const LOCAL_WRITE: &str = "(SELECT applying FROM sync_state) = 0";
-const NEXT_VERSION: &str = "UPDATE sync_state SET db_version = db_version + 1;";
+/** Unix ms, in SQL */
+pub(crate) const NOW_MS: &str = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
+/** A hybrid logical clock's value counts in steps of this per ms */
+pub(crate) const HLC_PER_MS: i64 = 65536;
+/** The next local change: its db_version, and a clock value later than any seen */
+const NEXT_VERSION: &str = "UPDATE sync_state SET db_version = db_version + 1,
+  hlc = max(hlc + 1, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) * 65536);";
 const SITE: &str = "(SELECT site_id FROM sync_state)";
 const DB_VERSION: &str = "(SELECT db_version FROM sync_state)";
+const HLC: &str = "(SELECT hlc FROM sync_state)";
 
 /**
  * The triggers of every synced table, which record each local insert, update and delete in
- * `sync_clock`: a field's version goes up by one on each change, the row's existence (field
- * `EXISTS`) becomes odd on an insert and even on a delete. While a merge writes a peer's
- * changes (`sync_state.applying`), they record nothing.
+ * `sync_clock`: a field's version becomes the clock's next value on each change, the row's
+ * existence (field `EXISTS`) becomes odd on an insert and even on a delete. While a merge
+ * writes a peer's changes (`sync_state.applying`), they record nothing.
  */
 pub(crate) fn triggers_sql() -> String {
     let mut sql = String::new();
     for entity in ENTITIES {
         sql.push_str(&insert_trigger(entity));
+        if entity.appears_by_update() {
+            sql.push_str(&appear_trigger(entity));
+        }
         for group in entity.groups {
             sql.push_str(&update_trigger(entity, group));
         }
@@ -176,7 +268,8 @@ pub(crate) fn triggers_sql() -> String {
 
 /**
  * Records what is already there, for a database from before: each row as inserted by this
- * device, at db_version 1.
+ * device, at db_version 1, each group versioned by when the row was last changed, so on a
+ * first sync the device that changed it last wins. The clock starts after all of them.
  */
 pub(crate) fn backfill_sql() -> String {
     let mut sql = String::new();
@@ -192,19 +285,52 @@ pub(crate) fn backfill_sql() -> String {
         for group in entity.groups {
             sql.push_str(&format!(
                 "INSERT INTO sync_clock (entity, row_key, field, value, version, site_id, db_version)
-                 SELECT '{name}', {key}, '{field}', {value}, 1, {SITE}, 1 FROM {table} WHERE {keyed};\n",
+                 SELECT '{name}', {key}, '{field}', {value},
+                   max(coalesce({changed_at}, 0), 0) * {HLC_PER_MS}, {SITE}, 1
+                 FROM {table} WHERE {keyed};\n",
                 name = entity.name,
                 table = entity.table,
                 field = group.name,
                 value = group.value_sql(entity.table),
+                changed_at = entity.changed_at_sql(entity.table),
             ));
         }
     }
-    sql.push_str("UPDATE sync_state SET db_version = 1;\n");
+    sql.push_str(&format!(
+        "UPDATE sync_state SET db_version = 1, hlc = max(hlc, {NOW_MS} * {HLC_PER_MS},
+           coalesce((SELECT max(version) FROM sync_clock WHERE field != ''), 0));\n"
+    ));
     sql
 }
 
 fn insert_trigger(entity: &Entity) -> String {
+    format!(
+        "CREATE TRIGGER sync_{table}_insert AFTER INSERT ON {table}
+         WHEN {LOCAL_WRITE} AND {keyed}
+         BEGIN
+         {body}END;\n",
+        table = entity.table,
+        keyed = entity.keyed_sql("NEW"),
+        body = appear_body(entity),
+    )
+}
+
+/** A row that becomes keyed by an update is recorded whole, as if it was inserted then */
+fn appear_trigger(entity: &Entity) -> String {
+    format!(
+        "CREATE TRIGGER sync_{table}_appear AFTER UPDATE ON {table}
+         WHEN {LOCAL_WRITE} AND {keyed} AND NOT ({was_keyed})
+         BEGIN
+         {body}END;\n",
+        table = entity.table,
+        keyed = entity.keyed_sql("NEW"),
+        was_keyed = entity.keyed_sql("OLD"),
+        body = appear_body(entity),
+    )
+}
+
+/** Records the row `NEW` as existing, with all its groups */
+fn appear_body(entity: &Entity) -> String {
     let mut body = String::new();
     if entity.name == WORKOUT {
         // Every device knows a workout by its sync id. An imported file's is its hash, so the
@@ -231,14 +357,7 @@ fn insert_trigger(entity: &Entity) -> String {
     for group in entity.groups {
         body.push_str(&clock_write(entity, group, &key, "NEW"));
     }
-    format!(
-        "CREATE TRIGGER sync_{table}_insert AFTER INSERT ON {table}
-         WHEN {LOCAL_WRITE} AND {keyed}
-         BEGIN
-         {body}END;\n",
-        table = entity.table,
-        keyed = entity.keyed_sql("NEW"),
-    )
+    body
 }
 
 fn update_trigger(entity: &Entity, group: &Group) -> String {
@@ -250,7 +369,7 @@ fn update_trigger(entity: &Entity, group: &Group) -> String {
     let key = entity.key_sql("NEW");
     format!(
         "CREATE TRIGGER sync_{table}_{field} AFTER UPDATE OF {columns} ON {table}
-         WHEN {LOCAL_WRITE} AND {keyed} AND ({changed})
+         WHEN {LOCAL_WRITE} AND {keyed} AND {was_keyed} AND ({changed})
          BEGIN
          {NEXT_VERSION}
          {write}END;\n",
@@ -258,6 +377,7 @@ fn update_trigger(entity: &Entity, group: &Group) -> String {
         field = group.name,
         columns = group.columns.join(", "),
         keyed = entity.keyed_sql("NEW"),
+        was_keyed = entity.keyed_sql("OLD"),
         changed = changed.join(" OR "),
         write = clock_write(entity, group, &key, "NEW"),
     )
@@ -285,8 +405,8 @@ fn delete_trigger(entity: &Entity) -> String {
 fn clock_write(entity: &Entity, group: &Group, key: &str, r: &str) -> String {
     format!(
         "INSERT INTO sync_clock (entity, row_key, field, value, version, site_id, db_version)
-           VALUES ('{name}', {key}, '{field}', {value}, 1, {SITE}, {DB_VERSION})
-           ON CONFLICT DO UPDATE SET value = excluded.value, version = version + 1,
+           VALUES ('{name}', {key}, '{field}', {value}, {HLC}, {SITE}, {DB_VERSION})
+           ON CONFLICT DO UPDATE SET value = excluded.value, version = excluded.version,
              site_id = excluded.site_id, db_version = excluded.db_version;\n",
         name = entity.name,
         field = group.name,

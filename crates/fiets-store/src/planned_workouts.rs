@@ -178,8 +178,8 @@ impl PlannedWorkouts {
         self.database
             .write(RetryPolicy::Interactive, move |tx| {
                 tx.execute(
-                    "INSERT INTO intervals_deleted_events (event_id)
-                     SELECT intervals_event_id FROM planned_workouts
+                    "INSERT INTO intervals_deleted_events (event_id, athlete_id)
+                     SELECT intervals_event_id, intervals_athlete_id FROM planned_workouts
                      WHERE id = ?1 AND intervals_event_id IS NOT NULL
                      ON CONFLICT DO NOTHING",
                     [id.0],
