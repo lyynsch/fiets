@@ -337,7 +337,7 @@ crates/
 src/
   routing.tsx      routes: /calendar (also what / redirects to), /library (+ /new, /:id/edit),
                    /device, /workout (only through Ride, not in the sidebar), /profile
-                   (children of App.tsx, which shows them in the AppShell)
+                   (+ /sync) (children of App.tsx, which shows them in the AppShell)
   layout/          AppShell (collapsible Sidebar + the page in Chakra's Container: its gutters
                    4/6/8, the same space above and below; a narrow window (a phone) has the
                    BottomNav instead; while a workout runs only /workout, without either;
@@ -395,19 +395,21 @@ src/
                    summary), useRecoveredRidesNotice (App.tsx: a toast once at startup for
                    the rides recovered, recoveredRidesNotice in history.models.ts). Ride again is
                    /workout?workout=<id>. A change to either reloads both
-  sync/            SyncConnection (the profile's "Sync between devices" card: off with a button
+  sync/            SyncConnection (the profile Sync tab's "Sync between devices" card: off with a button
                    per storage the build has (a folder through the directory dialog), signing in,
                    on: where, which profile to keep after connecting, paused while riding, the
                    devices (rename, remove), last sync, sync now, turn off), useSync
                    (useFollowSync in App.tsx: SYNC_STATUS into the query cache, a new revision
                    reloads every query), sync.models.ts
-  intervals/       IntervalsConnection (the profile's card: connect (asks before another athlete),
+  intervals/       IntervalsConnection (the profile Sync tab's card: connect (asks before another athlete),
                    account, whose the plans are while another device holds it, last sync, sync
                    now, disconnect), RideUpload (a ride's upload: open, upload, try again; in the
                    calendar's ride and the summary), useIntervals (useFollowIntervals in App.tsx:
                    INTERVALS_STATUS into the query cache, a new revision reloads plans and history)
-  profile/         ProfilePage: read-only rows, one field edited at a time and saved alone (name,
-                   weight, FTP, date format, weight unit), the intervals.icu and sync cards, useUserProfile; useDateFormat +
+  profile/         ProfilePage: a tab per subpage (Personal at /profile, Sync at /profile/sync)
+                   over the subpage's route; PersonalSettings: read-only rows, one field edited at
+                   a time and saved alone (name, weight, FTP, date format, weight unit);
+                   SyncSettings: the intervals.icu and sync cards; Section; useUserProfile; useDateFormat +
                    formatDate/formatDateTime (profile.models.ts): how every date is written
 e2e/               Playwright tests (*.e2e.ts, playwright.config.ts at the root): library, plans and the calendar,
                    profile, sync (through a folder in a temp dir). support/: backend.ts (Backend: a fiets-e2e per test with its own database; invoke

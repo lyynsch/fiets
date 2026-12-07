@@ -30,6 +30,9 @@ test.describe('profile', () => {
 
   test("the intervals.icu card says this build can't connect", async ({ page }) => {
     await page.goto('/profile');
+    await page.getByRole('tab', { name: 'Sync' }).click();
+
+    await expect(page).toHaveURL(/\/profile\/sync$/);
 
     await expect(
       page.getByText(/This build of Fiets can't connect to intervals.icu/)

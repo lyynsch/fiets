@@ -1,4 +1,6 @@
+export { PersonalSettings } from './PersonalSettings';
 export { ProfilePage } from './ProfilePage';
+export { SyncSettings } from './SyncSettings';
 export {
   DATE_FORMAT_PATTERNS,
   SYSTEM_LOCALE,
