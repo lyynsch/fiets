@@ -6,16 +6,19 @@ use thiserror::Error;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::{watch, Mutex};
+use tokio::time::Instant;
 use fiets_ftms::gatt::GattPeripheral;
 use fiets_workout::{
     intensity::Intensity,
     plan::WorkoutPlan,
+    record::Measurement,
     recorder::RecordingJournal,
     runner::{Command, Phase, WorkoutHandle, WorkoutStatus},
     target::{Target, TargetSink},
     workout_parser::Workout,
 };
 
+use super::auto_pause::AutoPause;
 use super::recordings::Recordings;
 use super::trainer::{Trainer, TrainerEvent};
 
@@ -94,6 +97,8 @@ pub struct WorkoutProgress {
     pub ftp: u16,
     /** Applied to each power target, `target_power` included */
     pub intensity: Intensity,
+    /** Paused until the rider pedals (`AutoPause`), not by them */
+    pub waits_for_pedalling: bool,
 }
 
 #[derive(Default)]
@@ -194,6 +199,7 @@ impl WorkoutState {
         tokio::spawn(follow_workout(
             handle.status(),
             Some(trainer.events),
+            Some(recordings.measurements()),
             handle.commands(),
             self.progress.clone(),
             self.progress.next_workout(),
@@ -345,6 +351,7 @@ impl From<&WorkoutStatus> for WorkoutProgress {
             cue: status.cue.clone(),
             ftp: status.ftp,
             intensity: status.intensity,
+            waits_for_pedalling: false,
         }
     }
 }
@@ -380,19 +387,24 @@ impl ProgressPublisher {
  *   before the end is published, so the workout no longer counts as active when the frontend
  *   hears it.
  * - Pauses and resumes the workout when the rider does that on the trainer.
+ * - Starts it once the rider pedals, and pauses it while they don't (`AutoPause`).
  *
  * Ends on a terminal phase, or when the runner is gone, which is published as stopped.
  */
 async fn follow_workout(
     mut status: watch::Receiver<WorkoutStatus>,
     mut events: Option<broadcast::Receiver<TrainerEvent>>,
+    mut measurements: Option<broadcast::Receiver<Measurement>>,
     commands: mpsc::Sender<Command>,
     progress: ProgressPublisher,
     workout: u64,
 ) {
+    let mut auto_pause = AutoPause::default();
     loop {
-        let current = WorkoutProgress::from(&*status.borrow_and_update());
+        let mut current = WorkoutProgress::from(&*status.borrow_and_update());
         let phase = current.phase;
+        auto_pause.on_phase(phase);
+        current.waits_for_pedalling = auto_pause.waits_for_pedalling();
         progress.publish(workout, current);
         if !phase.is_active() {
             return;
@@ -418,16 +430,25 @@ async fn follow_workout(
                 // The trainer is gone. Keep watching the status.
                 Err(RecvError::Closed) => events = None,
             },
+            measurement = next_event(&mut measurements) => match measurement {
+                Ok(measurement) => {
+                    if let Some(command) = auto_pause.on_measurement(&measurement, Instant::now()) {
+                        log::info!(target: &LOGGER_TARGET, "{command:?}: pedalling started or stopped");
+                        send(&commands, command);
+                    }
+                }
+                // Missed ones don't matter: the next one tells.
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => measurements = None,
+            },
         }
     }
 }
 
 /**
- * The next trainer event. Never ready without a receiver.
+ * The next trainer event or measurement. Never ready without a receiver.
  */
-async fn next_event(
-    events: &mut Option<broadcast::Receiver<TrainerEvent>>,
-) -> Result<TrainerEvent, RecvError> {
+async fn next_event<T: Clone>(events: &mut Option<broadcast::Receiver<T>>) -> Result<T, RecvError> {
     match events {
         Some(events) => events.recv().await,
         None => std::future::pending().await,
@@ -436,6 +457,10 @@ async fn next_event(
 
 fn forward(commands: &mpsc::Sender<Command>, command: Command) {
     log::info!(target: &LOGGER_TARGET, "{command:?} from the trainer");
+    send(commands, command);
+}
+
+fn send(commands: &mpsc::Sender<Command>, command: Command) {
     if let Err(TrySendError::Full(command)) = commands.try_send(command) {
         log::warn!(target: &LOGGER_TARGET, "Dropping {command:?}, the runner is busy");
     }
@@ -860,6 +885,42 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_workout_waits_for_pedalling_and_pauses_when_it_stops() {
+        guard(async {
+            let state = selected(vec![steady(600)]).await;
+            let measurements = broadcast::channel(16).0;
+            let sink = RecordingSink::new();
+            let recordings = recorder_on(MemoryJournal::new(), measurements.clone());
+            state
+                .start(200, trainer_on(&sink), &recordings)
+                .await
+                .unwrap();
+            let mut progress = state.progress_changes();
+            wait_for_phase(&mut progress, Phase::Running).await;
+
+            measurements.send(pedalling(0.0)).unwrap();
+            let waiting = wait_for_phase(&mut progress, Phase::Paused).await;
+            assert!(waiting.waits_for_pedalling);
+            sleep(Duration::from_secs(10)).await;
+            assert_eq!(state.progress().unwrap().elapsed_ms, 0);
+
+            measurements.send(pedalling(90.0)).unwrap();
+            let running = wait_for_phase(&mut progress, Phase::Running).await;
+            assert!(!running.waits_for_pedalling);
+            assert_eq!(sink.last(), Some(Target::Power(100)));
+
+            for _ in 0..4 {
+                sleep(Duration::from_secs(1)).await;
+                measurements.send(pedalling(0.0)).unwrap();
+            }
+            let stopped = wait_for_phase(&mut progress, Phase::Paused).await;
+            assert!(stopped.waits_for_pedalling);
+            assert_eq!(sink.last(), Some(PAUSE_TARGET));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_per_workout_task_ends_after_a_stop() {
         guard(async {
             let (handle, _sink, _events, task, _publisher) = followed(600);
@@ -942,6 +1003,7 @@ mod tests {
         let task = tokio::spawn(follow_workout(
             handle.status(),
             Some(events_rx),
+            None,
             handle.commands(),
             publisher.clone(),
             publisher.next_workout(),
@@ -973,6 +1035,7 @@ mod tests {
             cue: None,
             ftp: 200,
             intensity: Intensity::Offset(10),
+            waits_for_pedalling: false,
         }
     }
 
@@ -1008,6 +1071,13 @@ mod tests {
             measurements,
             errors: Arc::new(|_| {}),
             live_updates: mpsc::channel(64).0,
+        })
+    }
+
+    fn pedalling(rpm: f32) -> Measurement {
+        Measurement::Trainer(TrainerMeasurement {
+            cadence_rpm: Some(rpm),
+            ..TrainerMeasurement::default()
         })
     }
 

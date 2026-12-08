@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use btleplug::platform::Peripheral;
 use fiets_ftms::{
     control_point::ControlPointCommand,
     fitness_machine_service::FitnessMachineService,
@@ -16,6 +15,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
+use crate::bluetooth::peripheral::BlePeripheral;
 use super::{
     connected_devices::ConnectedDevice,
     measurement::Measurements,
@@ -36,7 +36,7 @@ const RESET_TIMEOUT: Duration = Duration::from_secs(2);
  * methods, not the services themselves.
  */
 #[derive(Debug, Clone)]
-pub struct Trainer<P: GattPeripheral = Peripheral> {
+pub struct Trainer<P: GattPeripheral = BlePeripheral> {
     fms: FitnessMachineService<P>,
     ride_data_provider: RideDataProvider<P>,
     /** Where targets are set. Its task applies them, and applies them again after a reconnect. */

@@ -1,3 +1,4 @@
+pub mod auto_pause;
 pub mod connected_devices;
 pub mod heart_rate_monitor;
 pub mod measurement;

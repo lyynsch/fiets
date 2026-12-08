@@ -47,6 +47,13 @@ impl<J: RecordingJournal> Recordings<J> {
     }
 
     /**
+     * The measurements from now on, the ones each recording records.
+     */
+    pub fn measurements(&self) -> broadcast::Receiver<Measurement> {
+        self.setup.measurements.subscribe()
+    }
+
+    /**
      * Starts recording `selection` at `ftp` from now on, with the runner's events.
      */
     pub async fn start(

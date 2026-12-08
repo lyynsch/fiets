@@ -8,6 +8,7 @@ use tokio::sync::{broadcast, watch};
 
 use crate::{
     bluetooth::{adapter_state::BluetoothStatus, discovery::DiscoveryEvent},
+    ipc::device::BluetoothDevice,
     ride::{measurement::Measurements, target::ErrorSink},
 };
 
@@ -56,6 +57,14 @@ pub struct AppErrorChannel {
  */
 pub struct BluetoothStatusChannel {
     pub sender: watch::Sender<BluetoothStatus>,
+}
+
+/**
+ * The device list as the emitter last sent it as DEVICES_UPDATED, for `get_discovered_devices`:
+ * the list is sent only when it changes, so a page loaded again (a reload) reads it here.
+ */
+pub struct DeviceListChannel {
+    pub sender: watch::Sender<Vec<BluetoothDevice>>,
 }
 
 /**
@@ -123,6 +132,9 @@ pub fn manage_channels<R: Runtime>(app: &App<R>) -> Receivers {
     app.manage(PendingAppErrors::new());
     app.manage(BluetoothStatusChannel {
         sender: bluetooth_status_sender,
+    });
+    app.manage(DeviceListChannel {
+        sender: watch::Sender::new(Vec::new()),
     });
     let reconnects = Reconnects::default();
     let reconnect_status = reconnects.subscribe();

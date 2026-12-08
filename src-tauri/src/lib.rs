@@ -15,7 +15,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use log::LevelFilter;
-use tauri::{App, AppHandle, Builder, Context, Manager, RunEvent, Runtime};
+use tauri::{
+    App, AppHandle, Builder, Context, Emitter as _, Manager, RunEvent, Runtime, WindowEvent,
+};
 use tauri_plugin_log::{self, Target, TargetKind};
 use fiets_workout::runner::Phase;
 use fiets_store::{
@@ -29,6 +31,7 @@ use app::{
         RecordingChannel,
     },
     emitters::{spawn_emitters, spawn_intervals_emitter, spawn_sync_emitter},
+    events::QUIT_REQUESTED,
     intervals::IntervalsService,
     sync::{CloudClients, SyncService},
     vault::{TokenVault, VaultEntry},
@@ -40,6 +43,7 @@ use app::{
 };
 use bluetooth::{device_context::DeviceContext, discovery::DeviceDiscovery};
 use commands::{
+    app::quit_app,
     app_errors::take_pending_app_errors,
     built_in::{
         get_built_in_workout, list_built_in_workouts, plan_built_in_workout, save_built_in_workout,
@@ -48,7 +52,8 @@ use commands::{
     device::{
         connect_to_device, connect_to_heart_rate_monitor, disconnect_from_device,
         disconnect_from_heart_rate_monitor, get_bluetooth_status, get_devices, get_devices_in_use,
-        get_reconnect_status, start_device_discovery, stop_device_discovery, stop_reconnecting,
+        get_discovered_devices, get_reconnect_status, start_device_discovery, stop_device_discovery,
+        stop_reconnecting,
     },
     intervals::{
         cancel_connect_intervals, connect_intervals, disconnect_intervals, get_intervals_status,
@@ -176,10 +181,50 @@ pub fn run() {
         }
     };
     app.run(|handle, event| match event {
+        RunEvent::WindowEvent {
+            event: WindowEvent::CloseRequested { api, .. },
+            ..
+        } => {
+            if ask_before_quitting(handle) {
+                api.prevent_close();
+            }
+        }
+        // Quitting another way (Cmd+Q). `quit_app`'s own exit has a code.
+        RunEvent::ExitRequested {
+            code: None, api, ..
+        } => {
+            if ask_before_quitting(handle) {
+                api.prevent_exit();
+            }
+        }
         RunEvent::Exit => on_exit(handle),
         RunEvent::Resumed => on_resumed(handle),
         _ => {}
     });
+}
+
+/**
+ * Whether quitting waits for the rider to confirm it: while riding, a closed window would end
+ * the workout. Tells the frontend to ask (`QUIT_REQUESTED`); without a frontend to ask it
+ * quits.
+ */
+fn ask_before_quitting<R: Runtime>(handle: &AppHandle<R>) -> bool {
+    let riding = handle
+        .try_state::<WorkoutState>()
+        .is_some_and(|workout| is_riding(workout.progress().as_ref()));
+    if !riding {
+        return false;
+    }
+    match handle.emit(QUIT_REQUESTED, ()) {
+        Ok(()) => {
+            log::info!("Asked to quit while riding: asking the rider first");
+            true
+        }
+        Err(e) => {
+            log::warn!("Could not ask the rider before quitting, quitting. {e}");
+            false
+        }
+    }
 }
 
 /**
@@ -254,6 +299,7 @@ pub(crate) fn build_app<R: Runtime>(
         .invoke_handler(tauri::generate_handler![
             get_bluetooth_status,
             get_devices,
+            get_discovered_devices,
             set_target_power,
             connect_to_device,
             disconnect_from_device,
@@ -316,7 +362,8 @@ pub(crate) fn build_app<R: Runtime>(
             rename_sync_device,
             remove_sync_device,
             keep_sync_profile,
-            take_pending_app_errors
+            take_pending_app_errors,
+            quit_app
         ])
         .build(context)
 }

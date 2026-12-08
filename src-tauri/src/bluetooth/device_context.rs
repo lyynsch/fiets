@@ -25,7 +25,7 @@ use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use fiets_ftms::connectivity::{ConnectionError, CONNECT_TIMEOUT};
+use fiets_ftms::connectivity::ConnectionError;
 use fiets_ftms::gatt::{discover_services, GattPeripheral};
 use fiets_ftms::link_supervisor::LinkDrops;
 
@@ -33,6 +33,7 @@ use fiets_ftms::link_supervisor::LinkDrops;
 use super::adapter_state::status_of;
 use super::adapter_state::{follow_adapter_state, BluetoothStatus};
 use super::error::BluetoothError;
+use super::peripheral::BlePeripheral;
 
 static CONTEXT_LOGGER_TARGET: &str = "DeviceContext";
 
@@ -46,6 +47,17 @@ const CREATE_TIMEOUT: Duration = Duration::from_secs(5);
  * state.
  */
 const SCAN_TIMEOUT: Duration = Duration::from_secs(5);
+/**
+ * Bounds the rider's connect (`try_connect_to_device`), which includes BlueZ's discovery of the
+ * services. Longer than the link supervisor's `fiets_ftms::connectivity::CONNECT_TIMEOUT`: a
+ * Garmin HRM-Pro+ asks for a 2 s connection interval when idle, BlueZ starts the next
+ * connection with it, and discovering its services took 37 s then.
+ */
+const DEVICE_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+/** How long `try_connect_to_device` waits before asking again for a link that is up */
+const CONNECT_RETRY_INTERVAL: Duration = Duration::from_millis(500);
+/** Bounds asking whether a link is up */
+const IS_CONNECTED_TIMEOUT: Duration = Duration::from_secs(2);
 /** Bounds `disconnect_best_effort`. */
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /** How long `get_devices` scans before listing what it found. */
@@ -289,14 +301,18 @@ impl DeviceContext {
     }
 
     /**
-     * Connects to the device whose `PeripheralId` reads `device_id` (`BluetoothDevice::id`).
-     * Gives up after `CONNECT_TIMEOUT` and then disconnects, since dropping the connect doesn't
-     * cancel the OS connect on every platform.
+     * Connects to the device whose `PeripheralId` reads `device_id` (`BluetoothDevice::id`),
+     * with the scan paused meanwhile (see `ScanState`). BlueZ's connect also waits for the
+     * device's services, but only 5 s (bluez-async), while a device at a slow connection
+     * interval needs far longer: as long as its link is up, the connect is asked again. Gives
+     * up after `DEVICE_CONNECT_TIMEOUT` or a failure with the link down, and then disconnects,
+     * since dropping the connect doesn't cancel the OS connect on every platform and a link
+     * may be up.
      */
     pub async fn try_connect_to_device(
         &self,
         device_id: &str,
-    ) -> Result<Peripheral, BluetoothError> {
+    ) -> Result<BlePeripheral, BluetoothError> {
         let devices = cleared(self.central.peripherals().await).map_err(|e| {
             log::warn!(target: &CONTEXT_LOGGER_TARGET, "Getting peripherals failed: {e}");
             BluetoothError::GettingPeripheralsFailed
@@ -308,21 +324,30 @@ impl DeviceContext {
             return Err(BluetoothError::DeviceNotFound);
         };
 
-        // GattPeripheral has a connect too.
-        let connect = async { cleared(ApiPeripheral::connect(&p).await) };
-        match time::timeout(CONNECT_TIMEOUT, connect).await {
-            Ok(Ok(_)) => {
-                log::info!(target: &CONTEXT_LOGGER_TARGET, "Connected to device {device_id}");
-                Ok(p)
-            }
-            Ok(Err(e)) => {
-                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to connect to device {device_id}, reason: {:?}", e);
-                Err(BluetoothError::DeviceConnectionFailed(e.to_string()))
-            }
-            Err(_) => {
-                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Connecting to device {device_id} timed out");
-                disconnect_best_effort(&p).await;
-                Err(BluetoothError::ConnectTimeout)
+        let _paused = self.pause_scan().await;
+        let deadline = Instant::now() + DEVICE_CONNECT_TIMEOUT;
+        loop {
+            // GattPeripheral has a connect too.
+            let connect = async { cleared(ApiPeripheral::connect(&p).await) };
+            match time::timeout_at(deadline, connect).await {
+                Ok(Ok(())) => {
+                    log::info!(target: &CONTEXT_LOGGER_TARGET, "Connected to device {device_id}");
+                    return Ok(BlePeripheral::new(p, self.clone()));
+                }
+                Ok(Err(e)) if Instant::now() < deadline && link_is_up(&p).await => {
+                    log::info!(target: &CONTEXT_LOGGER_TARGET, "The link to {device_id} is up, its services aren't known yet: waiting. {e}");
+                    time::sleep(CONNECT_RETRY_INTERVAL).await;
+                }
+                Ok(Err(e)) => {
+                    log::warn!(target: &CONTEXT_LOGGER_TARGET, "Failed to connect to device {device_id}, reason: {:?}", e);
+                    disconnect_best_effort(&p).await;
+                    return Err(BluetoothError::DeviceConnectionFailed(e.to_string()));
+                }
+                Err(_) => {
+                    log::warn!(target: &CONTEXT_LOGGER_TARGET, "Connecting to device {device_id} timed out");
+                    disconnect_best_effort(&p).await;
+                    return Err(BluetoothError::ConnectTimeout);
+                }
             }
         }
     }
@@ -516,6 +541,16 @@ impl DeviceContext {
         cleared(self.central.start_scan(ScanFilter::default()).await)
     }
 
+    /** Pauses the scan until the `ScanPause` is dropped. */
+    pub(super) async fn pause_scan(&self) -> ScanPause {
+        self.scan
+            .pause(|| async { cleared(self.central.stop_scan().await) })
+            .await;
+        ScanPause {
+            context: self.clone(),
+        }
+    }
+
     /**
      * Starts the scan again if it has users, after Bluetooth came back on.
      */
@@ -628,22 +663,34 @@ pub trait DeviceConnector: Send + Sync {
 
 #[async_trait]
 impl DeviceConnector for DeviceContext {
-    type Peripheral = Peripheral;
+    type Peripheral = BlePeripheral;
 
-    async fn connect(&self, device_id: &str) -> Result<Peripheral, BluetoothError> {
+    async fn connect(&self, device_id: &str) -> Result<BlePeripheral, BluetoothError> {
         self.try_connect_to_device(device_id).await
     }
 
-    fn link_drops(&self, peripheral: &Peripheral) -> LinkDrops {
-        DeviceContext::link_drops(self, ApiPeripheral::id(peripheral))
+    fn link_drops(&self, peripheral: &BlePeripheral) -> LinkDrops {
+        DeviceContext::link_drops(self, ApiPeripheral::id(peripheral.inner()))
     }
 
     async fn discover_services(
         &self,
-        peripheral: &Peripheral,
+        peripheral: &BlePeripheral,
     ) -> Result<BTreeSet<Service>, ConnectionError> {
-        discover_services(peripheral).await
+        discover_services(peripheral.inner()).await
     }
+}
+
+/**
+ * Whether `peripheral`'s link is up, false if that can't be told within
+ * `IS_CONNECTED_TIMEOUT`.
+ */
+async fn link_is_up(peripheral: &Peripheral) -> bool {
+    let connected = async { cleared(ApiPeripheral::is_connected(peripheral).await) };
+    matches!(
+        time::timeout(IS_CONNECTED_TIMEOUT, connected).await,
+        Ok(Ok(true))
+    )
 }
 
 /**
@@ -740,82 +787,170 @@ impl DeviceEventSource for DeviceContext {
 }
 
 /**
- * Counts the callers that need the adapter to scan. Discovery and `get_devices` can overlap,
- * and one must not stop the other's scan, so the adapter scans from the first `start` until
- * the last `stop`. The lock is held across the adapter call, so starts and stops can't
- * interleave with it, and the call is bounded by `SCAN_TIMEOUT`.
+ * A `DeviceContext::pause_scan`, which ends when dropped: also when the connect it is for is
+ * cancelled, so the scan can't stay paused. The scan starts again on a task of its own, as
+ * drop can't wait.
+ */
+pub(super) struct ScanPause {
+    context: DeviceContext,
+}
+
+impl Drop for ScanPause {
+    fn drop(&mut self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let context = self.context.clone();
+        runtime.spawn(async move {
+            context.scan.resume(|| context.start_adapter_scan()).await;
+        });
+    }
+}
+
+/**
+ * Counts the callers that need the adapter to scan, and the connects that need it not to.
+ * Discovery and `get_devices` can overlap, and one must not stop the other's scan, so the
+ * adapter scans from the first `start` until the last `stop`. A connect pauses it meanwhile
+ * (`pause` to `resume`): BlueZ starts a connection only between its discovery's cycles, about
+ * every 10 s, which ate most of the connect's time. The lock is held across the adapter call,
+ * so starts, stops and pauses can't interleave with it, and the call is bounded by
+ * `SCAN_TIMEOUT`.
  */
 #[derive(Debug, Default)]
 struct ScanState {
-    users: Mutex<usize>,
+    counts: Mutex<ScanCounts>,
+}
+
+#[derive(Debug, Default)]
+struct ScanCounts {
+    users: usize,
+    pauses: usize,
+}
+
+impl ScanCounts {
+    /** Whether the adapter should be scanning. */
+    fn scanning(&self) -> bool {
+        self.users > 0 && self.pauses == 0
+    }
 }
 
 impl ScanState {
     /**
-     * Adds a user, and starts the scan with `start_scan` if it is the first. A failed start
-     * adds no user.
+     * Adds a user, and starts the scan with `start_scan` if it is the first and no connect has
+     * it paused. A failed start adds no user.
      */
     async fn start<Fut, E>(&self, start_scan: impl FnOnce() -> Fut) -> Result<(), BluetoothError>
     where
         Fut: Future<Output = Result<(), E>>,
         E: Display,
     {
-        let mut users = self.users.lock().await;
-        if *users == 0 {
+        let mut counts = self.counts.lock().await;
+        if counts.users == 0 && counts.pauses == 0 {
             start_adapter_scan(start_scan).await?;
         }
-        *users += 1;
+        counts.users += 1;
         Ok(())
     }
 
     /**
-     * Starts the scan again with `start_scan` if it has users, for an adapter that stopped
-     * scanning on its own. The users stay, even if the start fails.
+     * Starts the scan again with `start_scan` if it has users and isn't paused, for an adapter
+     * that stopped scanning on its own. The users stay, even if the start fails.
      */
     async fn restart<Fut, E>(&self, start_scan: impl FnOnce() -> Fut) -> Result<(), BluetoothError>
     where
         Fut: Future<Output = Result<(), E>>,
         E: Display,
     {
-        let users = self.users.lock().await;
-        if *users == 0 {
+        let counts = self.counts.lock().await;
+        if !counts.scanning() {
             return Ok(());
         }
         start_adapter_scan(start_scan).await
     }
 
     /**
-     * Removes a user, and stops the scan with `stop_scan` if it was the last. The user is
-     * removed even if stopping fails, so the next `start` starts the scan again. Does nothing
-     * without users.
+     * Removes a user, and stops the scan with `stop_scan` if it was the last and the scan
+     * isn't paused (then it is stopped already). The user is removed even if stopping fails,
+     * so the next `start` starts the scan again. Does nothing without users.
      */
     async fn stop<Fut, E>(&self, stop_scan: impl FnOnce() -> Fut) -> Result<(), BluetoothError>
     where
         Fut: Future<Output = Result<(), E>>,
         E: Display,
     {
-        let mut users = self.users.lock().await;
-        if *users == 0 {
+        let mut counts = self.counts.lock().await;
+        if counts.users == 0 {
             return Ok(());
         }
-        *users -= 1;
-        if *users > 0 {
+        counts.users -= 1;
+        if counts.users > 0 || counts.pauses > 0 {
             return Ok(());
         }
+        stop_adapter_scan(stop_scan).await
+    }
 
-        match time::timeout(SCAN_TIMEOUT, stop_scan()).await {
-            Ok(Ok(())) => {
-                log::debug!(target: &CONTEXT_LOGGER_TARGET, "Central adapter stopped scanning.");
-                Ok(())
-            }
-            Ok(Err(e)) => {
-                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Stopping the scan failed: {e}");
-                Err(BluetoothError::StopScanFailed)
-            }
-            Err(_) => {
-                log::warn!(target: &CONTEXT_LOGGER_TARGET, "Stopping the scan timed out");
-                Err(BluetoothError::Timeout)
-            }
+    /**
+     * Pauses the scan for a connect: stops it with `stop_scan` if it runs. Counted even if
+     * stopping fails, which is only logged: the connect is tried anyway. Each `pause` needs
+     * one `resume`.
+     */
+    async fn pause<Fut, E>(&self, stop_scan: impl FnOnce() -> Fut)
+    where
+        Fut: Future<Output = Result<(), E>>,
+        E: Display,
+    {
+        let mut counts = self.counts.lock().await;
+        let was_scanning = counts.scanning();
+        counts.pauses += 1;
+        if was_scanning {
+            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Pausing the scan for a connect");
+            // Logged inside
+            let _ = stop_adapter_scan(stop_scan).await;
+        }
+    }
+
+    /**
+     * Ends one `pause`, and starts the scan again with `start_scan` if it was the last and the
+     * scan has users. The users stay, even if the start fails, which is only logged. Does
+     * nothing without a pause.
+     */
+    async fn resume<Fut, E>(&self, start_scan: impl FnOnce() -> Fut)
+    where
+        Fut: Future<Output = Result<(), E>>,
+        E: Display,
+    {
+        let mut counts = self.counts.lock().await;
+        if counts.pauses == 0 {
+            return;
+        }
+        counts.pauses -= 1;
+        if counts.scanning() {
+            // Logged inside
+            let _ = start_adapter_scan(start_scan).await;
+        }
+    }
+}
+
+/**
+ * Stops the adapter's scan with `stop_scan`, bounded by `SCAN_TIMEOUT`.
+ */
+async fn stop_adapter_scan<Fut, E>(stop_scan: impl FnOnce() -> Fut) -> Result<(), BluetoothError>
+where
+    Fut: Future<Output = Result<(), E>>,
+    E: Display,
+{
+    match time::timeout(SCAN_TIMEOUT, stop_scan()).await {
+        Ok(Ok(())) => {
+            log::debug!(target: &CONTEXT_LOGGER_TARGET, "Central adapter stopped scanning.");
+            Ok(())
+        }
+        Ok(Err(e)) => {
+            log::warn!(target: &CONTEXT_LOGGER_TARGET, "Stopping the scan failed: {e}");
+            Err(BluetoothError::StopScanFailed)
+        }
+        Err(_) => {
+            log::warn!(target: &CONTEXT_LOGGER_TARGET, "Stopping the scan timed out");
+            Err(BluetoothError::Timeout)
         }
     }
 }
@@ -1025,6 +1160,98 @@ mod tests {
         starting.await.unwrap().unwrap();
         // The stop came after the start, so the scan is off again.
         assert_eq!(adapter.calls(), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_pause_stops_the_scan_until_the_resume() {
+        let scan = ScanState::default();
+        let adapter = FakeAdapter::default();
+        scan.start(|| adapter.start()).await.unwrap();
+
+        scan.pause(|| adapter.stop()).await;
+        assert_eq!(adapter.calls(), (1, 1));
+
+        scan.resume(|| adapter.start()).await;
+        assert_eq!(adapter.calls(), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn a_pause_without_users_touches_nothing() {
+        let scan = ScanState::default();
+        let adapter = FakeAdapter::default();
+
+        scan.pause(|| adapter.stop()).await;
+        scan.resume(|| adapter.start()).await;
+
+        assert_eq!(adapter.calls(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn the_scan_stays_paused_until_the_last_resume() {
+        let scan = ScanState::default();
+        let adapter = FakeAdapter::default();
+        scan.start(|| adapter.start()).await.unwrap();
+
+        scan.pause(|| adapter.stop()).await;
+        scan.pause(|| adapter.stop()).await;
+        scan.resume(|| adapter.start()).await;
+        assert_eq!(adapter.calls(), (1, 1));
+
+        scan.resume(|| adapter.start()).await;
+        assert_eq!(adapter.calls(), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn a_start_while_paused_scans_from_the_resume() {
+        let scan = ScanState::default();
+        let adapter = FakeAdapter::default();
+
+        scan.pause(|| adapter.stop()).await;
+        scan.start(|| adapter.start()).await.unwrap();
+        scan.restart(|| adapter.start()).await.unwrap();
+        assert_eq!(adapter.calls(), (0, 0));
+
+        scan.resume(|| adapter.start()).await;
+        assert_eq!(adapter.calls(), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn the_last_stop_while_paused_leaves_it_stopped() {
+        let scan = ScanState::default();
+        let adapter = FakeAdapter::default();
+        scan.start(|| adapter.start()).await.unwrap();
+        scan.pause(|| adapter.stop()).await;
+
+        scan.stop(|| adapter.stop()).await.unwrap();
+        scan.resume(|| adapter.start()).await;
+
+        // Stopped once, by the pause
+        assert_eq!(adapter.calls(), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_failed_pause_still_counts() {
+        let scan = ScanState::default();
+        let adapter = FakeAdapter::default();
+        scan.start(|| adapter.start()).await.unwrap();
+
+        scan.pause(|| async { Err("adapter off") }).await;
+        scan.start(|| adapter.start()).await.unwrap();
+        assert_eq!(adapter.calls(), (1, 0));
+
+        scan.resume(|| adapter.start()).await;
+        assert_eq!(adapter.calls(), (2, 0));
+    }
+
+    #[tokio::test]
+    async fn a_resume_without_a_pause_does_nothing() {
+        let scan = ScanState::default();
+        let adapter = FakeAdapter::default();
+        scan.start(|| adapter.start()).await.unwrap();
+
+        scan.resume(|| adapter.start()).await;
+
+        assert_eq!(adapter.calls(), (1, 0));
     }
 
     /**

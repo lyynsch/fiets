@@ -17,6 +17,7 @@ use crate::{
     bluetooth::{
         device_context::{DeviceConnector, DeviceContext},
         discovery::DeviceKind,
+        peripheral::BlePeripheral,
     },
 };
 
@@ -65,7 +66,7 @@ pub async fn reconnect_last_devices(
     reconnects: &Reconnects,
     device_context: &Slot<DeviceContext>,
     status: &BluetoothStatusChannel,
-    devices: TrainerSlots<'_, btleplug::platform::Peripheral>,
+    devices: TrainerSlots<'_, BlePeripheral>,
     measurements: &MeasurementChannel,
     app_errors: &AppErrorChannel,
 ) {

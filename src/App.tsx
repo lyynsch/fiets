@@ -8,6 +8,7 @@ import { useRecoveredRidesNotice } from '@/history';
 import { useFollowIntervals } from '@/intervals';
 import { useFollowSync } from '@/sync';
 import { AppShell } from '@/layout';
+import { QuitWhileRiding } from '@/workout';
 
 const showBackgroundError = (error: AppError) => {
   console.error(`Background error (${error.kind}): ${error.message}`);
@@ -44,6 +45,7 @@ const App = () => {
   return (
     <>
       <AppShell />
+      <QuitWhileRiding />
       <Toaster />
     </>
   );

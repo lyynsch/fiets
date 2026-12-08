@@ -23,7 +23,7 @@ use crate::{
 };
 
 use super::{
-    channels::Receivers,
+    channels::{DeviceListChannel, Receivers},
     device_list::{DeviceList, ScanClock},
     events::{
         APP_ERROR, BLUETOOTH_STATUS, DEVICES_UPDATED, HEART_RATE, INTERVALS_STATUS,
@@ -174,7 +174,11 @@ pub fn spawn_emitters<R: Runtime>(handle: &AppHandle<R>, receivers: Receivers) {
     tauri::async_runtime::spawn(async move {
         let trainers = devices_handle.state::<Slot<Trainer>>();
         let monitors = devices_handle.state::<Slot<HeartRateMonitor>>();
+        let device_list = devices_handle.state::<DeviceListChannel>();
         follow_devices(discovered, &trainers, &monitors, |devices| {
+            // Before the event, so a page that reads it after the event has this list or a
+            // newer one.
+            device_list.sender.send_replace(devices.clone());
             if let Err(e) = devices_handle.emit(DEVICES_UPDATED, devices) {
                 log::error!("Failed to emit device info: {e}");
             }

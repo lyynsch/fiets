@@ -1,5 +1,5 @@
 import { Navigate, Outlet, createBrowserRouter } from 'react-router-dom';
-import { ErrorPage } from './ErrorPage';
+import { RouteErrorPage } from './ErrorPage';
 import App from './App';
 import { CalendarPage } from './calendar';
 import { DevicePage } from './device';
@@ -15,7 +15,7 @@ export const router = createBrowserRouter([
       {
         path: '',
         element: <Outlet />,
-        errorElement: <ErrorPage />,
+        errorElement: <RouteErrorPage />,
         children: [
           {
             index: true,

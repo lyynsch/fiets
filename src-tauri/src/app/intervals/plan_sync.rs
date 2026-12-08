@@ -174,7 +174,10 @@ async fn run<Tz: TimeZone>(
             let local = plan.and_then(|plan| locals.get(&plan).copied());
             let current = local.and_then(|local| local.workout.as_ref());
             let (pulled, resulting) = match (&remote.workout, current) {
-                (Some(theirs), Some(ours)) if same_targets(&ours.blocks, &theirs.blocks) => {
+                // A rename alone changes the workout too: the plan's name is its workout's.
+                (Some(theirs), Some(ours))
+                    if ours.name == theirs.name && same_targets(&ours.blocks, &theirs.blocks) =>
+                {
                     (PulledWorkout::Keep, Some(ours.clone()))
                 }
                 (Some(theirs), _) => (PulledWorkout::Replace(theirs.clone()), Some(theirs.clone())),
@@ -456,6 +459,34 @@ mod tests {
         let stored = store.plans.get(plan.id).await.unwrap();
         assert_eq!(stored.planned_for, 3 * DAY);
         assert_eq!(stored.workout_id, Some(workout));
+    }
+
+    #[tokio::test]
+    async fn an_event_renamed_on_intervals_renames_its_plan_and_leaves_the_library_alone() {
+        let (_dir, store, fake) = setup();
+        let workout = library_workout(&store).await;
+        let plan = store.plans.plan(workout, 2 * DAY, None).await.unwrap();
+        sync(&fake, &store).await.unwrap();
+        let event = fake.events()[0].id;
+
+        fake.edit_event(event, |event| {
+            event.name = "Sweet spot, shorter rests".into()
+        });
+        let report = sync(&fake, &store).await.unwrap();
+
+        assert_eq!(report.changed_here, 1);
+        let stored = store.plans.get(plan.id).await.unwrap();
+        assert_eq!(
+            stored.workout_name.as_deref(),
+            Some("Sweet spot, shorter rests")
+        );
+        assert_eq!(stored.planned_for, 2 * DAY);
+        let library = store.library.get(workout).await.unwrap();
+        assert_eq!(library.entry.name, "Sweet spot");
+        assert_eq!(library.blocks, sweet_spot());
+        let again = sync(&fake, &store).await.unwrap();
+        assert_eq!(again, PlanSyncReport::default(), "in step after the rename");
+        assert_eq!(fake.events()[0].name, "Sweet spot, shorter rests");
     }
 
     #[tokio::test]

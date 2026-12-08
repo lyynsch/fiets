@@ -70,7 +70,8 @@ src-tauri/src/
   lib.rs           composition root: plugins (single-instance first, on desktop), then build_app (generic over the
                    runtime: set_up (manage(), spawn_emitters, opens the Store) and the generate_handler! list) as a Setup
                    says: the app's (app data folder, fiets-dev.db in debug builds, the real intervals.icu, Bluetooth at
-                   once) or the e2e server's; exit hook (RunEvent::Exit -> session::shutdown, 3 s limit)
+                   once) or the e2e server's; exit hook (RunEvent::Exit -> session::shutdown, 3 s limit);
+                   while riding, closing the window (or Cmd+Q) is held and QUIT_REQUESTED sent
   e2e.rs           (feature `e2e`) the e2e server: build_app on tauri::test's mock runtime with the database the
                    tests give, intervals.icu unconfigured (IntervalsService::unconfigured, MemoryVault), no
                    Bluetooth at startup; POST /invoke runs a command through Tauri's IPC (get_ipc_response),
@@ -79,7 +80,8 @@ src-tauri/src/
   app/             the app layer, with commands/ the only code that uses Tauri:
                    channels.rs (mpsc channel structs managed as state, and MeasurementChannel:
                    the broadcast the trainer and the heart rate monitor publish their
-                   Measurements to; RecordingChannel: the recorders' live updates),
+                   Measurements to; RecordingChannel: the recorders' live updates;
+                   DeviceListChannel: a watch of the list DEVICES_UPDATED last sent),
                    emitters.rs (tasks that emit channel messages as events; the measurement
                    one subscribes to the broadcast beside the recorders; follow_devices:
                    the device list from the DiscoveryEvents), device_list.rs
@@ -142,8 +144,9 @@ src-tauri/src/
                    begin_change/close: what the exit waits for),
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECONNECT_STATUS,
-                   RECORDING_UPDATE, INTERVALS_STATUS, SYNC_STATUS)
-  commands/        #[tauri::command]s: app_errors.rs (take_pending_app_errors), built_in.rs
+                   RECORDING_UPDATE, INTERVALS_STATUS, SYNC_STATUS, QUIT_REQUESTED)
+  commands/        #[tauri::command]s: app.rs (quit_app: after the rider confirmed),
+                   app_errors.rs (take_pending_app_errors), built_in.rs
                    (list/get/select/save/plan_built_in_workout, set_workout_length,
                    set_planned_workout_length), library.rs
                    (import/create/update/list/get/rename/select/delete_workout,
@@ -160,6 +163,7 @@ src-tauri/src/
                    device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor,
                    get_devices_in_use: both slots' devices, connected or reconnecting,
+                   get_discovered_devices: the list DEVICES_UPDATED last sent,
                    get_reconnect_status, stop_reconnecting), trainer.rs (POC set_target_power), workout.rs
                    (start/stop/pause/resume, set_workout_intensity, get_workout_status,
                    get_selected_workout (also the one being ridden), get_live_recording)
@@ -198,7 +202,11 @@ src-tauri/src/
                    discovery.rs (DeviceDiscovery of FTMS indoor bikes and heart rate
                    monitors: DiscoveryEvent::Seen(DiscoveredDevice { kind: DeviceKind, info })
                    and Stopped, on top of a
-                   DeviceEventSource: DeviceContext in the app), testing.rs
+                   DeviceEventSource: DeviceContext in the app), peripheral.rs
+                   (BlePeripheral: the GattPeripheral the ride/ types use, btleplug's
+                   Peripheral whose every connect, the supervisor's too, pauses the scan;
+                   made by try_connect_to_device, which waits up to 60 s while the link is
+                   up and only the services are slow), testing.rs
                    (FakeDeviceEvents, tests only)
   ride/            measurement.rs (Measurements: the broadcast both devices publish to;
                    IndoorBikeData and heart rate -> Measurement, a value the trainer didn't
@@ -213,7 +221,10 @@ src-tauri/src/
                    so stale clones can't reconnect),
                    WorkoutState (workout.rs: the Selection (library and plan id + Workout) + running
                    WorkoutHandle, select/start/stop/send_command, WorkoutProgress;
-                   follow_workout forwards trainer pauses), Recordings<J> (recordings.rs:
+                   follow_workout forwards trainer pauses and runs the AutoPause
+                   (auto_pause.rs: the workout waits for pedalling, pauses 3 s after it
+                   stops, resumes only its own pauses; waits_for_pedalling in the
+                   progress)), Recordings<J> (recordings.rs:
                    starts each workout's WorkoutRecorder from its RecorderSetup<J> (the
                    journal, WorkoutJournal in the app, the measurements and error sink) and
                    keeps it until its record is saved; live_recording: the latest one's
@@ -403,8 +414,9 @@ src/
                    a card per kind (DeviceSection: the device in use (connected, with its live
                    values, or reconnecting), else the last run's one looked for at startup (stop
                    looking; a note once it gave up), and the others found; connect, disconnect);
-                   useDevices: DEVICES_UPDATED kept app-wide (useFollowDevices in App.tsx), as
-                   the backend sends only changes, get_devices_in_use fetched again on each,
+                   useDevices: get_discovered_devices once, then DEVICES_UPDATED kept app-wide
+                   (useFollowDevices in App.tsx), as the backend sends only changes (a reloaded
+                   page would wait for the next one), get_devices_in_use fetched again on each,
                    and the reconnect status (useReconnectStatus)
   workout/         WorkoutPage (not in the sidebar: Ride in the library or the calendar opens
                    it; nothing selected goes to the calendar), by the backend's state:
@@ -412,11 +424,13 @@ src/
                    rider's FTP, the devices, Start), the ride screen (ride/: RideScreen with
                    CueBanner (the cue shown now, in the header, for a workout that has cues),
                    tiles for power against target (tinted by powerDeviation), the interval and
-                   the total counting down, heart rate and cadence, PauseOverlay over them
-                   (Resume, Stop), IntensityBar at the bottom in 1 % steps
+                   the total counting down, heart rate and cadence, fitting the window's
+                   height from md on, PauseOverlay over them
+                   (Resume, Stop; Ready / Pedal to go on while it waits for pedalling), IntensityBar at the bottom in 1 % steps
                    (useIntensity over intensitySender: sent after a pause in the taps, one
                    request at a time), ↑/↓ and Space (useRideKeys); ride.models.ts, tested
-                   with Vitest), RideSummary (the ride once saved, how hard it felt asked, until Done). The workout
+                   with Vitest), RideSummary (the ride once saved, how hard it felt asked, until Done),
+                   QuitWhileRiding (App.tsx: asks on QUIT_REQUESTED, then quit_app). The workout
                    library's hooks (useWorkoutLibrary, useSelectedWorkout), WorkoutProfile
                    (power over time by zone), WorkoutChart (the same with axes, in % of FTP for
                    the editor and in watts, with the ride over it, on the ride screen), BlockList (blocks
@@ -532,8 +546,8 @@ use none of the other crates and are the only ones that use `reqwest`.
   ride stats (`RideStats`, with a property test), the
   recorder (against `MemoryJournal`, paused tokio time) and `WorkoutState` (against a recording `TargetSink`, paused tokio time), the target writer
   (against a fake `TrainerControl`), the link
-  supervisor (reconnect/backoff against a fake `Link`), scan start/stop/restart counting
-  (`device_context.rs::ScanState`), following the adapter's on/off state
+  supervisor (reconnect/backoff against a fake `Link`), scan start/stop/restart counting and
+  its pause while connecting (`device_context.rs::ScanState`), following the adapter's on/off state
   (`bluetooth/adapter_state.rs`), the session (`app/session/`: connecting, replacing and
   shutting down the trainer and the heart rate monitor, against `FakePeripheral` and a fake
   `DeviceConnector`), the heart rate monitor (`ride/heart_rate_monitor.rs`), discovery

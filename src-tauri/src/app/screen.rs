@@ -228,6 +228,7 @@ mod tests {
             cue: None,
             ftp: 250,
             intensity: Intensity::default(),
+            waits_for_pedalling: false,
         }));
         // The follower runs on this runtime: give it time to see the change and switch on a
         // blocking thread.

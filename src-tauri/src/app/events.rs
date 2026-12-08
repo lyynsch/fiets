@@ -39,9 +39,15 @@ pub const INTERVALS_STATUS: &str = "intervals_status";
  */
 pub const SYNC_STATUS: &str = "sync_status";
 
+/**
+ * The rider closed the window (or quit) while riding: the app stays open until the frontend
+ * asks and calls `quit_app`. No payload.
+ */
+pub const QUIT_REQUESTED: &str = "quit_requested";
+
 /** Every event, for what forwards them all (the e2e server, `e2e.rs`) */
 #[cfg(feature = "e2e")]
-pub const ALL: [&str; 10] = [
+pub const ALL: [&str; 11] = [
     RIDE_DATA,
     HEART_RATE,
     DEVICES_UPDATED,
@@ -52,4 +58,5 @@ pub const ALL: [&str; 10] = [
     RECONNECT_STATUS,
     INTERVALS_STATUS,
     SYNC_STATUS,
+    QUIT_REQUESTED,
 ];

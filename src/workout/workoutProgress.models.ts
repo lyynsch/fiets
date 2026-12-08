@@ -26,6 +26,8 @@ export interface WorkoutProgress {
   ftp: number;
   /** Applied to each power target, `targetPower` included */
   intensity: Intensity;
+  /** Paused until the rider pedals, not by them: before the start, or after they stopped */
+  waitsForPedalling: boolean;
 }
 
 /** Whether a workout is being ridden: running or paused */

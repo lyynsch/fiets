@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use btleplug::platform::Peripheral;
 use thiserror::Error;
 use tokio::sync::RwLock;
 use fiets_ftms::{
@@ -11,6 +10,7 @@ use fiets_ftms::{
 };
 use fiets_workout::target::Target;
 
+use crate::bluetooth::peripheral::BlePeripheral;
 use super::target::TrainerControl;
 
 const LOGGER_TARGET: &str = "RideController";
@@ -42,7 +42,7 @@ pub enum RideControllerError {
 }
 
 #[derive(Debug)]
-pub struct RideController<P: GattPeripheral = Peripheral> {
+pub struct RideController<P: GattPeripheral = BlePeripheral> {
     fitness_machine_service: FitnessMachineService<P>,
     is_initialized: RwLock<bool>,
     limits: RwLock<TargetLimits>,

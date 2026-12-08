@@ -28,6 +28,8 @@ pub struct WorkoutProgressDto {
     pub ftp: u16,
     /** Applied to each power target, `target_power` included */
     pub intensity: IntensityDto,
+    /** Paused until the rider pedals, not by them */
+    pub waits_for_pedalling: bool,
 }
 
 /**
@@ -137,6 +139,7 @@ impl From<&WorkoutProgress> for WorkoutProgressDto {
             cue: progress.cue.clone(),
             ftp: progress.ftp,
             intensity: progress.intensity.into(),
+            waits_for_pedalling: progress.waits_for_pedalling,
         }
     }
 }
@@ -295,6 +298,7 @@ mod tests {
             cue: Some("Stay seated".into()),
             ftp: 250,
             intensity: Intensity::Offset(-10),
+            waits_for_pedalling: true,
         };
 
         assert_eq!(
@@ -308,6 +312,7 @@ mod tests {
                 "cue": "Stay seated",
                 "ftp": 250,
                 "intensity": { "kind": "offset", "value": -10 },
+                "waitsForPedalling": true,
             })
         );
     }

@@ -47,6 +47,9 @@ interface RideScreenProps {
  * cadence, big enough to read from the bike, the workout with the ride over it, and the
  * intensity at the bottom. Pause sits at the top; Stop shows only on the overlay while paused,
  * so a workout can't be ended by a slip.
+ *
+ * From `md` on it fills the window's height without scrolling: the values scale with it and
+ * the chart takes what is left. A phone stacks the tiles and scrolls.
  */
 export const RideScreen = ({ progress, workout, recording }: RideScreenProps) => {
   const paused = progress.phase === 'paused';
@@ -75,7 +78,7 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
   const cadence = rideData?.cadence != null ? Math.round(rideData.cadence) : null;
 
   return (
-    <Flex direction="column" gap={{ base: 3, lg: 4 }}>
+    <Flex direction="column" gap={GAP} height={FILL_HEIGHT}>
       <Flex alignItems="center" justifyContent="space-between" gap={3} wrap="wrap" minHeight="9">
         <Heading
           as="h1"
@@ -100,10 +103,10 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
       </Flex>
 
       <Box position="relative">
-        <Flex direction="column" gap={{ base: 3, lg: 4 }}>
+        <Flex direction="column" gap={GAP}>
           <Grid
-            templateColumns={{ base: '1fr', sm: 'repeat(2, 1fr)', lg: '2fr 1fr 1fr' }}
-            gap={{ base: 3, lg: 4 }}>
+            templateColumns={{ base: '1fr', sm: 'repeat(2, 1fr)', md: '2fr 1fr 1fr' }}
+            gap={GAP}>
             <PowerTile
               powerW={rideData?.power ?? null}
               targetW={progress.targetPower}
@@ -116,7 +119,7 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
               totalMs={progress.totalMs}
             />
           </Grid>
-          <Grid templateColumns={{ base: '1fr', sm: 'repeat(2, 1fr)' }} gap={{ base: 3, lg: 4 }}>
+          <Grid templateColumns={{ base: '1fr', sm: 'repeat(2, 1fr)' }} gap={GAP}>
             <MetricTile label="Heart rate" value={heartRate?.heartRate ?? null} unit="bpm" />
             <MetricTile
               label="Cadence"
@@ -128,14 +131,23 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
             />
           </Grid>
         </Flex>
-        {paused && <PauseOverlay onResume={resume} onStop={stop} />}
+        {paused && (
+          <PauseOverlay
+            waitsForPedalling={progress.waitsForPedalling}
+            started={progress.elapsedMs > 0}
+            onResume={resume}
+            onStop={stop}
+          />
+        )}
       </Box>
 
       {blocks.length > 0 && (
         <WorkoutChart
           blocks={blocks}
           ftp={progress.ftp}
-          height={{ base: '48', lg: '64' }}
+          height={{ base: '48', md: 'auto' }}
+          flex={{ md: 1 }}
+          minHeight={{ md: '28' }}
           ride={{
             elapsedMs: progress.elapsedMs,
             intensity: progress.intensity,
@@ -151,3 +163,9 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
 };
 
 const EMPTY = { tMs: [], workoutMs: [], values: [] };
+
+/** Between the parts, smaller on a short window */
+const GAP = { base: 3, md: 'clamp(0.5rem, 1.6vh, 1rem)' };
+
+/** The window's height less the page's margins above and below (`AppShell`'s `Container`) */
+const FILL_HEIGHT = { md: 'calc(100dvh - 3rem)', lg: 'calc(100dvh - 4rem)' };
