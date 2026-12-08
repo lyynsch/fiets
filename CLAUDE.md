@@ -11,15 +11,16 @@ rides and keeps the planned workouts in step with its calendar, both ways.
 - Backend: Rust in `src-tauri/` (the Tauri app) and five Tauri-free crates in `crates/`:
   `fiets-ftms` (FTMS and Heart Rate Service over `btleplug`), `fiets-workout` (`roxmltree` parser, plan,
   runner), `fiets-store` (the local SQLite database over `rusqlite`, see the Database
-  section of `docs/ARCHITECTURE.md`) and `fiets-intervals` (intervals.icu over `reqwest`: OAuth,
-  the calendar, uploads, the sync rules). `tokio` async throughout.
+  section of `docs/ARCHITECTURE.md`), `fiets-intervals` (intervals.icu over `reqwest`: OAuth,
+  the calendar, uploads, the sync rules) and `fiets-cloud` (the rider's own storage for syncing
+  between devices: Google Drive or a folder). `tokio` async throughout.
 - Frontend: React 18 + TypeScript + Vite in `src/`, Chakra UI v3, TanStack Query, React Router 6
 - Android in progress, barely tried on a phone: `src-tauri/gen/android` is Tauri's Android
   project (committed, held at AGP 8; `MainActivity.kt` starts btleplug and pads the page by
   the system bars, `BluetoothPlugin.kt`,
   `TokenVaultPlugin.kt` and `ScreenPlugin.kt` are the app's Kotlin plugins,
   `app/build.gradle.kts` compiles btleplug's and jni-utils' Java from the Cargo registry). See
-  the Android section of `KNOWN_ISSUES.md`. iOS is planned.
+  the Android sections of `KNOWN_ISSUES.md` and `LIMITATIONS.md`. iOS is planned.
 
 ## Commands
 
@@ -145,7 +146,8 @@ src-tauri/src/
                    connect/cancel_connect/disconnect_intervals, sync_intervals,
                    upload_completed_workout), sync.rs (get_sync_status, connect_sync (a
                    provider, a folder for `folder`), cancel_connect_sync, disconnect_sync,
-                   sync_now), device.rs (Bluetooth status, scan, connect, which also
+                   sync_now, rename_sync_device, remove_sync_device, keep_sync_profile),
+                   device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor,
                    get_devices_in_use: both slots' devices, connected or reconnecting,
                    get_reconnect_status, stop_reconnecting), trainer.rs (POC set_target_power), workout.rs
@@ -384,6 +386,7 @@ src/
                    recording_update, applyUpdate in liveRecording.models.ts;
                    RecordingChart: power/target and heart rate over workout time,
                    recharts, shared with the calendar's ride details)
+  ride/            rideData.models.ts: the RideData and HeartRateData events' payloads
   plan/            the plans' data (usePlannedWorkouts hooks, for a time range); planStatus:
                    done/missed/planned, worked out from the rides and today. Ride on a plan is
                    /workout?plan=<id>, which WorkoutPage selects
@@ -471,7 +474,7 @@ use none of the other crates and are the only ones that use `reqwest`.
   (`dangerousDisableAssetCspModification`), which would otherwise switch `'unsafe-inline'` off.
   Something new loaded from outside the app (an image, a font, a request from the webview) needs
   its source added there.
-- The app icon's source is `assets/icon.svg`. Render it to a 1024 px PNG and run
+- The app icon's source is `assets/icon.svg`. Render it to a 1024 px PNG (`assets/icon.png`, kept beside it) and run
   `npx tauri icon <png>` to regenerate `src-tauri/icons/` (keep only the files listed in
   `tauri.conf.json` plus the Windows `Square*`/`StoreLogo` ones until mobile is set up).
 - Commands return `AppResult<T>` (`app/error.rs`). Module errors are `thiserror` enums that convert
@@ -513,15 +516,17 @@ use none of the other crates and are the only ones that use `reqwest`.
   both `MemoryJournal` and `WorkoutJournal`, so the double behaves like the database. Each stored format
   version has a golden file in `crates/fiets-store/tests/fixtures/` that must keep decoding, and
   property tests check that what the parser produces survives encode then decode.
-- **Known bugs and spec deviations are tracked in `KNOWN_ISSUES.md`.** Read the relevant section
-  before changing an area. Remove an
-  entry in the same commit that fixes it, and add new ones you find but don't fix.
+- **Known bugs and spec deviations are tracked in `KNOWN_ISSUES.md`, what Fiets doesn't do
+  (yet) in `LIMITATIONS.md`.** Read the relevant sections before changing an area. Remove an
+  entry in the same commit that fixes or lifts it, and add new ones you find but don't fix.
 - **`PRIVACY.md` is the privacy policy linked from the intervals.icu app registration.** Update it
   in the same commit when what the app stores, sends or asks intervals.icu for changes.
 
 ## Where to find more
 
-- `README.md`: what the app does, building it and the data it keeps, for users and contributors
+- `README.md`: what the app does, using it and the data it keeps, for riders
+- `docs/DEVELOPMENT.md`: building (client ids), checks and tests, Android debugging, the crates,
+  releasing; `docs/CONTRIBUTING.md`: reporting problems and sending pull requests
 - `docs/ARCHITECTURE.md`: backend structure (with a diagram of how the parts connect),
   communication principles, state, concurrency, data flows and the database's design decisions
   (no type-level detail)

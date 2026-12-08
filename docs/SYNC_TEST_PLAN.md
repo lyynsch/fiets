@@ -2,14 +2,14 @@
 
 What is tested automatically today, what still needs an automated test, and a manual script
 for the parts only real devices and real accounts can show. The design is in
-`docs/ARCHITECTURE.md` (Syncing between devices), the decisions in
-`docs/SYNC_OPEN_DECISIONS.md`.
+`docs/ARCHITECTURE.md` (Syncing between devices), what is still open in `LIMITATIONS.md` and `KNOWN_ISSUES.md`
+(Syncing between devices).
 
 ## 1. What is covered now
 
 | Layer | Where | What it shows |
 |---|---|---|
-| Merge rules | `crates/fiets-store/src/sync/tests.rs` (25 tests, two or three real SQLite files) | Changes are recorded from the start; the library, tags, plans and profile arrive; merging twice changes nothing; offline edits of different fields both stay; the same field ends the same on both; the latest edit wins however often the other device edited; a device whose clock is behind still edits after what it merged; a delete beats an earlier edit; a tag removed and added again; one file imported on two devices is one workout; a plan before its workout; two plans of one intervals.icu event become one; a ride's summary arrives (not its recording: no detail, no upload there), its rating and delete come back; a ride syncs once filed; the intervals.icu athlete syncs and another one disconnects the other device; a plan made elsewhere is held back from intervals.icu; devices named, renamed and removed; starting over as a new device; the profile choice; a snapshot brings a new device up to date; a row from a newer Fiets is skipped; another storage starts over |
+| Merge rules | `crates/fiets-store/src/sync/tests.rs` (28 tests, two or three real SQLite files) | Changes are recorded from the start; the library, tags, plans and profile arrive; merging twice changes nothing; offline edits of different fields both stay; the same field ends the same on both; the latest edit wins however often the other device edited; a device whose clock is behind still edits after what it merged; a delete beats an earlier edit; a tag removed and added again; one file imported on two devices is one workout; a plan before its workout; two plans of one intervals.icu event become one; a ride's summary arrives (not its recording: no detail, no upload there), its rating and delete come back; a ride syncs once filed; the intervals.icu athlete syncs and another one disconnects the other device; a plan made elsewhere is held back from intervals.icu; devices named, renamed and removed; starting over as a new device; the profile choice; a snapshot brings a new device up to date; a row from a newer Fiets is skipped; another storage starts over |
 | File format | `codec/changeset.rs` | The v1 golden file decodes and encodes; a newer version is refused |
 | Migration | `fiets-store` `lib.rs` tests | The v1 fixture database becomes version 2, keeps its data, gets a backup copy and its rows recorded for syncing |
 | Rounds | `src-tauri/src/app/sync/engine.rs` (against `MemoryFolder`) | Two devices offline end with the same data; nothing changed uploads nothing; a device that connects again numbers after its old files; snapshot and pruning; a missing file holds back later ones; a newer Fiets is a warning; a removed device's files go and it stops; a file under this device's id that it never wrote makes it a new device, one it wrote but didn't note is its own |
@@ -62,8 +62,8 @@ You need two devices that run Fiets at the same time. One computer can't run two
 (single-instance plugin); use two computers, a computer and the Android phone, or a second OS
 user account on Linux (each has its own data folder and keychain).
 
-1. Build with Google's client id and secret (README, "Cloud storage for syncing"). Without
-   them, only "A folder…" is offered, which is enough for sections 5–9.
+1. Build with Google's client id and secret (`docs/DEVELOPMENT.md`, "Cloud storage for
+   syncing"). Without them, only "A folder…" is offered, which is enough for sections 5–9.
 2. Start each device with its log saved:
    ```sh
    npm run tauri dev 2>&1 | tee ~/fiets-sync-$(hostname)-$(date +%F).log
@@ -81,7 +81,7 @@ Tick the boxes as you go and note anything odd in the results table at the end.
 
 On A (desktop).
 
-- [ ] Profile → Sync between devices: **Google Drive** is there. Click it: the browser opens
+- [ ] Profile → Sync → Sync between devices: **Google Drive** is there. Click it: the browser opens
       Google's consent page. It asks only for "its own configuration data" and offline access.
 - [ ] Allow: the browser says "Fiets is connected to Google Drive", the card says "Syncing
       through Google Drive (<account>)" within a few seconds, then "No other device syncs here
@@ -99,7 +99,7 @@ On A (desktop).
 - [ ] **Turn off**: the card is off, the keychain entry `cloud sync` is gone, the files stay
       in the storage, the library and plans stay on the device.
 
-Checks decision 1 in `SYNC_OPEN_DECISIONS.md`. Note the consent wording and any warning
+Checks the Google registration (`LIMITATIONS.md`, Syncing between devices). Note the consent wording and any warning
 screens ("unverified app").
 
 ## 5. Two devices: the data arrives
@@ -247,6 +247,6 @@ On the phone, with the computer as the other device (folder isn't offered on And
 |---|---|---|---|---|
 | | | | | |
 
-Afterwards: add what broke to `KNOWN_ISSUES.md` (Syncing between devices), note answered
-questions in `SYNC_OPEN_DECISIONS.md`, and turn a manual step that found a bug into an
+Afterwards: add what broke to `KNOWN_ISSUES.md` (Syncing between devices), remove the
+entries in `LIMITATIONS.md` a run answered, and turn a manual step that found a bug into an
 automated test from section 2 where one can show it.

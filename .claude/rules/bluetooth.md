@@ -252,8 +252,8 @@ the `Trainer` (`RideDataProvider`, `RideController`, `TargetWriter`) and the `He
   (`BleControlPoint`) and routes indications/status to it.
 - Feature, Supported Power Range and Supported Resistance Level Range: parsed in
   `feature.rs`, read by `RideController` on `initialize` (`TargetLimits`), which clamps power
-  targets to the power range and releases a resistance trainer to the lowest level of its
-  range.
+  targets to the power range and picks how to release a target (flat road, lowest
+  resistance level or minimum power, in that order).
 - Heart Rate Service: `heart_rate.rs` (measurement parser) and `heart_rate_service.rs`
   (`HeartRateService`: subscribes on every link and publishes measurements). The app's
   `HeartRateMonitor` (`src-tauri/src/ride/`) uses it.
@@ -272,8 +272,9 @@ the `Trainer` (`RideDataProvider`, `RideController`, `TargetWriter`) and the `He
 
 - **The speed, incline and cadence commands are never checked.** Fiets sends only power
   targets (checked against Feature `0x2ACC` and clamped to the Supported Power Range) and, to
-  release a target, a flat road in simulation mode or the lowest level of the Supported
-  Resistance Level Range (`0x2AD6`). `ControlPointCommand` can also build Set Target Speed,
+  release a target, a flat road in simulation mode, else the lowest level of the Supported
+  Resistance Level Range (`0x2AD6`), else the minimum of the Supported Power Range
+  (`release_command` in `src-tauri/src/ride/ride_controller.rs`). `ControlPointCommand` can also build Set Target Speed,
   Incline and Cadence, which nothing sends; whoever uses one first has to check Feature and
   read its Supported Range (golden rule 7). A flat road is sent unchecked while the features
   are unknown, since practically every FTMS smart trainer supports it.
