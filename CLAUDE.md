@@ -474,7 +474,7 @@ use none of the other crates and are the only ones that use `reqwest`.
   (`dangerousDisableAssetCspModification`), which would otherwise switch `'unsafe-inline'` off.
   Something new loaded from outside the app (an image, a font, a request from the webview) needs
   its source added there.
-- The app icon's source is `assets/icon.svg`. Render it to a 1024 px PNG and run
+- The app icon's source is `assets/icon.svg`. Render it to a 1024 px PNG (`assets/icon.png`, kept beside it) and run
   `npx tauri icon <png>` to regenerate `src-tauri/icons/` (keep only the files listed in
   `tauri.conf.json` plus the Windows `Square*`/`StoreLogo` ones until mobile is set up).
 - Commands return `AppResult<T>` (`app/error.rs`). Module errors are `thiserror` enums that convert
@@ -524,7 +524,9 @@ use none of the other crates and are the only ones that use `reqwest`.
 
 ## Where to find more
 
-- `README.md`: what the app does, building it and the data it keeps, for users and contributors
+- `README.md`: what the app does, using it and the data it keeps, for riders
+- `docs/DEVELOPMENT.md`: building (client ids), checks and tests, Android debugging, the crates,
+  releasing; `docs/CONTRIBUTING.md`: reporting problems and sending pull requests
 - `docs/ARCHITECTURE.md`: backend structure (with a diagram of how the parts connect),
   communication principles, state, concurrency, data flows and the database's design decisions
   (no type-level detail)

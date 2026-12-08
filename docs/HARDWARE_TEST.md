@@ -14,8 +14,8 @@ You need:
 
 - the trainer (FTMS, with ERG), and a heart rate strap
 - the computer you develop on (Linux with BlueZ; the commands below are for it)
-- for section 11: an Android phone with USB debugging on, and the debug APK (README,
-  "Debugging on Android")
+- for section 11: an Android phone with USB debugging on, and the debug APK
+  (`docs/DEVELOPMENT.md`, "Android")
 - for section 10: an account on at least one of intervals.icu, Golden Cheetah, TrainerRoad,
   Garmin Connect or TrainingPeaks, to export workout files from
 - optional: a phone with nRF Connect, to see what a device advertises

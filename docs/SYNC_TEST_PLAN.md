@@ -62,8 +62,8 @@ You need two devices that run Fiets at the same time. One computer can't run two
 (single-instance plugin); use two computers, a computer and the Android phone, or a second OS
 user account on Linux (each has its own data folder and keychain).
 
-1. Build with Google's client id and secret (README, "Cloud storage for syncing"). Without
-   them, only "A folder…" is offered, which is enough for sections 5–9.
+1. Build with Google's client id and secret (`docs/DEVELOPMENT.md`, "Cloud storage for
+   syncing"). Without them, only "A folder…" is offered, which is enough for sections 5–9.
 2. Start each device with its log saved:
    ```sh
    npm run tauri dev 2>&1 | tee ~/fiets-sync-$(hostname)-$(date +%F).log

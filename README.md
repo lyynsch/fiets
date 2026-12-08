@@ -43,12 +43,12 @@ in ERG mode, records every ride and keeps your plans in step with
 | 💾 **Rides aren't lost** | The ride is written to disk every second, and a ride interrupted by a crash or power cut is recovered the next time Fiets starts. |
 | 📈 **Ride history and stats** | Distance, average, maximum and normalized power, intensity factor, TSS, work in kJ, heart rate and cadence, with a chart of the ride. After each ride you say how hard it felt (easy, moderate, hard, very hard). |
 | ☁️ **intervals.icu** (optional) | Uploads your rides as FIT activities (with how hard they felt as their RPE) and syncs planned workouts with your intervals.icu calendar in both directions. |
-| 🔄 **Sync between devices** (optional) | Your library, plans and profile the same on all your devices, through your own Google Drive, or a folder that iCloud Drive or Syncthing keeps in step. No Fiets server; edits made offline on two devices merge. Not in a release yet (see [`LIMITATIONS.md`](LIMITATIONS.md)). |
+| 🔄 **Sync between devices** (optional) | Your library, plans and profile the same on all your devices, through your own Google Drive, or a folder that iCloud Drive or Syncthing keeps in step. No Fiets server; edits made offline on two devices merge. Not in a release yet, and Google Drive isn't tried yet (see [`LIMITATIONS.md`](LIMITATIONS.md)). |
 | 🌗 **Light and dark mode** | Follows the system, or switch it in the sidebar (on a computer). |
 
 Control is **ERG mode only**: the trainer must accept power targets. Between targets (free
-ride, pause) it is set to a flat road (or its lowest resistance, if it can't simulate one);
-there is no slope simulation, resistance-level workout or virtual shifting yet. What else
+ride, pause) it is set to a flat road, or to its lowest resistance if it can't simulate one.
+There is no slope simulation, resistance-level workout or virtual shifting yet. What else
 Fiets doesn't do yet is in [`LIMITATIONS.md`](LIMITATIONS.md).
 
 ## Screenshots
@@ -98,54 +98,9 @@ platform, build Fiets yourself.
 
 ## Building from source
 
-### Prerequisites
-
-- [Rust](https://rustup.rs) 1.89 or newer
-- [Node.js](https://nodejs.org) 18 or newer, with npm
-- The system packages Tauri needs on your platform: see
-  [Tauri's prerequisites](https://v2.tauri.app/start/prerequisites/)
-- On Linux also D-Bus headers and BlueZ for Bluetooth, for example on Debian/Ubuntu
-  `sudo apt install libdbus-1-dev pkg-config bluez`, or on Fedora
-  `sudo dnf install dbus-devel pkgconf-pkg-config bluez`
-
-### Run
-
-```sh
-npm install
-npm run tauri dev      # run with hot reload (uses its own database, fiets-dev.db)
-npm run tauri build    # build an optimized app and installers into target/release/bundle/
-```
-
-### intervals.icu
-
-Connecting to intervals.icu needs an OAuth client id, compiled in at build time. Put it in a
-`.env` at the repo root (copy `.env.example`; `.env` is gitignored), or set it for one build:
-
-```sh
-FIETS_INTERVALS_CLIENT_ID=<client id> npm run tauri dev
-```
-
-Without it, everything else works, and the profile page says that this build can't connect to
-intervals.icu. To get a client id for your own build, apply at
-[intervals.icu/oauth/apply](https://intervals.icu/oauth/apply) with the redirect URI
-`http://127.0.0.1:41827/intervals/callback` (that port exactly: Fiets listens on it while you
-sign in). Fiets signs in with the authorization code flow and PKCE, so it needs no client
-secret.
-
-The access token is kept in the operating system's keychain. On Linux that needs a Secret
-Service such as GNOME Keyring or KWallet.
-
-### Cloud storage for syncing
-
-Syncing through Google Drive needs Fiets's registration with Google, compiled in the same way:
-`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env`, or `FIETS_GOOGLE_CLIENT_ID` and
-`FIETS_GOOGLE_CLIENT_SECRET` in the environment. Without them Google Drive isn't offered; a
-folder is, on desktops, always. To register your own build in the
-[Cloud Console](https://console.cloud.google.com/apis/credentials): enable the Drive API, create
-an OAuth client of type "Desktop app" and add the scope
-`https://www.googleapis.com/auth/drive.appdata`. The sign-in comes back to `127.0.0.1` on any
-free port, which desktop clients accept. The client secret isn't secret in a desktop app;
-Google relies on PKCE.
+You need Rust, Node.js and the system packages Tauri needs; then `npm install` and
+`npm run tauri dev`. The details, and how to build with an intervals.icu or Google client id,
+are in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 ## Using Fiets
 
@@ -197,81 +152,20 @@ encrypted with a key in Android's Keystore and kept in the app's private data.
 
 With syncing on, the profile, library and plans also go to your cloud storage (Google Drive's
 hidden app data folder, or `Fiets sync` in the folder you picked), as one file per device per
-change and a snapshot now and then; of a ride only its summary goes, its recording stays on the device. The first start after updating to a version
-with syncing keeps a copy of the database beside it (`fiets.db.v1-backup-<time>`).
+change and a snapshot now and then. Of a ride only its summary goes; its recording stays on the
+device. The first start after updating from v0.1.0 keeps a copy of the database beside it
+(`fiets.db.v1-backup-<time>`).
 What Fiets stores and sends is described in the [privacy policy](PRIVACY.md).
 
-## Development
+## Development and contributing
 
-| Task | Command |
-|---|---|
-| Run the app (Vite + Rust, hot reload) | `npm run tauri dev` |
-| Type-check and build the frontend | `npm run build` |
-| Lint the frontend | `npm run lint` |
-| Frontend tests (Vitest) | `npm test` |
-| Check / lint Rust | `cargo check` / `cargo clippy` |
-| Rust tests | `cargo test` |
-| All backend checks, incl. architecture rules | `devtools/verify_backend.sh` |
-
-### Debugging on Android
-
-Building the APK needs a JDK 21 (`JAVA_HOME`), the Android SDK (`ANDROID_HOME`) and its NDK
-(`NDK_HOME`): `npm run tauri android build -- --debug --apk --target aarch64`. With the phone
-connected over USB (developer options → USB debugging):
-
-- `npm run tauri android dev` installs and starts the app with hot reload.
-- `adb logcat | grep -iE 'fiets|btleplug|AndroidRuntime|DEBUG'` shows the Rust log, a Java
-  crash's stack trace (`AndroidRuntime`) and a native one (`DEBUG`).
-- `chrome://inspect` in Chrome on the computer opens DevTools for the app's page in a debug
-  build: the frontend's console, which also gets the Rust log, and its network calls.
-
-### How it's built
-
-- **Frontend** (`src/`): React 18, TypeScript and Vite, with Chakra UI v3, TanStack Query,
-  React Router and Recharts.
-- **Backend** (`src-tauri/`): a [Tauri v2](https://v2.tauri.app) app in Rust on `tokio`. Only
-  its command and app layers know Tauri; the domain logic lives in five crates that don't:
-
-| Crate | What it does |
-|---|---|
-| [`fiets-ftms`](crates/fiets-ftms) | The Bluetooth protocols over `btleplug`: FTMS (control point, Indoor Bike Data, status) and the Heart Rate Service, with link supervision and reconnects |
-| [`fiets-workout`](crates/fiets-workout) | Reading `.zwo`, `.mrc`, `.erg` and FIT workouts, turning workouts into timed targets, the runner, the recorder, ride stats and FIT export |
-| [`fiets-store`](crates/fiets-store) | The SQLite database: library, plans, history, profile, crash recovery, and merging other devices' changes |
-| [`fiets-intervals`](crates/fiets-intervals) | intervals.icu: OAuth, calendar, uploads and the sync rules |
-| [`fiets-cloud`](crates/fiets-cloud) | Your own storage for syncing between devices: Google Drive (OAuth) or a folder |
-
-Each crate builds and tests without Tauri, e.g. `cargo test -p fiets-workout`.
-
-More detail:
-
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): the backend's structure (with a diagram of
-  how the parts connect), state, concurrency, data flows and database design
-- [`CLAUDE.md`](CLAUDE.md): a file-by-file map of the code and the project's conventions
-- [`.claude/rules/`](.claude/rules): coding conventions, and the FTMS protocol notes in
-  [`bluetooth.md`](.claude/rules/bluetooth.md)
-- [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md): known bugs and deviations from the specifications
-- [`LIMITATIONS.md`](LIMITATIONS.md): what Fiets doesn't do, or not yet
-
-### Testing without hardware
-
-Most of the Bluetooth stack is tested against fakes: a simulated FTMS trainer that checks
-requests against the specification, a fake GATT peripheral that can drop its link, and scripted
-adapter states. The database is tested against real SQLite files, including a test that kills a
-recording process and checks that at most about a second of the ride is lost. Anything that
-needs a real trainer or strap can't be covered this way; reports from real hardware are very
-welcome.
-
-The FTMS specification isn't in the repository, as it is Bluetooth SIG proprietary. Download
-"Fitness Machine Service 1.0" from the
-[Bluetooth SIG](https://www.bluetooth.com/specifications/specs/) and save it as
-`docs/FTMS_v1.0.pdf` if you work on the protocol.
-
-## Contributing
+- [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md): building, checks and tests, debugging on
+  Android, how the code is organised, releasing
+- [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md): reporting a problem, testing on real
+  hardware, sending a pull request
 
 Bug reports, hardware test results and pull requests are welcome in
-[GitHub issues](https://github.com/lyynsch/fiets/issues). If your trainer or strap behaves
-oddly, say which model it is and include the log that `npm run tauri dev` prints in the
-terminal if you can.
+[GitHub issues](https://github.com/lyynsch/fiets/issues).
 
 ## License
 
