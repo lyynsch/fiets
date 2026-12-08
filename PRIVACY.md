@@ -1,14 +1,14 @@
 # Fiets – Privacy Policy
 
-_Last updated: 6 December 2026_
+_Last updated: 8 December 2026_
 
-Fiets is a desktop app that controls smart bike trainers and heart rate monitors over
-Bluetooth. It runs on your computer and has no server of its own: the developer receives none
+Fiets is an app for computers and Android phones that controls smart bike trainers and heart
+rate monitors over Bluetooth. It runs on your device and has no server of its own: the developer receives none
 of your data.
 
 ## What Fiets stores, and where
 
-Everything stays on your computer, in the app's data folder (unless you turn on syncing
+Everything stays on your device, in the app's data folder (unless you turn on syncing
 between your devices, below):
 
 - your profile (name, weight, FTP, display settings),
@@ -29,7 +29,7 @@ Only if you choose to connect your intervals.icu account, Fiets:
 
 - reads and writes the planned workouts in your intervals.icu calendar (name, date and the
   workout), to keep them in step with Fiets' calendar,
-- uploads the rides you do from then on as activities (a FIT file with power, cadence, speed,
+- uploads the rides you do from then on, and older ones you choose to upload, as activities (a FIT file with power, cadence, speed,
   heart rate, the workout's name and your FTP),
 - sets how hard you said an uploaded ride felt as that activity's perceived exertion (RPE),
   and again when you change it.
@@ -37,13 +37,13 @@ Only if you choose to connect your intervals.icu account, Fiets:
 It asks only for the `ACTIVITY:WRITE` and `CALENDAR:WRITE` permissions. What intervals.icu does
 with the data is covered by its own privacy policy: https://intervals.icu/privacy-policy/
 
-Disconnecting in Fiets (Profile → intervals.icu → Disconnect) ends Fiets' access at
+Disconnecting in Fiets (Profile → Sync → intervals.icu → Disconnect) ends Fiets' access at
 intervals.icu and deletes the token from your keychain (on Android, from the app data). You can also remove Fiets' access at
 any time in intervals.icu's settings.
 
 ## Syncing between your devices
 
-Only if you turn it on (Profile → Sync between devices), Fiets copies your profile, your workout
+Only if you turn it on (Profile → Sync → Sync between devices), Fiets copies your profile, your workout
 library, your planned workouts (with their links to intervals.icu), a summary of each ride (when
 it started and ended, how long, which workout and plan, how hard it felt), the intervals.icu
 athlete you connected (id and name, never the token) and each device's name (your computer's
@@ -59,8 +59,9 @@ server of Fiets':
 The files hold the synced data as JSON and a random id per device. A ride's recording (power,
 heart rate, cadence and speed over time) is not synced; it stays on the device you rode on. The storage's sign-in token is kept like the
 intervals.icu token: in your operating system's keychain, on Android encrypted with a Keystore
-key. Turning syncing off deletes that token; the files stay in the storage, and you can delete
-Fiets' folder there yourself.
+key. Turning syncing off deletes that token; the files stay in the storage, and you can delete them
+there yourself (Google Drive: Settings → Manage apps → Fiets → Delete hidden app data; a
+folder: its `Fiets sync` folder).
 
 ## No tracking
 
@@ -69,7 +70,7 @@ Fiets has no analytics, ads or crash reporting, and shares nothing with third pa
 ## Deleting your data
 
 Delete rides, plans and workouts in the app, or uninstall it and remove its data folder. If you
-synced, also delete Fiets' folder in your cloud storage. A workout or plan deleted on one
+synced, also delete Fiets' files in your cloud storage, as above. A workout or plan deleted on one
 device is deleted on the others the next time they sync.
 
 ## Contact

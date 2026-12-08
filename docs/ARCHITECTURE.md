@@ -3,7 +3,8 @@
 How the Rust backend (`src-tauri/` and the crates in `crates/`) is put together: its structure,
 how its parts communicate, and the main flows. It describes principles, not individual types;
 those are documented in the code. Known bugs and spec deviations are in
-[`../KNOWN_ISSUES.md`](../KNOWN_ISSUES.md), BLE protocol details in
+[`../KNOWN_ISSUES.md`](../KNOWN_ISSUES.md), what Fiets doesn't do (yet) in
+[`../LIMITATIONS.md`](../LIMITATIONS.md), BLE protocol details in
 [`../.claude/rules/bluetooth.md`](../.claude/rules/bluetooth.md).
 
 ## Contents
@@ -340,7 +341,8 @@ Opt-in, and without a server of Fiets's: each device writes its changes as files
 rider's own cloud storage (Google Drive's app data folder, which Fiets alone sees, or a folder on the computer that iCloud Drive, Syncthing or a sync client keeps in step)
 and merges the other devices' files. Each device writes only its own files
 (`fiets-v1-<site>-<seq>.changes.json`, read in order; a gap waits), so any storage works without
-locks, a synced folder too. What it does wrong today is in `KNOWN_ISSUES.md`.
+locks, a synced folder too. What it doesn't do yet is in `LIMITATIONS.md`, what it does wrong
+in `KNOWN_ISSUES.md`.
 
 What syncs: the profile, the library (workouts, tags, a plan's own workouts), the plans with
 their intervals.icu links, the intervals.icu events waiting to be deleted, the rides' summaries
@@ -434,7 +436,7 @@ What survives a failure:
 
 - The domain and the protocol code are generic over small traits at the hardware and network
   boundaries (a GATT peripheral, a device connector, an adapter's event source, a control point
-  transport, a target sink, a recording journal, the intervals.icu API, the token vault). The app uses the real implementation; tests use fakes
+  transport, a target sink, a recording journal, the intervals.icu API, the cloud folder, the token vault). The app uses the real implementation; tests use fakes
   from each crate's `testing` module, behind a `testing` feature.
 - Time-dependent logic (backoff, the runner's clock, the recorder's flushes) runs on tokio
   time, so tests pause and advance it. The database is tested against real SQLite files in

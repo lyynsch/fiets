@@ -28,7 +28,7 @@ in ERG mode, records every ride and keeps your plans in step with
 > **Early.** Fiets is under active development, and v0.1.0 is its first release. The
 > Bluetooth code follows the specifications and is tested against simulated devices. It has connected to a real trainer and heart rate strap (on Android), but
 > a whole ride on real hardware hasn't been checked yet. Expect rough edges, and see
-> [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
+> [`LIMITATIONS.md`](LIMITATIONS.md) and [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
 
 ## Features
 
@@ -43,12 +43,13 @@ in ERG mode, records every ride and keeps your plans in step with
 | 💾 **Rides aren't lost** | The ride is written to disk every second, and a ride interrupted by a crash or power cut is recovered the next time Fiets starts. |
 | 📈 **Ride history and stats** | Distance, average, maximum and normalized power, intensity factor, TSS, work in kJ, heart rate and cadence, with a chart of the ride. After each ride you say how hard it felt (easy, moderate, hard, very hard). |
 | ☁️ **intervals.icu** (optional) | Uploads your rides as FIT activities (with how hard they felt as their RPE) and syncs planned workouts with your intervals.icu calendar in both directions. |
-| 🔄 **Sync between devices** (optional) | Your library, plans and profile the same on all your devices, through your own Google Drive, or a folder that iCloud Drive or Syncthing keeps in step. No Fiets server; edits made offline on two devices merge. |
-| 🌗 **Light and dark mode** | Follows the system, or switch it in the sidebar. |
+| 🔄 **Sync between devices** (optional) | Your library, plans and profile the same on all your devices, through your own Google Drive, or a folder that iCloud Drive or Syncthing keeps in step. No Fiets server; edits made offline on two devices merge. Not in a release yet (see [`LIMITATIONS.md`](LIMITATIONS.md)). |
+| 🌗 **Light and dark mode** | Follows the system, or switch it in the sidebar (on a computer). |
 
 Control is **ERG mode only**: the trainer must accept power targets. Between targets (free
-ride, pause) it is set to a flat road; there is no slope simulation, resistance-level workout
-or virtual shifting yet.
+ride, pause) it is set to a flat road (or its lowest resistance, if it can't simulate one);
+there is no slope simulation, resistance-level workout or virtual shifting yet. What else
+Fiets doesn't do yet is in [`LIMITATIONS.md`](LIMITATIONS.md).
 
 ## Screenshots
 
@@ -194,9 +195,9 @@ The intervals.icu access token and the cloud storage's token for syncing are kep
 operating system's keychain, never in a file. On Android, which has no keychain, they are
 encrypted with a key in Android's Keystore and kept in the app's private data.
 
-With syncing on, the profile, library and plans also go to a `Fiets` folder in your cloud
-storage (or `Fiets sync` in the folder you picked), as one file per device per change and a
-snapshot now and then; of a ride only its summary goes, its recording stays on the device. The first start after updating to a version
+With syncing on, the profile, library and plans also go to your cloud storage (Google Drive's
+hidden app data folder, or `Fiets sync` in the folder you picked), as one file per device per
+change and a snapshot now and then; of a ride only its summary goes, its recording stays on the device. The first start after updating to a version
 with syncing keeps a copy of the database beside it (`fiets.db.v1-backup-<time>`).
 What Fiets stores and sends is described in the [privacy policy](PRIVACY.md).
 
@@ -229,14 +230,15 @@ connected over USB (developer options → USB debugging):
 - **Frontend** (`src/`): React 18, TypeScript and Vite, with Chakra UI v3, TanStack Query,
   React Router and Recharts.
 - **Backend** (`src-tauri/`): a [Tauri v2](https://v2.tauri.app) app in Rust on `tokio`. Only
-  its command and app layers know Tauri; the domain logic lives in four crates that don't:
+  its command and app layers know Tauri; the domain logic lives in five crates that don't:
 
 | Crate | What it does |
 |---|---|
 | [`fiets-ftms`](crates/fiets-ftms) | The Bluetooth protocols over `btleplug`: FTMS (control point, Indoor Bike Data, status) and the Heart Rate Service, with link supervision and reconnects |
 | [`fiets-workout`](crates/fiets-workout) | Reading `.zwo`, `.mrc`, `.erg` and FIT workouts, turning workouts into timed targets, the runner, the recorder, ride stats and FIT export |
-| [`fiets-store`](crates/fiets-store) | The SQLite database: library, plans, history, profile, crash recovery |
+| [`fiets-store`](crates/fiets-store) | The SQLite database: library, plans, history, profile, crash recovery, and merging other devices' changes |
 | [`fiets-intervals`](crates/fiets-intervals) | intervals.icu: OAuth, calendar, uploads and the sync rules |
+| [`fiets-cloud`](crates/fiets-cloud) | Your own storage for syncing between devices: Google Drive (OAuth) or a folder |
 
 Each crate builds and tests without Tauri, e.g. `cargo test -p fiets-workout`.
 
@@ -248,6 +250,7 @@ More detail:
 - [`.claude/rules/`](.claude/rules): coding conventions, and the FTMS protocol notes in
   [`bluetooth.md`](.claude/rules/bluetooth.md)
 - [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md): known bugs and deviations from the specifications
+- [`LIMITATIONS.md`](LIMITATIONS.md): what Fiets doesn't do, or not yet
 
 ### Testing without hardware
 

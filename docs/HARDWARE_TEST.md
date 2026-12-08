@@ -2,7 +2,7 @@
 
 Fiets's Bluetooth, recording and ride code is tested against simulated devices only. This is
 the script for a session with real ones. Each section says what to do, what you should see, and
-which `KNOWN_ISSUES.md` entry it checks, if any. Tick the boxes as you go and note anything odd in the
+which `KNOWN_ISSUES.md` or `LIMITATIONS.md` entry it checks, if any. Tick the boxes as you go and note anything odd in the
 results table at the end: the timestamp makes it easy to find in the log.
 
 Plan about three hours on the computer and one on the phone. Sections 1–4 and 10 need no
@@ -56,7 +56,7 @@ Open **Devices** and keep it open.
 
 ## 2. Discovery
 
-Checks: *A trainer that also advertises the Heart Rate Service can't be the heart rate monitor*.
+Checks (`LIMITATIONS.md`): *A trainer that also advertises the Heart Rate Service can't be the heart rate monitor*.
 
 - [ ] Wake the trainer (pedal a few turns). It shows under **Trainer** within a few seconds.
 - [ ] Put the strap on. It shows under **Heart rate monitor**.
@@ -196,7 +196,7 @@ are the first real check of it.
 
 Needs the OAuth client id, with the redirect URI `http://127.0.0.1:41827/intervals/callback`.
 
-1. [ ] **Profile** → connect. The browser opens, you allow Fiets, the card shows your account.
+1. [ ] **Profile** → **Sync** → intervals.icu → **Connect**. The browser opens, you allow Fiets, the card shows your account.
 2. [ ] Quit and start Fiets: it is still connected (the token survived in the keychain).
 3. [ ] Plan a workout in Fiets for tomorrow. Within a minute it's on the intervals.icu calendar,
        with its blocks.
@@ -230,8 +230,9 @@ TrainerRoad: `.mrc`/`.erg`). Keep the files: they're good test fixtures.
 
 ## 11. Android
 
-Checks: *Nothing keeps a ride going in the background*, *Android asks for the permissions once
-per run*, *Signing in to intervals.icu needs switching back to Fiets*.
+Checks (`LIMITATIONS.md`): *Nothing keeps a ride going in the background on Android*,
+*Android asks for the permissions once per run*, *On Android, signing in needs switching back
+to Fiets*.
 
 Install the debug APK and keep `adb logcat | grep -iE 'fiets|btleplug|AndroidRuntime|DEBUG' |
 tee ~/fiets-android-$(date +%F).log` running.
@@ -261,5 +262,5 @@ tee ~/fiets-android-$(date +%F).log` running.
 |---|---|---|---|
 | | | | |
 
-Afterwards, update `KNOWN_ISSUES.md`: remove an entry the session showed fixed, and add one for
-anything that broke and isn't fixed at once, with the numbers you measured.
+Afterwards, update `KNOWN_ISSUES.md` and `LIMITATIONS.md`: remove an entry the session showed
+fixed or lifted, and add one to `KNOWN_ISSUES.md` for anything that broke and isn't fixed at once, with the numbers you measured.

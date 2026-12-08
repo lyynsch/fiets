@@ -1,0 +1,135 @@
+# Limitations
+
+What Fiets doesn't do, or does only in part, by design or because it isn't built yet. Bugs,
+where the code does something wrong, are in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md). When a
+change lifts a limitation, remove its entry in the same commit.
+
+## Riding
+
+- **ERG mode only.** The trainer must accept power targets (FTMS Set Target Power). Between
+  targets (free ride, a pause) it is released to a flat road in simulation mode, or else to its
+  lowest resistance level, or else to its minimum power. There is no slope simulation, no
+  resistance-level workout and no virtual shifting.
+- **Cadence targets are only shown.** The rider sees them; the trainer never gets them.
+- **Bluetooth FTMS and the Heart Rate Service only.** No ANT+, no proprietary trainer
+  protocols, no separate power meter or cadence sensor (Cycling Power and Cycling Speed and
+  Cadence services).
+- **A trainer that also advertises the Heart Rate Service can't be the heart rate monitor.**
+  Discovery lists it only as a trainer, and `connect_to_heart_rate_monitor` refuses the
+  trainer's device (`deviceInUse`), as `connect_to_device` refuses the monitor's, so neither
+  link drops. Using one peripheral as both would need two `GattLink`s on it, and a device with
+  both kinds in the IPC and the UI.
+
+## Platforms
+
+- **Linux and Android only are built and released.** macOS and Windows should work (the
+  libraries are cross-platform) but have never been run. iOS is planned. The APK is for 64-bit
+  ARM phones, Android 7.0 or newer.
+- **Light and dark mode can be switched only in the sidebar.** In a narrow window (a phone)
+  the bottom bar has no switch, so the app follows the system.
+- **Nothing keeps a ride going in the background on Android.** The screen stays on during a
+  ride (`app/screen.rs`), but only while Fiets is in front: when the rider switches apps or
+  locks the phone, Android may throttle or stop Fiets, as there is no foreground service.
+- **Android doesn't offer to turn Bluetooth on.** `BluetoothPlugin.kt` reports the state and
+  asks for the permissions, but while Bluetooth is off the rider turns it on themselves
+  (`BluetoothAdapter.ACTION_REQUEST_ENABLE` would ask).
+- **Android asks for the permissions once per run.** `PlatformBluetooth::request_access` asks
+  at the first setup only, so the retry every 15 s doesn't show the dialog again and again.
+  After a denial the status is `unauthorized` until the rider allows Bluetooth in the system
+  settings (followed on resume) or starts Fiets again; nothing in the UI asks again.
+
+## Workout files
+
+- **Only steps Fiets can run are imported.** A .zwo with a block other than `SteadyState`,
+  `Ramp`, `Warmup`, `Cooldown`, `IntervalsT`, `FreeRide` and `MaxEffort` is rejected, and text
+  events are ignored. A FIT step with a power zone target (Fiets doesn't know the rider's
+  zones), a heart rate, speed, grade or resistance target, or a step that lasts until the lap
+  button, a distance or a heart rate makes the whole file fail with a message naming the step.
+- **An .erg without an FTP in its header is converted once.** Its watts become fractions of
+  the profile's FTP at the import. Importing the same file after changing FTP finds the earlier
+  import (same bytes) and keeps its fractions.
+- **No export.** The library and the rides can't be exported yet, other than a ride's upload
+  to intervals.icu as a FIT file.
+
+## Ride history
+
+- **The ride list shows no stats.** Distance, power, TSS and the rest are worked out when a
+  ride is opened, not stored, so the calendar shows a ride's numbers only once it is opened.
+
+## intervals.icu
+
+- **Signing in needs port 41827.** The redirect URI registered with intervals.icu is
+  `http://127.0.0.1:41827/intervals/callback`, and intervals.icu compares the port, so the
+  listener can't take another one: signing in fails while something else holds it.
+- **On Android, signing in needs switching back to Fiets.** The browser comes back to the
+  same 127.0.0.1 listener as on desktop. Android may freeze Fiets while the browser is in
+  front; the browser's request then waits until the rider switches back to Fiets, which
+  answers it and finishes signing in. A deep link (`tauri-plugin-deep-link`) would bring Fiets
+  forward by itself, but its redirect URI has to be registered with intervals.icu beside the
+  127.0.0.1 one.
+- **The keychain isn't there everywhere.** On Linux the token needs a Secret Service (GNOME
+  Keyring, KWallet); without one, connecting fails with the keychain's error. The same goes for
+  the token of the storage used for syncing.
+- **Only rides started since connecting are uploaded by themselves.** An older ride is
+  uploaded when the rider asks (its upload button).
+- **A plan's workout changed in Fiets outside the synced days isn't pushed.** The sync looks at
+  plans from two weeks back to half a year ahead, plus those linked to listed events or moved.
+  A library edit of a workout planned further away reaches intervals.icu once the plan comes
+  into that range.
+- **A plan's workout from intervals.icu can't be edited in Fiets.** It is the plan's own copy,
+  outside the library. Copying it to the library (the plan's drawer) gives a workout that can
+  be edited and planned again, but the plan keeps riding its own copy.
+- **Notes stay in Fiets.** intervals.icu's description of a planned workout is its workout
+  text, so a plan's note isn't sent.
+- **Clearing a ride's perceived effort doesn't clear its RPE on intervals.icu.** Fiets sends a
+  rating and every change to another one, but not a rating taken away: whether intervals.icu
+  clears the RPE when it is sent `null` isn't known. The last one sent stays there; change it
+  on intervals.icu.
+- **A perceived effort intervals.icu refuses isn't sent again** (the activity was deleted
+  there, say) until the rider rates the ride otherwise. The refusal is only logged.
+
+## Syncing between devices
+
+The first two block shipping sync to riders. The manual test is `docs/SYNC_TEST_PLAN.md`.
+
+- **Not tried with Google Drive: Fiets isn't registered with Google yet.** It is written to the
+  documented API, but no build has had a client id, so signing in and the file calls are
+  untested against the service. The folder storage and the merge are tested. To do: a "Desktop
+  app" OAuth client with the `drive.appdata` scope, under the same account as the intervals.icu
+  app (find out whether that scope needs Google's app verification: an app in *testing* mode
+  is limited to 100 listed test users, and its refresh tokens expire after 7 days);
+  `FIETS_GOOGLE_CLIENT_ID` and `FIETS_GOOGLE_CLIENT_SECRET` as repository secrets
+  (`release.yml` passes them); then run `docs/SYNC_TEST_PLAN.md` before a release says "sync".
+  Desktop clients accept the loopback redirect on any port that Fiets uses
+  (`http://127.0.0.1:<any>/sync/callback`).
+- **Signing in on Android (and later iOS) isn't tried.** It uses a listener on 127.0.0.1, as
+  intervals.icu does on Android, but Google steers Android apps away from loopback redirects
+  towards an *Android* client type. Try it on a phone first; if Google refuses, use a custom
+  URL scheme (`dev.fiets://sync/callback`) through Tauri's deep-link plugin.
+- **Google Drive and a folder only.** No Dropbox, OneDrive or CloudKit; iCloud Drive works as
+  a folder on macOS and Windows. Another storage is a `CloudFolder` in `fiets-cloud`.
+- **No folder storage on Android** (Syncthing users would want it): it needs the Storage Access
+  Framework (`content://` trees) behind `CloudFolder`. The option is hidden on mobile.
+- **The files aren't encrypted.** They are plain JSON, readable by the storage's provider
+  (`PRIVACY.md` says so). An optional passphrase (XChaCha20-Poly1305 with an Argon2 key) would
+  be the way if riders ask.
+- **Phones sync only while Fiets is open** (at start, after changes, every 3 minutes), and no
+  device syncs while a workout runs or is paused. WorkManager on Android and BGTaskScheduler
+  on iOS could run a round now and then.
+- **The timings are guesses**: polling every 5 s for local changes, a pull every 3 minutes, a
+  snapshot every 7 days or 50 files. Check Google's rate limits once real riders sync.
+- **Tombstones and the clock grow forever**: every deleted row keeps a clock row. Tiny for this
+  data; compact it once all devices have seen a snapshot newer than the delete.
+- **A ride's recording stays on the device that recorded it.** Other devices get its summary
+  (times, workout, plan, rating) but no chart, stats or upload, and can't upload it to
+  intervals.icu: that device does, and sends its rating.
+- **A device whose clock is far ahead wins** every conflict on a field it edits until real time
+  catches up: a field's version is the wall time of its edit (a hybrid logical clock). A device
+  behind still edits after everything it merged.
+- **The first sync of two devices with a profile each** shows, field by field, the
+  later-edited values until the rider picks a profile in the card. A device is asked only if
+  its own profile differs from the merged one.
+- **Connecting another intervals.icu athlete asks first, then signs in again**: the first
+  sign-in's token isn't kept while the rider decides.
+- **A newer sync file format is refused** with a warning in the card, until that device runs
+  the newer Fiets too.
