@@ -338,8 +338,18 @@ the uploads, and the frontend reloads them.
 
 Opt-in, and without a server of Fiets's: each device writes its changes as files into the
 rider's own cloud storage (Google Drive's app data folder, which Fiets alone sees, or a folder on the computer that iCloud Drive, Syncthing or a sync client keeps in step)
-and merges the other devices' files. `docs/SYNC_OPEN_DECISIONS.md` lists what was decided and
-what is still open.
+and merges the other devices' files. Each device writes only its own files
+(`fiets-v1-<site>-<seq>.changes.json`, read in order; a gap waits), so any storage works without
+locks, a synced folder too. What it does wrong today is in `KNOWN_ISSUES.md`.
+
+What syncs: the profile, the library (workouts, tags, a plan's own workouts), the plans with
+their intervals.icu links, the intervals.icu events waiting to be deleted, the rides' summaries
+(keyed by the recording id), the intervals.icu athlete and the devices' names. What stays on the
+device: a ride's recording (a synced ride has `recorded_here = 0` and no data), the uploads,
+the tokens (the storage's refresh token in the OS keychain, access tokens in memory) and the
+last Bluetooth devices. Rows are matched by a key every device agrees on, never the local
+integer id: a plan's `plan_key`, a workout's `sync_id` (`file:<hash>` for an import, so one file
+imported on two devices is one workout).
 
 The model is cr-sqlite's (a CRDT per field), in plain SQL in `fiets-store`: the synced tables'
 triggers record each local change in `sync_clock`, a row per field group with a version from a hybrid logical clock
@@ -363,21 +373,15 @@ new one. The frontend follows `SYNC_STATUS` (the devices, a profile to choose af
 connecting, paused); a new `revision` means another device's changes were written here, and it
 reloads everything.
 
-| Question | Decision | Why |
-|---|---|---|
-| cr-sqlite itself | Not used: its model, in triggers and Rust | It needs a nightly toolchain and a native extension per platform (Android included), looks unmaintained, and its CRRs allow neither the v1 schema's UNIQUE keys nor foreign keys. |
-| What syncs | The profile, the library (workouts, tags, a plan's own workouts), the plans with their intervals.icu links, the intervals.icu events waiting to be deleted, the rides' summaries (a ride once it is filed, keyed by its recording id), the intervals.icu athlete (not the token), the devices' names | The rider's settings, plans and the calendar. |
-| What stays on the device | The rides' recordings (`completed_workouts.data`; a synced ride has `recorded_here = 0` and no data), the uploads, the tokens, the last devices | A recording is 100–300 kB an hour; a token and a Bluetooth id are the device's. |
-| intervals.icu on several devices | Each signs in for its own token. A plan made on another device isn't created there for an hour (`HOLD_BACK_MS`), but is linked by its `external_id` if the event exists. Another athlete merged in disconnects the devices of the old one, which drop their waiting uploads. Each plan's link and each event to delete records its athlete, so those of another athlete than the account's are dropped, wherever and whenever they arrive. | No duplicate events from two devices pushing one new plan. |
-| The first sync | `sync_profile_before` keeps this device's profile from connecting until the rider picks one in the card, if it differs | A profile isn't decided by a coin toss. |
-| Identity | A key every device agrees on: a plan's `plan_key`, a workout's `sync_id` (`file:<hash>` for an import, so one file imported on two devices is one workout), never the local integer id | The integer ids differ per device. |
-| Conflicts | Per field group, the latest edit by its hybrid logical clock, then site id; a workout's blocks, format and duration are one group | Edits of different fields both stay; blocks can't be mixed from two edits. |
-| One intervals.icu event as two plans | The plan with the smaller key stays; the merge deletes the other as a local change | Both devices pulled it before syncing; the same rule on every device. |
-| Files | Each device writes only its own, `fiets-v1-<site>-<seq>.changes.json`; read in order, a gap waits | No two devices write one file, so any storage works without locks, a synced folder too. |
-| Pruning | A snapshot of everything merged every 7 days or 50 files; then the device's files up to the snapshot before go | A device away longer reads the snapshot; one that is gone still left its data in its snapshot and the others'. |
-| Tokens | The refresh token in the OS keychain (its own entry); access tokens in memory | As the intervals.icu token. |
-| Turning it off | Forgets the storage and the token; data and files stay | Nothing is lost; connecting again starts over and merges again, which changes nothing merged. |
-| Removing a device | From any other device: its `device` entity is deleted, so every device deletes and ignores its files; it turns syncing off when it hears, and comes back with a new site id | A lost phone stops being listed and read. |
+A workout's blocks, format and duration are one field group, so blocks are never mixed from two
+edits. When two devices pulled one intervals.icu event as two plans, the plan with the smaller
+key stays. Each device signs in to intervals.icu for its own token; a plan made on another
+device isn't created there for an hour (`HOLD_BACK_MS`), but is linked by its `external_id` if
+the event exists, and links of another athlete than the account's are dropped. Every 7 days or
+50 files a device writes a snapshot of everything merged and deletes its files up to the
+snapshot before. Turning sync off forgets the storage and the token and keeps the data and the
+files. cr-sqlite itself isn't used: it needs a nightly toolchain and a native extension per
+platform, looks unmaintained, and its CRRs allow neither UNIQUE keys nor foreign keys.
 
 ## Database
 

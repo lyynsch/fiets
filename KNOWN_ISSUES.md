@@ -106,11 +106,30 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 
 ## Syncing between devices
 
-Open questions are in `docs/SYNC_OPEN_DECISIONS.md`; these are what the current code does.
+The first two block shipping sync to riders. The manual test is `docs/SYNC_TEST_PLAN.md`.
 
-- **Not tried with Google Drive.** It is written to the documented API, but no build has had a
-  client id yet, so signing in and the file calls are untested against the service. The folder
-  storage and the merge are tested. Neither is tried on Android.
+- **Not tried with Google Drive: Fiets isn't registered with Google yet.** It is written to the
+  documented API, but no build has had a client id, so signing in and the file calls are
+  untested against the service. The folder storage and the merge are tested. To do: a "Desktop
+  app" OAuth client with the `drive.appdata` scope, under the same account as the intervals.icu
+  app (find out whether that scope needs Google's app verification: an app in *testing* mode
+  is limited to 100 listed test users, and its refresh tokens expire after 7 days);
+  `FIETS_GOOGLE_CLIENT_ID` and `FIETS_GOOGLE_CLIENT_SECRET` as repository secrets
+  (`release.yml` passes them); then run `docs/SYNC_TEST_PLAN.md` before a release says "sync".
+  Desktop clients accept the loopback redirect on any port that Fiets uses
+  (`http://127.0.0.1:<any>/sync/callback`).
+- **Signing in on Android (and later iOS) isn't tried.** It uses a listener on 127.0.0.1, as
+  intervals.icu does on Android, but Google steers Android apps away from loopback redirects
+  towards an *Android* client type. Try it on a phone first; if Google refuses, use a custom
+  URL scheme (`dev.fiets://sync/callback`) through Tauri's deep-link plugin.
+- **No folder storage on Android** (Syncthing users would want it): it needs the Storage Access
+  Framework (`content://` trees) behind `CloudFolder`. The option is hidden on mobile.
+- **Phones sync only while Fiets is open** (at start, after changes, every 3 minutes).
+  WorkManager on Android and BGTaskScheduler on iOS could run a round now and then.
+- **The timings are guesses**: polling every 5 s for local changes, a pull every 3 minutes, a
+  snapshot every 7 days or 50 files. Check Google's rate limits once real riders sync.
+- **Tombstones and the clock grow forever**: every deleted row keeps a clock row. Tiny for this
+  data; compact it once all devices have seen a snapshot newer than the delete.
 - **A device whose clock is far ahead wins** every conflict on a field it edits until real time
   catches up: a field's version is the wall time of its edit (a hybrid logical clock). A device
   behind still edits after everything it merged.

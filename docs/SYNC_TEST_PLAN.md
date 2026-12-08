@@ -2,8 +2,8 @@
 
 What is tested automatically today, what still needs an automated test, and a manual script
 for the parts only real devices and real accounts can show. The design is in
-`docs/ARCHITECTURE.md` (Syncing between devices), the decisions in
-`docs/SYNC_OPEN_DECISIONS.md`.
+`docs/ARCHITECTURE.md` (Syncing between devices), what is still open in `KNOWN_ISSUES.md`
+(Syncing between devices).
 
 ## 1. What is covered now
 
@@ -99,7 +99,7 @@ On A (desktop).
 - [ ] **Turn off**: the card is off, the keychain entry `cloud sync` is gone, the files stay
       in the storage, the library and plans stay on the device.
 
-Checks decision 1 in `SYNC_OPEN_DECISIONS.md`. Note the consent wording and any warning
+Checks the Google registration (`KNOWN_ISSUES.md`, Syncing between devices). Note the consent wording and any warning
 screens ("unverified app").
 
 ## 5. Two devices: the data arrives
@@ -247,6 +247,6 @@ On the phone, with the computer as the other device (folder isn't offered on And
 |---|---|---|---|---|
 | | | | | |
 
-Afterwards: add what broke to `KNOWN_ISSUES.md` (Syncing between devices), note answered
-questions in `SYNC_OPEN_DECISIONS.md`, and turn a manual step that found a bug into an
+Afterwards: add what broke to `KNOWN_ISSUES.md` (Syncing between devices), remove the
+entries a run answered, and turn a manual step that found a bug into an
 automated test from section 2 where one can show it.
