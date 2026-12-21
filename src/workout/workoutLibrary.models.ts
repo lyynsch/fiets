@@ -1,3 +1,5 @@
+import type { BuiltInLink } from '@/library/builtIn.models';
+
 /** `WorkoutCategoryDto` in src-tauri/src/ipc/library.rs: what kind of training a workout is */
 export type WorkoutCategory =
   | 'recovery'
@@ -32,6 +34,8 @@ export interface WorkoutSummary {
   category: WorkoutCategory | null;
   /** By name */
   tags: string[];
+  /** The built-in workout it was made from, its length changeable; null: none */
+  builtIn: BuiltInLink | null;
 }
 
 /**
@@ -57,6 +61,8 @@ export interface WorkoutDetail {
   category: WorkoutCategory | null;
   /** By name */
   tags: string[];
+  /** The built-in workout it was made from, its length changeable; null: none */
+  builtIn: BuiltInLink | null;
   /** As the backend sends them, read with `asWorkoutBlock` */
   blocks: Record<string, unknown>[];
 }

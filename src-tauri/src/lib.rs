@@ -41,6 +41,10 @@ use app::{
 use bluetooth::{device_context::DeviceContext, discovery::DeviceDiscovery};
 use commands::{
     app_errors::take_pending_app_errors,
+    built_in::{
+        get_built_in_workout, list_built_in_workouts, plan_built_in_workout, save_built_in_workout,
+        select_built_in_workout, set_planned_workout_length, set_workout_length,
+    },
     device::{
         connect_to_device, connect_to_heart_rate_monitor, disconnect_from_device,
         disconnect_from_heart_rate_monitor, get_bluetooth_status, get_devices, get_devices_in_use,
@@ -269,6 +273,13 @@ pub(crate) fn build_app<R: Runtime>(
             rename_workout,
             select_workout,
             delete_workout,
+            list_built_in_workouts,
+            get_built_in_workout,
+            select_built_in_workout,
+            save_built_in_workout,
+            plan_built_in_workout,
+            set_workout_length,
+            set_planned_workout_length,
             plan_workout,
             list_planned_workouts,
             reschedule_planned_workout,

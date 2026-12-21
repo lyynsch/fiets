@@ -22,7 +22,13 @@ import { asWorkoutBlock } from '@/workout/workoutBlocks.models';
 import { WorkoutDetail } from '@/workout/workoutLibrary.models';
 import { BlockList } from '@/workout/WorkoutBlocks';
 import { WorkoutProfile } from '@/workout/WorkoutProfile';
-import { useDeleteWorkout, useRenameWorkout, useWorkout } from '@/workout/useWorkoutLibrary';
+import {
+  useDeleteWorkout,
+  useRenameWorkout,
+  useSetWorkoutLength,
+  useWorkout,
+} from '@/workout/useWorkoutLibrary';
+import { DurationSlider } from './DurationSlider';
 import { WorkoutLabels } from './WorkoutLabels';
 
 interface WorkoutDrawerProps {
@@ -32,7 +38,10 @@ interface WorkoutDrawerProps {
   onClose: () => void;
 }
 
-/** A library workout's details at the side: its blocks, and ride, plan, rename or delete it. */
+/**
+ * A library workout's details at the side: its blocks, and ride, plan, rename or delete it. One
+ * made from a built-in workout can be made again at another length.
+ */
 export const WorkoutDrawer = ({ id, onPlan, onClose }: WorkoutDrawerProps) => (
   <Drawer.Root open={id !== null} onOpenChange={(e) => !e.open && onClose()} size="md">
     <Portal>
@@ -158,10 +167,30 @@ const WorkoutName = ({ id, name }: { id: number; name: string }) => {
 
 const WorkoutContent = ({ workout }: { workout: WorkoutDetail }) => {
   const blocks = useMemo(() => workout.blocks.map(asWorkoutBlock), [workout.blocks]);
+  const setLength = useSetWorkoutLength();
 
   return (
     <Stack gap={6}>
       <WorkoutLabels category={workout.category} tags={workout.tags} />
+      {workout.builtIn && (
+        <Stack gap={1}>
+          <DurationSlider
+            offered={workout.builtIn.offeredMinutes}
+            value={workout.builtIn.minutes}
+            disabled={setLength.isPending}
+            onCommit={(minutes) =>
+              setLength.mutate(
+                { id: workout.id, minutes },
+                { onError: (e) => showError('Failed to change the length', e) }
+              )
+            }
+          />
+          <Text color="fg.muted" textStyle="sm">
+            Made from a built-in workout: a new length makes it again for that time. Its plans ride
+            the new one. Editing its blocks ends this.
+          </Text>
+        </Stack>
+      )}
       <Flex gap={8}>
         <Stat.Root>
           <Stat.Label>Duration</Stat.Label>

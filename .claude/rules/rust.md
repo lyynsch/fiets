@@ -98,11 +98,15 @@ paths:
   `tests/fixtures/fiets.v1.db`. A change is a migration to the next version (hand-written, one
   transaction, a backup copy of the file first), tested from a fixture database of every older
   version (`tests/fixtures/fiets.v<N>.db`, opened in `lib.rs`'s tests). Migrations are the
-  `MIGRATIONS` in `schema.rs` (version 2: syncing). Once version 2 is released, add a
-  `fiets.v2.db` fixture before the next migration.
+  `MIGRATIONS` in `schema.rs` (version 2: syncing, released with v0.2.0, fixture
+  `fiets.v2.db`; version 3: the built-in workouts' link). Once version 3 is released, add a
+  `fiets.v3.db` fixture before the next migration.
 - A new synced table, or a new column in one, needs its entity or group in
-  `sync/tables.rs` (a migration that replaces the triggers) and its write in `sync/merge.rs`;
-  otherwise its changes stay on the device.
+  `sync/tables.rs` (with `since` its schema version, and a migration that replaces the
+  triggers) and its write in `sync/merge.rs`; otherwise its changes stay on the device. Never
+  add a column to an existing group: a device on an older release reads the group's values by
+  position and would drop them. A peer's field this version doesn't know stays in the clock,
+  so the migration that adds its column takes it from there.
 - A stored format is a frozen `mod vN` storage DTO in `codec/`, separate from the domain type:
   every field and variant has an explicit `rename` (not the Rust name, not camelCase), and
   structs use `deny_unknown_fields`. A released `vN` is never edited: the `v1`s and their

@@ -57,6 +57,9 @@ pub enum StoreError {
     WorkoutNotFound(i64),
     #[error("A workout needs a name.")]
     EmptyName,
+    /** A duration change for a workout that isn't (any more) the built-in one it came from */
+    #[error("This workout was changed since it was made from a built-in one, so its duration can't be changed any more.")]
+    NotFromRecipe(i64),
     /** Blocks the editor sent that can't be ridden as meant. The message says which. */
     #[error(transparent)]
     InvalidWorkout(#[from] WorkoutValidationError),
@@ -131,6 +134,7 @@ impl StoreError {
             | StoreError::Codec(_)
             | StoreError::WorkoutNotFound(_)
             | StoreError::EmptyName
+            | StoreError::NotFromRecipe(_)
             | StoreError::InvalidWorkout(_)
             | StoreError::InvalidTags(_)
             | StoreError::InvalidProfile(_)

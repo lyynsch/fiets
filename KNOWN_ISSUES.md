@@ -67,5 +67,11 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   once it is back. The second event is pulled in as a second plan.
 - **A plan's own workout from intervals.icu that a device removes once unused** is removed on
   every device, even where a ride still uses it: there the ride loses its workout's name.
+- **A workout made from a built-in one and edited on a device still on v0.2.0** keeps its link
+  to the built-in workout there: that version doesn't know the link, so its edit doesn't end
+  it. Changing the workout's length on an updated device then replaces the edited blocks.
+- **A built-in workout picked to ride without saving it, while a device still on v0.2.0
+  syncs**, may be removed by that device before the ride starts (it doesn't know to keep an
+  unused one a day), and the ride is then saved without its workout's name.
 - **A file deleted or edited by hand in the storage** isn't noticed: a device that misses one of
   another's changes files waits for it until that device writes its next snapshot.

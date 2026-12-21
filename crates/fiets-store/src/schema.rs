@@ -15,15 +15,16 @@ pub(crate) const APPLICATION_ID: i32 = 0x4645_5453;
 
 /**
  * The schema version the app works with, in `user_version` in the file header. `SCHEMA` (version
- * 1, released with v0.1.0) is frozen; `MIGRATIONS` take it from there, one version each.
+ * 1, released with v0.1.0) is frozen; `MIGRATIONS` take it from there, one version each (2,
+ * syncing, released with v0.2.0; 3, built-in workouts).
  */
-pub(crate) const SCHEMA_VERSION: u32 = 2;
+pub(crate) const SCHEMA_VERSION: u32 = 3;
 
 /** A migration from the version before it, run in the transaction that sets the version */
 type Migration = fn(&Transaction<'_>) -> Result<(), StoreError>;
 
 /** `MIGRATIONS[n]` takes a database from version n + 1 to n + 2 */
-const MIGRATIONS: [Migration; 1] = [to_version_2];
+const MIGRATIONS: [Migration; 2] = [to_version_2, to_version_3];
 
 /**
  * Fails unless the file is a Fiets database or a new, empty one. Changes nothing.
@@ -214,8 +215,20 @@ fn to_version_2(tx: &Transaction<'_>) -> Result<(), StoreError> {
            WHEN source_hash IS NOT NULL THEN 'file:' || source_hash
            ELSE coalesce(created_key, lower(hex(randomblob(16)))) END;",
     )?;
-    tx.execute_batch(&tables::backfill_sql())?;
-    tx.execute_batch(&tables::triggers_sql())?;
+    tx.execute_batch(&tables::backfill_sql(2))?;
+    tx.execute_batch(&tables::triggers_sql(2))?;
+    Ok(())
+}
+
+/**
+ * A workout made from a built-in one keeps which (`recipe_id`) and how long (`recipe_minutes`),
+ * so its duration can be changed again; synced as the group `recipe`. A link a peer sent while
+ * this device was at version 2 is in the clock already, and comes into the columns here.
+ */
+fn to_version_3(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute_batch(BUILT_IN_WORKOUTS_SCHEMA)?;
+    tx.execute_batch(&tables::drop_triggers_sql(tx)?)?;
+    tx.execute_batch(&tables::triggers_sql(3))?;
     Ok(())
 }
 
@@ -270,6 +283,17 @@ INSERT INTO completed_workouts_v2 (id, recording_id, run_id, workout_id, planned
 DROP TABLE completed_workouts;
 ALTER TABLE completed_workouts_v2 RENAME TO completed_workouts;
 CREATE INDEX completed_workouts_by_plan ON completed_workouts(planned_workout_id);
+";
+
+/** Version 3: never edited once released. */
+const BUILT_IN_WORKOUTS_SCHEMA: &str = "
+ALTER TABLE workouts ADD COLUMN recipe_id TEXT;         -- the built-in workout it was made from, NULL: none (or edited since)
+ALTER TABLE workouts ADD COLUMN recipe_minutes INTEGER CHECK (recipe_minutes > 0); -- the length it was made at, set with recipe_id
+UPDATE workouts SET recipe_id = json_extract(c.value, '$[0]'), recipe_minutes = json_extract(c.value, '$[1]')
+  FROM sync_clock c
+  WHERE c.entity = 'workout' AND c.field = 'recipe' AND c.row_key = workouts.sync_id
+    AND json_type(c.value, '$[0]') = 'text' AND json_type(c.value, '$[1]') = 'integer'
+    AND json_extract(c.value, '$[1]') > 0;
 ";
 
 /** Released with version 2: never edited. */
@@ -505,7 +529,9 @@ mod tests {
     fn a_newer_schema_is_refused() {
         let (_dir, _path, mut connection) = new_database();
         create_if_new(&mut connection).unwrap();
-        connection.pragma_update(None, "user_version", 3).unwrap();
+        connection
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
 
         let error = check_version(&connection).unwrap_err();
 
@@ -513,9 +539,9 @@ mod tests {
             matches!(
                 error,
                 StoreError::NewerSchema {
-                    found: 3,
+                    found,
                     supported: SCHEMA_VERSION
-                }
+                } if found == SCHEMA_VERSION + 1
             ),
             "{error}"
         );

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use fiets_workout::validation::validate_blocks;
@@ -38,6 +38,18 @@ pub struct LibraryEntry {
     /** Unix ms */
     pub imported_at: i64,
     pub labels: WorkoutLabels,
+    /** The built-in workout it was made from, while its blocks are still that one's */
+    pub recipe: Option<RecipeLink>,
+}
+
+/**
+ * Which built-in workout a workout was made from, and at what length: changing the length
+ * makes its blocks again. Its blocks changed in the editor, it is no longer the built-in one's.
+ */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecipeLink {
+    pub recipe_id: String,
+    pub minutes: u32,
 }
 
 /**
@@ -67,7 +79,7 @@ pub enum WorkoutCategory {
 
 impl WorkoutCategory {
     /** The `category` column's value, which never changes */
-    fn column(self) -> &'static str {
+    pub(crate) fn column(self) -> &'static str {
         match self {
             WorkoutCategory::Recovery => "recovery",
             WorkoutCategory::Endurance => "endurance",
@@ -105,7 +117,8 @@ pub struct LibraryWorkout {
     pub blocks: Vec<Block>,
 }
 
-const ENTRY_COLUMNS: &str = "id, name, duration_ms, imported_at, category";
+const ENTRY_COLUMNS: &str =
+    "id, name, duration_ms, imported_at, category, recipe_id, recipe_minutes";
 
 /** In an UPDATE of a workout: whether its stored blocks are the new ones (?3, in format ?2) */
 const SAME_BLOCKS: &str = "(blocks = ?3 AND format_version = ?2)";
@@ -226,8 +239,9 @@ impl WorkoutLibrary {
                 let copied = tx.execute(
                     "INSERT INTO workouts
                        (name, created_key, format_version, blocks, duration_ms, imported_at,
-                        category)
-                     SELECT name, ?2, format_version, blocks, duration_ms, ?3, category
+                        category, recipe_id, recipe_minutes)
+                     SELECT name, ?2, format_version, blocks, duration_ms, ?3, category,
+                            recipe_id, recipe_minutes
                        FROM workouts WHERE id = ?1
                      ON CONFLICT (created_key) DO NOTHING",
                     params![id.0, created_key, imported_at],
@@ -248,6 +262,72 @@ impl WorkoutLibrary {
                     )?;
                 }
                 with_tags(tx, entry)
+            })
+            .await
+    }
+
+    /**
+     * Adds a workout made from a built-in one to the library, linked to it, so its length can
+     * be changed later (`remake`). Repeating the call (a retry) can't add it twice.
+     */
+    pub async fn add_from_recipe(
+        &self,
+        workout: &Workout,
+        category: Option<WorkoutCategory>,
+        link: &RecipeLink,
+    ) -> Result<LibraryEntry, StoreError> {
+        let made = FromRecipe::of(workout, category, link)?;
+        self.database
+            .write(RetryPolicy::Interactive, move |tx| {
+                let id = insert_from_recipe(tx, &made, false)?;
+                find_entry(tx, id)
+            })
+            .await
+    }
+
+    /**
+     * Adds a workout made from a built-in one outside the library, to ride it without saving
+     * it: the ride has a workout and a name. Unused, it stays a day, so it is still there when
+     * the ride starts, then goes at the next clean-up (`remove_unused_plan_workouts`).
+     */
+    pub async fn add_unlisted_from_recipe(
+        &self,
+        workout: &Workout,
+        category: Option<WorkoutCategory>,
+        link: &RecipeLink,
+    ) -> Result<WorkoutId, StoreError> {
+        let made = FromRecipe::of(workout, category, link)?;
+        self.database
+            .write(RetryPolicy::Interactive, move |tx| {
+                crate::planned_workouts::remove_unused_plan_workouts(tx)?;
+                insert_from_recipe(tx, &made, true)
+            })
+            .await
+    }
+
+    /**
+     * Replaces the blocks of a workout made from a built-in one with the ones made at another
+     * length (`link.minutes`); its name and labels stay. Its plans ride the new blocks. One whose
+     * blocks were changed since, or that came from another built-in workout, is refused with
+     * `StoreError::NotFromRecipe`.
+     */
+    pub async fn remake(
+        &self,
+        id: WorkoutId,
+        workout: &Workout,
+        link: &RecipeLink,
+    ) -> Result<LibraryWorkout, StoreError> {
+        let (blocks, duration_ms) = encode_valid(&workout.blocks)?;
+        let link = link.clone();
+        let decoded = workout.blocks.clone();
+        self.database
+            .write(RetryPolicy::Interactive, move |tx| {
+                remake_in(tx, id, &blocks, duration_ms, &link)?;
+                let entry = find_entry(tx, id)?;
+                Ok(LibraryWorkout {
+                    entry,
+                    blocks: decoded.clone(),
+                })
             })
             .await
     }
@@ -284,6 +364,8 @@ impl WorkoutLibrary {
                              SET name = ?1, format_version = ?2, blocks = ?3, duration_ms = ?4,
                                  category = ?5,
                                  source_hash = CASE WHEN {SAME_BLOCKS} THEN source_hash END,
+                                 recipe_id = CASE WHEN {SAME_BLOCKS} THEN recipe_id END,
+                                 recipe_minutes = CASE WHEN {SAME_BLOCKS} THEN recipe_minutes END,
                                  created_key = CASE WHEN {SAME_BLOCKS} THEN created_key
                                                     ELSE coalesce(created_key, ?6) END
                              WHERE id = ?7 RETURNING {ENTRY_COLUMNS}"
@@ -345,7 +427,7 @@ impl WorkoutLibrary {
                             "SELECT {ENTRY_COLUMNS}, format_version, blocks FROM workouts WHERE id = ?1"
                         ),
                         [id.0],
-                        |row| Ok((entry_from_row(row)?, row.get(5)?, row.get::<_, String>(6)?)),
+                        |row| Ok((entry_from_row(row)?, row.get(7)?, row.get::<_, String>(8)?)),
                     )
                     .optional()?;
                 let (entry, format_version, blocks) =
@@ -506,7 +588,140 @@ fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<LibraryEntry> {
                 .and_then(WorkoutCategory::from_column),
             tags: Vec::new(),
         },
+        recipe: link_from_columns(row.get(5)?, row.get(6)?),
     })
+}
+
+/** The entry `id` with its tags, in the job's transaction */
+fn find_entry(tx: &Transaction<'_>, id: WorkoutId) -> Result<LibraryEntry, StoreError> {
+    let entry = tx
+        .query_row(
+            &format!("SELECT {ENTRY_COLUMNS} FROM workouts WHERE id = ?1"),
+            [id.0],
+            entry_from_row,
+        )
+        .optional()?
+        .ok_or(StoreError::WorkoutNotFound(id.0))?;
+    with_tags(tx, entry)
+}
+
+/** `remake`'s write, in the job's transaction: refused unless the workout is `link`'s recipe's */
+pub(crate) fn remake_in(
+    tx: &Transaction<'_>,
+    id: WorkoutId,
+    blocks: &str,
+    duration_ms: i64,
+    link: &RecipeLink,
+) -> Result<(), StoreError> {
+    let linked: Option<Option<String>> = tx
+        .query_row(
+            "SELECT recipe_id FROM workouts WHERE id = ?1",
+            [id.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match linked {
+        None => return Err(StoreError::WorkoutNotFound(id.0)),
+        Some(recipe_id) if recipe_id.as_deref() != Some(link.recipe_id.as_str()) => {
+            return Err(StoreError::NotFromRecipe(id.0))
+        }
+        Some(_) => {}
+    }
+    tx.execute(
+        "UPDATE workouts SET format_version = ?1, blocks = ?2, duration_ms = ?3, recipe_minutes = ?4
+         WHERE id = ?5",
+        params![BlocksCodec::CURRENT, blocks, duration_ms, link.minutes, id.0],
+    )?;
+    Ok(())
+}
+
+/** A link from its two columns, which are set together */
+pub(crate) fn link_from_columns(
+    recipe_id: Option<String>,
+    minutes: Option<i64>,
+) -> Option<RecipeLink> {
+    Some(RecipeLink {
+        recipe_id: recipe_id?,
+        minutes: u32::try_from(minutes?).ok()?,
+    })
+}
+
+/**
+ * Inserts a workout made from a built-in one, under a new key: in the library, or not
+ * (`plan_only`: a plan's own, or one ridden without saving it). Returns its id.
+ */
+pub(crate) fn insert_from_recipe(
+    tx: &Transaction<'_>,
+    made: &FromRecipe,
+    plan_only: bool,
+) -> Result<WorkoutId, StoreError> {
+    tx.execute(
+        "INSERT INTO workouts
+           (name, created_key, format_version, blocks, duration_ms, imported_at, category,
+            plan_only, recipe_id, recipe_minutes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT (created_key) DO NOTHING",
+        params![
+            made.name,
+            made.created_key,
+            BlocksCodec::CURRENT,
+            made.blocks,
+            made.duration_ms,
+            made.imported_at,
+            made.category,
+            plan_only,
+            made.link.recipe_id,
+            made.link.minutes,
+        ],
+    )?;
+    let id = tx.query_row(
+        "SELECT id FROM workouts WHERE created_key = ?1",
+        [&made.created_key],
+        |row| row.get(0),
+    )?;
+    Ok(WorkoutId(id))
+}
+
+/**
+ * A workout made from a built-in one, encoded for its row, with the key made before the job so
+ * a retry adds it once.
+ */
+pub(crate) struct FromRecipe {
+    pub(crate) name: String,
+    pub(crate) created_key: String,
+    pub(crate) blocks: String,
+    pub(crate) duration_ms: i64,
+    pub(crate) imported_at: i64,
+    pub(crate) category: Option<&'static str>,
+    pub(crate) link: RecipeLink,
+}
+
+impl FromRecipe {
+    /** Its blocks must pass `validate_blocks`, as the editor's do */
+    pub(crate) fn of(
+        workout: &Workout,
+        category: Option<WorkoutCategory>,
+        link: &RecipeLink,
+    ) -> Result<FromRecipe, StoreError> {
+        let (blocks, duration_ms) = encode_valid(&workout.blocks)?;
+        Ok(FromRecipe {
+            name: workout.name.clone(),
+            created_key: Uuid::new_v4().to_string(),
+            blocks,
+            duration_ms,
+            imported_at: unix_ms_now(),
+            category: category.map(WorkoutCategory::column),
+            link: link.clone(),
+        })
+    }
+}
+
+/** Blocks checked by `validate_blocks` and encoded, with their duration */
+pub(crate) fn encode_valid(blocks: &[Block]) -> Result<(String, i64), StoreError> {
+    validate_blocks(blocks)?;
+    let duration_ms =
+        i64::try_from(blocks.iter().map(Block::duration_ms).sum::<u64>()).unwrap_or(i64::MAX);
+    Ok((BlocksCodec::encode(&blocks.to_vec())?, duration_ms))
 }
 
 #[cfg(test)]
@@ -1057,12 +1272,139 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_workout_from_a_built_in_one_keeps_its_link_and_can_be_made_at_another_length() {
+        let (_dir, library) = library();
+        let link = vo2max(60);
+
+        let entry = library
+            .add_from_recipe(&minutes_long(60), Some(WorkoutCategory::Vo2Max), &link)
+            .await
+            .unwrap();
+        assert_eq!(entry.recipe, Some(link));
+        assert_eq!(entry.labels.category, Some(WorkoutCategory::Vo2Max));
+        assert_eq!(library.list().await.unwrap(), vec![entry.clone()]);
+
+        let remade = library
+            .remake(entry.id, &minutes_long(90), &vo2max(90))
+            .await
+            .unwrap();
+
+        assert_eq!(remade.blocks, minutes_long(90).blocks);
+        assert_eq!(remade.entry.duration_ms, 90 * 60_000);
+        assert_eq!(remade.entry.recipe, Some(vo2max(90)));
+        assert_eq!(remade.entry.name, entry.name);
+        assert_eq!(library.get(entry.id).await.unwrap(), remade);
+    }
+
+    #[tokio::test]
+    async fn blocks_changed_in_the_editor_are_no_longer_the_built_in_ones() {
+        let (_dir, library) = library();
+        let entry = library
+            .add_from_recipe(&minutes_long(60), None, &vo2max(60))
+            .await
+            .unwrap();
+        let labels = WorkoutLabels {
+            category: None,
+            tags: vec!["mine".into()],
+        };
+
+        let renamed = Workout {
+            name: "My VO2max".into(),
+            ..minutes_long(60)
+        };
+        let kept = library.update(entry.id, &renamed, &labels).await.unwrap();
+        assert_eq!(kept.recipe, Some(vo2max(60)), "same blocks: still linked");
+
+        let edited = library
+            .update(entry.id, &minutes_long(61), &labels)
+            .await
+            .unwrap();
+        assert_eq!(edited.recipe, None);
+        assert!(matches!(
+            library
+                .remake(entry.id, &minutes_long(90), &vo2max(90))
+                .await,
+            Err(StoreError::NotFromRecipe(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_copy_keeps_the_link_and_one_ridden_unsaved_is_not_listed() {
+        let (_dir, library) = library();
+        let entry = library
+            .add_from_recipe(&minutes_long(60), None, &vo2max(60))
+            .await
+            .unwrap();
+
+        let copy = library.copy_to_library(entry.id).await.unwrap();
+        let unlisted = library
+            .add_unlisted_from_recipe(&minutes_long(45), None, &vo2max(45))
+            .await
+            .unwrap();
+
+        assert_eq!(copy.recipe, Some(vo2max(60)));
+        assert!(!library
+            .list()
+            .await
+            .unwrap()
+            .iter()
+            .any(|e| e.id == unlisted));
+        assert_eq!(
+            library.get(unlisted).await.unwrap().entry.recipe,
+            Some(vo2max(45))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_remake_of_another_built_in_workout_or_a_gone_one_is_refused() {
+        let (_dir, library) = library();
+        let entry = library
+            .add_from_recipe(&minutes_long(60), None, &vo2max(60))
+            .await
+            .unwrap();
+        let other = RecipeLink {
+            recipe_id: "sprints".into(),
+            minutes: 45,
+        };
+
+        assert!(matches!(
+            library.remake(entry.id, &minutes_long(45), &other).await,
+            Err(StoreError::NotFromRecipe(_))
+        ));
+        assert!(matches!(
+            library
+                .remake(WorkoutId(999), &minutes_long(45), &vo2max(45))
+                .await,
+            Err(StoreError::WorkoutNotFound(999))
+        ));
+    }
+
     const SOURCE: &[u8] = b"<workout_file><name>Sweet spot</name>...</workout_file>";
 
     fn library() -> (TempDir, WorkoutLibrary) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("fiets.db"), Arc::new(|_| {}));
         (dir, store.library)
+    }
+
+    fn vo2max(minutes: u32) -> RecipeLink {
+        RecipeLink {
+            recipe_id: "vo2max".into(),
+            minutes,
+        }
+    }
+
+    /** What a built-in workout made at `minutes` stands in for here: any valid blocks */
+    fn minutes_long(minutes: u64) -> Workout {
+        Workout {
+            name: "VO2max intervals".into(),
+            blocks: vec![Block::SteadyState {
+                duration_ms: minutes * 60_000,
+                power: 1.15,
+                cadence: None,
+            }],
+        }
     }
 
     fn sweet_spot() -> Workout {

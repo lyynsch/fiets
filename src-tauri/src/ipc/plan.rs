@@ -1,6 +1,7 @@
 use fiets_store::planned_workouts::PlannedWorkout;
 use serde::Serialize;
 
+use super::built_in::BuiltInLinkDto;
 use super::history::CompletedWorkoutSummary;
 
 /**
@@ -19,6 +20,8 @@ pub struct PlannedWorkoutDto {
     pub workout_name: Option<String>,
     /** False for the plan's own copy of an intervals.icu workout, and once it is deleted */
     pub workout_in_library: bool,
+    /** The built-in workout its workout was made from, its length changeable; null: none */
+    pub workout_built_in: Option<BuiltInLinkDto>,
     pub note: Option<String>,
     /** Unix ms */
     pub created_at: i64,
@@ -36,6 +39,7 @@ impl From<PlannedWorkout> for PlannedWorkoutDto {
             workout_id: plan.workout_id.map(|id| id.0),
             workout_name: plan.workout_name,
             workout_in_library: plan.workout_in_library,
+            workout_built_in: BuiltInLinkDto::of(plan.workout_recipe),
             note: plan.note,
             created_at: plan.created_at,
             intervals_event_id: plan.intervals_event_id,
@@ -65,6 +69,7 @@ mod tests {
             workout_id: Some(WorkoutId(3)),
             workout_name: Some("Sweet spot".into()),
             workout_in_library: true,
+            workout_recipe: None,
             note: Some("easy legs".into()),
             created_at: 1_761_475_200_000,
             intervals_event_id: Some(42),
@@ -96,6 +101,7 @@ mod tests {
                 "workoutId": 3,
                 "workoutName": "Sweet spot",
                 "workoutInLibrary": true,
+                "workoutBuiltIn": null,
                 "note": "easy legs",
                 "createdAt": 1_761_475_200_000_i64,
                 "intervalsEventId": 42,
@@ -113,6 +119,7 @@ mod tests {
             workout_id: None,
             workout_name: None,
             workout_in_library: false,
+            workout_recipe: None,
             note: None,
             created_at: 0,
             intervals_event_id: None,

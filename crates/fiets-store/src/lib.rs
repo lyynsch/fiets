@@ -117,6 +117,11 @@ mod tests {
 
     /** A database at schema version 1 with a profile, a workout and a completed workout */
     const V1_DATABASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fiets.v1.db");
+    /**
+     * Version 2, released with v0.2.0: the version 1 one migrated, plus a workout made in the
+     * editor (endurance, tagged "short") planned with the note "Easy day"
+     */
+    const V2_DATABASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fiets.v2.db");
 
     #[tokio::test]
     async fn opens_a_new_database_at_the_schema_version() {
@@ -145,7 +150,10 @@ mod tests {
 
         let store = Store::open(path, Arc::new(|_| {}));
 
-        assert_eq!(store.schema_version().await.unwrap(), 2);
+        assert_eq!(
+            store.schema_version().await.unwrap(),
+            schema::SCHEMA_VERSION
+        );
         assert_eq!(store.history.list().await.unwrap().len(), 1);
     }
 
@@ -192,7 +200,10 @@ mod tests {
 
         let store = Store::open(path, Arc::new(|_| {}));
 
-        assert_eq!(store.schema_version().await.unwrap(), 2);
+        assert_eq!(
+            store.schema_version().await.unwrap(),
+            schema::SCHEMA_VERSION
+        );
         let backups: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -210,7 +221,10 @@ mod tests {
 
         let store = Store::open(path, Arc::new(|_| {}));
 
-        assert_eq!(store.schema_version().await.unwrap(), 2);
+        assert_eq!(
+            store.schema_version().await.unwrap(),
+            schema::SCHEMA_VERSION
+        );
         let backups: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -279,6 +293,87 @@ mod tests {
             store.last_devices.get().await.unwrap(),
             last_devices::RememberedDevices::default()
         );
+    }
+
+    #[tokio::test]
+    async fn a_version_2_database_is_migrated_with_a_copy_and_takes_the_links_its_peers_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fiets.db");
+        std::fs::copy(V2_DATABASE, &path).unwrap();
+        // A peer at version 3 sent a link while this device was at version 2: in the clock only
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO sync_clock (entity, row_key, field, value, version, site_id, db_version)
+                 SELECT 'workout', sync_id, 'recipe', '[\"vo2max\",60]', 1, 'peer', 0
+                 FROM workouts WHERE name = 'Made in the editor';",
+            )
+            .unwrap();
+
+        let store = Store::open(path, Arc::new(|_| {}));
+
+        assert_eq!(
+            store.schema_version().await.unwrap(),
+            schema::SCHEMA_VERSION
+        );
+        let backups = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().starts_with("fiets.db.v2-backup-")
+            })
+            .count();
+        assert_eq!(backups, 1);
+        let workouts = store.library.list().await.unwrap();
+        assert_eq!(workouts.len(), 2);
+        let made = workouts
+            .iter()
+            .find(|w| w.name == "Made in the editor")
+            .unwrap();
+        let link = workout_library::RecipeLink {
+            recipe_id: "vo2max".into(),
+            minutes: 60,
+        };
+        assert_eq!(made.recipe, Some(link));
+        assert!(workouts
+            .iter()
+            .any(|w| w.name == "Sweet spot" && w.recipe.is_none()));
+        let plans = store.plans.list(0, i64::MAX).await.unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].note.as_deref(), Some("Easy day"));
+        assert_eq!(store.history.list().await.unwrap().len(), 1);
+
+        // The new triggers record a link change, the old ones still the rest
+        let before = store.sync.changes_since(0).await.unwrap().up_to;
+        store
+            .library
+            .remake(
+                made.id,
+                &fiets_workout::workout_parser::Workout {
+                    name: made.name.clone(),
+                    blocks: vec![fiets_workout::workout_parser::Block::SteadyState {
+                        duration_ms: 90 * 60_000,
+                        power: 1.1,
+                        cadence: None,
+                    }],
+                },
+                &workout_library::RecipeLink {
+                    recipe_id: "vo2max".into(),
+                    minutes: 90,
+                },
+            )
+            .await
+            .unwrap();
+        let fields: std::collections::BTreeSet<_> = store
+            .sync
+            .changes_since(before)
+            .await
+            .unwrap()
+            .changes
+            .into_iter()
+            .map(|c| c.field)
+            .collect();
+        assert_eq!(fields, ["blocks", "recipe"].map(String::from).into());
     }
 
     #[tokio::test]

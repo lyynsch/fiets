@@ -10,6 +10,9 @@ change lifts a limitation, remove its entry in the same commit.
   targets (free ride, a pause) it is released to a flat road in simulation mode, or else to its
   lowest resistance level, or else to its minimum power. There is no slope simulation, no
   resistance-level workout and no virtual shifting.
+- **Sprints in the built-in workouts are power targets.** A trainer in ERG mode takes a few
+  seconds to reach 200 % of FTP, so a 10 to 20 s sprint is mostly that climb. There is no
+  free-sprint block (resistance released, ridden all out) yet.
 - **Cadence targets are only shown.** The rider sees them; the trainer never gets them.
 - **Bluetooth FTMS and the Heart Rate Service only.** No ANT+, no proprietary trainer
   protocols, no separate power meter or cadence sensor (Cycling Power and Cycling Speed and

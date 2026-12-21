@@ -1,4 +1,5 @@
 import { CompletedWorkoutSummary } from '@/history/history.models';
+import type { BuiltInLink } from '@/library/builtIn.models';
 
 /** `PlannedWorkoutDto` in src-tauri/src/ipc/plan.rs: a plan with the rides ridden for it */
 export interface PlannedWorkout {
@@ -11,6 +12,8 @@ export interface PlannedWorkout {
   workoutName: string | null;
   /** False for the plan's own copy of an intervals.icu workout, and once it is deleted */
   workoutInLibrary: boolean;
+  /** The built-in workout its workout was made from, its length changeable; null: none */
+  workoutBuiltIn: BuiltInLink | null;
   note: string | null;
   /** Unix ms */
   createdAt: number;

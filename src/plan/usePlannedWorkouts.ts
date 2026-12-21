@@ -44,6 +44,42 @@ export const usePlanWorkout = () =>
       invoke<PlannedWorkout>('plan_workout', { workoutId, plannedFor, note: note || null })
   );
 
+/** Plans a built-in workout at a length, as the plan's own (`plan_built_in_workout`). */
+export const usePlanBuiltInWorkout = () =>
+  usePlanMutation(
+    ({
+      builtInId,
+      minutes,
+      plannedFor,
+      note,
+    }: {
+      builtInId: string;
+      minutes: number;
+      plannedFor: number;
+      note: string;
+    }) =>
+      invoke<PlannedWorkout>('plan_built_in_workout', {
+        builtInId,
+        minutes,
+        plannedFor,
+        note: note || null,
+      })
+  );
+
+/**
+ * Makes a plan's workout from a built-in one again at another length
+ * (`set_planned_workout_length`). A library workout stays; the plan gets its own.
+ */
+export const useSetPlannedWorkoutLength = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, minutes }: { id: number; minutes: number }) =>
+      invoke<PlannedWorkout>('set_planned_workout_length', { id, minutes }),
+    // The plans, and their workouts' profiles under the library's key.
+    onSettled: () => queryClient.invalidateQueries(),
+  });
+};
+
 /**
  * Shows the plan on its new day at once, so a plan dropped on another day doesn't jump back until
  * the plans are loaded again; the reload after a failure puts it back.
