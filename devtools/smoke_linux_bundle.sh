@@ -34,9 +34,9 @@ case "$(. /etc/os-release && echo "$ID")" in
   ubuntu|debian)
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
-    apt-get install -y -qq xvfb xauth libgl1-mesa-dri libegl1 libgbm1 libgtk-3-0t64 dbus-x11 \
+    apt-get install -y -qq xvfb xauth libgl1-mesa-dri libegl1 libgles2 libgbm1 libgtk-3-0t64 dbus-x11 \
       procps >/dev/null 2>&1 \
-      || apt-get install -y -qq xvfb xauth libgl1-mesa-dri libegl1 libgbm1 libgtk-3-0 dbus-x11 \
+      || apt-get install -y -qq xvfb xauth libgl1-mesa-dri libegl1 libgles2 libgbm1 libgtk-3-0 dbus-x11 \
         procps >/dev/null ;;
   arch)
     pacman -Syu --noconfirm -q xorg-server-xvfb xorg-xauth mesa gtk3 procps-ng >/dev/null ;;
