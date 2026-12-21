@@ -65,15 +65,17 @@ jobs:
           FIETS_INTERVALS_CLIENT_ID: ${{ secrets.FIETS_INTERVALS_CLIENT_ID }}
           FIETS_GOOGLE_CLIENT_ID: ${{ secrets.FIETS_GOOGLE_CLIENT_ID }}
           FIETS_GOOGLE_CLIENT_SECRET: ${{ secrets.FIETS_GOOGLE_CLIENT_SECRET }}
-      # The AppImage bundles Ubuntu 22.04's libwayland-*, which a newer Mesa's EGL can't use
-      # (WebKit aborts: "Could not create default EGL display: EGL_BAD_PARAMETER", seen on
-      # Fedora 44). Every desktop has its own, so the AppImage leaves them out.
-      - name: Leave the Wayland libraries out of the AppImage
+      # The AppImage bundles Ubuntu 22.04's libwayland-client, -egl and -cursor, which a newer
+      # Mesa's EGL can't use (WebKit aborts: "Could not create default EGL display:
+      # EGL_BAD_PARAMETER", seen on Fedora 44). Every desktop has its own, so the AppImage leaves
+      # them out. libwayland-server stays: the app itself links it, and a system without a
+      # Wayland compositor may not have it.
+      - name: Leave the Wayland client libraries out of the AppImage
         working-directory: target/release/bundle/appimage
         run: |
           app=$(ls *.AppImage)
           ./"$app" --appimage-extract >/dev/null
-          rm squashfs-root/usr/lib/libwayland-*
+          rm squashfs-root/usr/lib/libwayland-{client,egl,cursor}.so.*
           curl -fsSL -o appimagetool \
             https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
           echo "46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1  appimagetool" | sha256sum -c
@@ -81,10 +83,12 @@ jobs:
           rm "$app"
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool --no-appstream squashfs-root "$app"
           rm -rf squashfs-root appimagetool
-          if ./"$app" --appimage-extract 'usr/lib/libwayland-*' >/dev/null && ls squashfs-root/usr/lib/libwayland-* 2>/dev/null; then
-            echo "::error::the AppImage still bundles libwayland"
+          ./"$app" --appimage-extract 'usr/lib/libwayland-*' >/dev/null
+          if ls squashfs-root/usr/lib/libwayland-{client,egl,cursor}.so.* 2>/dev/null; then
+            echo "::error::the AppImage still bundles libwayland's client libraries"
             exit 1
           fi
+          rm -rf squashfs-root
       # Each bundle has to start on current distributions before it reaches the release.
       - name: Start the bundles on current distributions
         run: |
