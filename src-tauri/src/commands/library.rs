@@ -4,7 +4,7 @@ use std::path::Path;
 use fiets_store::user_profiles::UserProfiles;
 use fiets_store::workout_library::{WorkoutId, WorkoutLabels, WorkoutLibrary};
 use fiets_workout::workout_file::WorkoutFileError;
-use fiets_workout::workout_parser::{Block, Workout};
+use fiets_workout::workout_parser::{Block, Cue, Workout};
 use percent_encoding::percent_decode_str;
 use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_fs::{FilePath, FsExt};
@@ -13,7 +13,7 @@ use crate::{
     app::{error::AppResult, intervals::IntervalsService, session},
     ipc::{
         library::{SelectedWorkout, WorkoutCategoryDto, WorkoutDetail, WorkoutSummary},
-        workout::BlockDto,
+        workout::{BlockDto, CueDto},
     },
     ride::workout::WorkoutState,
 };
@@ -47,17 +47,19 @@ pub async fn import_workout<R: Runtime>(
  * Adds a workout made in the editor. Its name mustn't be empty, its blocks must be ridable as
  * meant (a duration each, powers from 0 to 1000 % of FTP, cadences from 20 to 200 rpm, repeat
  * groups with blocks and none inside another), and it has up to 20 tags of up to 30 characters.
+ * Each cue needs a message of up to 500 characters; one its block doesn't hold is dropped.
  */
 #[tauri::command(async)]
 pub async fn create_workout(
     name: String,
     blocks: Vec<BlockDto>,
+    cues: Vec<CueDto>,
     category: Option<WorkoutCategoryDto>,
     tags: Vec<String>,
     library: State<'_, WorkoutLibrary>,
 ) -> AppResult<WorkoutSummary> {
     let entry = library
-        .create(&workout(name, blocks), &labels(category, tags))
+        .create(&workout(name, blocks, cues), &labels(category, tags))
         .await?;
     Ok(entry.into())
 }
@@ -77,16 +79,21 @@ pub async fn copy_workout_to_library(
 }
 
 /**
- * Replaces a library workout's name, blocks, category and tags, under the same rules as
+ * Replaces a library workout's name, blocks, cues, category and tags, under the same rules as
  * `create_workout`. A selected or running workout goes on as it was; its plans ride the new
  * blocks. An imported workout whose blocks change is no longer its file's, so importing the
  * file again adds a new copy.
  */
 #[tauri::command(async)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri passes each part of the workout and each managed state as its own argument"
+)]
 pub async fn update_workout(
     id: i64,
     name: String,
     blocks: Vec<BlockDto>,
+    cues: Vec<CueDto>,
     category: Option<WorkoutCategoryDto>,
     tags: Vec<String>,
     library: State<'_, WorkoutLibrary>,
@@ -95,7 +102,7 @@ pub async fn update_workout(
     let entry = library
         .update(
             WorkoutId(id),
-            &workout(name, blocks),
+            &workout(name, blocks, cues),
             &labels(category, tags),
         )
         .await?;
@@ -167,10 +174,11 @@ fn labels(category: Option<WorkoutCategoryDto>, tags: Vec<String>) -> WorkoutLab
     }
 }
 
-fn workout(name: String, blocks: Vec<BlockDto>) -> Workout {
+fn workout(name: String, blocks: Vec<BlockDto>, cues: Vec<CueDto>) -> Workout {
     Workout {
         name,
         blocks: blocks.into_iter().map(Block::from).collect(),
+        cues: cues.into_iter().map(Cue::from).collect(),
     }
 }
 

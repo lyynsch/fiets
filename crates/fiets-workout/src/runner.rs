@@ -79,6 +79,8 @@ pub struct WorkoutStatus {
     pub target: Option<Target>,
     /** rpm, the segment's cadence target; None while paused, once ended, or for none */
     pub cadence: Option<u16>,
+    /** The cue shown now; None while paused, once ended, or for none */
+    pub cue: Option<String>,
     /** W, the FTP the plan was made for */
     pub ftp: u16,
     pub intensity: Intensity,
@@ -143,6 +145,7 @@ impl WorkoutHandle {
             segment: None,
             target: None,
             cadence: None,
+            cue: None,
             ftp: plan.ftp(),
             intensity: Intensity::default(),
         });
@@ -225,13 +228,14 @@ async fn run(
         let Some((index, segment)) = plan.segment_at(clock.elapsed()) else {
             break Phase::Finished;
         };
-        let (phase, target, cadence) = if clock.is_paused() {
-            (Phase::Paused, PAUSE_TARGET, None)
+        let (phase, target, cadence, cue) = if clock.is_paused() {
+            (Phase::Paused, PAUSE_TARGET, None, None)
         } else {
             (
                 Phase::Running,
                 intensity.adjust(segment.target),
                 segment.cadence,
+                plan.cue_at(clock.elapsed()).map(str::to_owned),
             )
         };
         // The writer only writes changes, and only changes are events.
@@ -247,13 +251,18 @@ async fn run(
             segment: Some(index),
             target: Some(target),
             cadence,
+            cue,
             ftp,
             intensity,
         });
 
+        // A cue appears and goes on time, like a target, not at the next progress.
+        let next_change = plan
+            .next_cue_change(clock.elapsed())
+            .map_or(segment.end, |cue| cue.min(segment.end));
         let progress = Instant::now() + PROGRESS_INTERVAL;
         let wake = clock
-            .deadline(segment.end)
+            .deadline(next_change)
             .map_or(progress, |deadline| deadline.min(progress));
         tokio::select! {
             _ = sleep_until(wake), if !clock.is_paused() => {}
@@ -292,6 +301,7 @@ async fn run(
         segment: None,
         target: Some(Target::Free),
         cadence: None,
+        cue: None,
         ftp,
         intensity,
     });
@@ -343,7 +353,10 @@ mod tests {
     use tokio::time::sleep;
 
     use super::*;
-    use crate::{testing::RecordingSink, workout_parser::Block};
+    use crate::{
+        testing::RecordingSink,
+        workout_parser::{Block, Cue, Workout},
+    };
 
     #[tokio::test(start_paused = true)]
     async fn intervals_set_targets_exactly_at_segment_boundaries() {
@@ -721,6 +734,33 @@ mod tests {
             let end = wait_for_end(&handle).await;
 
             assert_eq!(end, (Phase::Finished, secs(30)));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cue_appears_and_goes_on_time() {
+        guard(async {
+            let workout = Workout {
+                name: "W".into(),
+                blocks: vec![steady(60, 1.0)],
+                cues: vec![Cue {
+                    block: 0,
+                    offset_ms: 2_500,
+                    message: "Up!".into(),
+                    duration_ms: Some(4_000),
+                }],
+            };
+            let handle =
+                WorkoutHandle::start(WorkoutPlan::of_workout(&workout, 200), RecordingSink::new());
+            let mut status = handle.status();
+
+            let shown = status.wait_for(|s| s.cue.is_some()).await.unwrap().clone();
+            let gone = status.wait_for(|s| s.cue.is_none()).await.unwrap().clone();
+
+            assert_eq!(shown.cue.as_deref(), Some("Up!"));
+            assert_eq!(shown.elapsed, Duration::from_millis(2_500));
+            assert_eq!(gone.elapsed, Duration::from_millis(6_500));
         })
         .await;
     }

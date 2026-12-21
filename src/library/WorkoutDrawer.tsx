@@ -205,7 +205,7 @@ const WorkoutContent = ({ workout }: { workout: WorkoutDetail }) => {
       {blocks.length === 0 ? (
         <Text color="fg.muted">This workout has no blocks.</Text>
       ) : (
-        <BlockList blocks={blocks} />
+        <BlockList blocks={blocks} cues={workout.cues} />
       )}
     </Stack>
   );

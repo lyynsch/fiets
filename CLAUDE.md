@@ -170,7 +170,8 @@ src-tauri/src/
                    (BluetoothDevice, DevicesInUse, ReconnectStatusDto, DeviceKindDto (also an argument),
                    BluetoothStatusDto), ride.rs (RideData,
                    HeartRateData from a Measurement), workout.rs (WorkoutProgressDto,
-                   PhaseDto, IntensityDto, BlockDto: both ways, with cadences and repeat groups), recording.rs (the live stream:
+                   PhaseDto, IntensityDto, BlockDto: both ways, with cadences and repeat groups;
+                   CueDto: both ways), recording.rs (the live stream:
                    LiveRecording, RecordingUpdate, SeriesDto with tMs and workoutMs on every
                    point), library.rs (WorkoutSummary with durationMs, category and tags, WorkoutDetail, SelectedWorkout from the
                    Selection, with the plan id), plan.rs
@@ -248,17 +249,22 @@ crates/
                    token handed back), error.rs (CloudError, is_transient); testing.rs
                    MemoryFolder (feature `testing`)
   fiets-workout/  target.rs (Target, TargetSink), WorkoutParser (a file's text -> Workout
-                   { name, blocks }; a Block has optional cadence targets, Repeat is a repeat
-                   group; rejects powers that aren't finite numbers),
+                   { name, blocks, cues }; a Block has optional cadence targets, Repeat is a repeat
+                   group; rejects powers that aren't finite numbers; a Cue: a text event's
+                   message at an offset into its top-level block, fitting_cues/cue_at),
                    workout_file.rs (read_workout_file: any format, told apart by content,
                    WorkoutFileError), erg.rs (parse_erg: .mrc in % of FTP, .erg in watts of the
-                   file's FTP or the rider's; steps and ramps), fit_workout.rs (decode_workout:
+                   file's FTP or the rider's; steps and ramps; [COURSE TEXT] as cues), fit_workout.rs (decode_workout:
                    a FIT workout file's steps, power ranges at their middle, repeat steps as
-                   repeat groups, nested ones written out; its own reader, CRC checked),
-                   validation.rs (validate_blocks: the rules for a workout from the editor),
+                   repeat groups, nested ones written out, a step's name and notes as a cue in
+                   each run; its own reader, CRC checked),
+                   validation.rs (validate_blocks/validate_cues: the rules for a workout from the editor),
                    WorkoutPlan (blocks -> target segments with their cadence at absolute
-                   offsets, repeat groups unrolled; same_targets: two workouts however written),
-                   zwo.rs (to_zwo: a workout as .zwo, which the parser reads back), recipes/
+                   offsets, repeat groups unrolled; of_workout: with its cues as CueSpans,
+                   shown for their duration or DEFAULT_CUE_MS until the next; same_targets: two
+                   workouts however written),
+                   zwo.rs (to_zwo: a workout as .zwo with its cues as textevents in the block
+                   they fall in, which the parser reads back), recipes/
                    (the built-in workouts: Recipe::make(minutes), deterministic: warm-up and
                    cool-down by share within limits, the main set's length, reps and sets
                    chosen nearest the zone's work share under its cap, endurance around it;
@@ -271,7 +277,7 @@ crates/
                    held 3 s, a gap up to 30 s bridged with a line, None for what wasn't sent),
                    runner.rs (WorkoutHandle: runner task that sets each segment's Target,
                    adjusted by the Intensity, on a TargetSink, the trainer's TargetWriter
-                   in the app; start_observed also sends each WorkoutEvent once: paused,
+                   in the app, and reports the cue shown; start_observed also sends each WorkoutEvent once: paused,
                    resumed, intensity/target changed, ended), record.rs (Measurement,
                    RecordingEvent (Started first), StampedEvent { seq, t_ms }, Recording with
                    workout_ms, WorkoutRecord, RecordBuilder: the same code during the ride
@@ -300,7 +306,9 @@ crates/
                    workouts.sync_id, sync_state, sync_clock, sync_account, sync_peers, the
                    triggers; released with v0.2.0), to_version_3 (workouts.recipe_id/
                    recipe_minutes, the link a peer sent while at version 2 taken from the
-                   clock, the triggers made anew), migrate_if_older: a VACUUM INTO copy `<db>.v<N>-backup-<ms>`, then
+                   clock, the triggers made anew), to_version_4 (workouts.cues: a workout's
+                   cues, their own sync group, the cues a peer sent while at version 2 or 3
+                   taken from the clock, the triggers made anew), migrate_if_older: a VACUUM INTO copy `<db>.v<N>-backup-<ms>`, then
                    all in one transaction; a new database runs SCHEMA and every migration;
                    planned_workouts beside completed_workouts, which link a plan; a workout's name
                    only in workouts),
@@ -322,8 +330,9 @@ crates/
                    retry.rs (RetryPolicy: Interactive, Background), error.rs (StoreError,
                    is_transient, CodecError; ErrorSink for files set aside), codec/ (Codec
                    trait; block.rs: BlocksCodec with the frozen `mod v1`, golden file in
-                   tests/fixtures/), workout_library.rs (WorkoutLibrary: import by
-                   source_hash (SHA-256 of the file), create (by a created_key UUID) and update
+                   tests/fixtures/; cues.rs: CuesCodec, the same), workout_library.rs (WorkoutLibrary: import by
+                   source_hash (SHA-256 of the file; a file imported before cues were kept takes
+                   them when imported again), create (by a created_key UUID) and update
                    from the editor, validated, each with its WorkoutLabels (category, tags in
                    workout_tags); an import whose blocks were updated is no longer its file's, so
                    importing that file again adds a copy; copy_to_library: a copy of a workout, a plan's own
@@ -383,10 +392,11 @@ src/
                    builtIn.models.ts; useBuiltInWorkouts). My workouts: the library's workouts as cards or a list (name, category, tags,
                    duration, power profile (StoredWorkoutProfile: loaded by id, as in the calendar); LibraryFilterBar: search by name, filters by category,
                    duration and tags, group by category, library.models.ts; new, import; ?workout=<id> opens one); WorkoutDrawer: a workout's
-                   blocks (ride, plan, edit, rename, delete; one from a built-in workout: its length); editor/: WorkoutEditorPage
+                   blocks and their cues (ride, plan, edit, rename, delete; one from a built-in workout: its length); editor/: WorkoutEditorPage
                    (/library/new, /library/:id/edit: name, category, tags, blocks and repeat
                    groups with duration, power in whole % of FTP and cadence, retype, delete at once,
-                   reorder by drag and drop (@dnd-kit, a handle per block) or arrows;
+                   reorder by drag and drop (@dnd-kit, a handle per block) or arrows; the cues
+                   shown and kept with their block, not edited yet;
                    WorkoutChart preview; asks before leaving unsaved), workoutEditor.models.ts
                    (drafts with keys, the backend's validation rules, duration parsing)
   device/          DevicePage: the Bluetooth status, searching while open (useDiscovery, stop/start),
@@ -400,6 +410,7 @@ src/
                    it; nothing selected goes to the calendar), by the backend's state:
                    ReadyCard (the selected workout at the
                    rider's FTP, the devices, Start), the ride screen (ride/: RideScreen with
+                   CueBanner (the cue shown now, in the header, for a workout that has cues),
                    tiles for power against target (tinted by powerDeviation), the interval and
                    the total counting down, heart rate and cadence, PauseOverlay over them
                    (Resume, Stop), IntensityBar at the bottom in 1 % steps
@@ -409,7 +420,7 @@ src/
                    library's hooks (useWorkoutLibrary, useSelectedWorkout), WorkoutProfile
                    (power over time by zone), WorkoutChart (the same with axes, in % of FTP for
                    the editor and in watts, with the ride over it, on the ride screen), BlockList (blocks
-                   and repeat groups), the live recording (useLiveRecording: snapshot +
+                   and repeat groups, with CueLines: each block's cues), the live recording (useLiveRecording: snapshot +
                    recording_update, applyUpdate in liveRecording.models.ts;
                    RecordingChart: power/target and heart rate over workout time,
                    recharts, shared with the calendar's ride details)

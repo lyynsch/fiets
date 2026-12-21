@@ -68,6 +68,7 @@ test.describe('built-in workouts', () => {
       id: saved.id,
       name: edited.name,
       blocks: edited.blocks.slice(1),
+      cues: [],
       category: edited.category,
       tags: [],
     });

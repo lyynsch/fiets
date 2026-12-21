@@ -287,11 +287,15 @@ A workout file is parsed once when imported and stored in the library. Fiets rea
 profile's, so a later change of FTP scales them like any other workout. A workout can also be
 made or changed in the editor; its blocks are validated before they are stored (imported
 files aren't held to those rules). Blocks may sit in repeat groups and carry a cadence target,
-which the rider is shown and the trainer never gets. Selecting a workout
+which the rider is shown and the trainer never gets. Cues (a file's text events, `[COURSE
+TEXT]` or a FIT step's name and notes) are kept with the top-level block they fall in, at an
+offset into it, so they move with the block in the editor and are written back into the .zwo
+sent to intervals.icu; a ride's record doesn't keep them. Selecting a workout
 loads it; starting it builds a plan for the rider's FTP (repeat groups unrolled) and runs it
 on the trainer's target writer. The runner keeps one clock, sets each segment's target at its
 boundary (adjusted by the current intensity), reports the segment's cadence target, and
-handles pause, resume, stop and intensity changes. Pauses and
+handles pause, resume, stop and intensity changes. It also reports the cue shown: from its
+time for its duration, or 10 s, until the next. Pauses and
 resumes pressed on the trainer reach the runner the same way. The workout's progress is
 published as the latest state, so the UI follows the workout rather than its own buttons.
 
@@ -398,7 +402,7 @@ repeated.
 | Driver | `rusqlite` with SQLite compiled in | Every platform, mobile included, runs the same SQLite. An async driver would run SQLite on a thread anyway and costs many more dependencies; SQL from the frontend would spread database access through the code. |
 | Connections | One, owned by a worker thread; each call is one transaction | SQLite has a single writer anyway, and every access goes through one place. |
 | Retries | Transient errors retried by policy (short for commands, long for the recorder); a command waits a bounded time for each attempt; write jobs are idempotent | A commit that failed may still have gone through, and a command must answer even while a slow job runs. |
-| Schema | One version, created in one transaction and tracked with `user_version`; version 1 released with v0.1.0, so a change is a hand-written migration (`schema.rs`: `MIGRATIONS`, all in one transaction, a `VACUUM INTO` backup copy of the file first). Version 2 added syncing, version 3 the built-in workouts' link (a group added to a synced table says its version, so an older migration makes the same triggers as when it was released) | Riders' databases must survive an update. Small, with no dependency that dictates the Rust or rusqlite version. |
+| Schema | One version, created in one transaction and tracked with `user_version`; version 1 released with v0.1.0, so a change is a hand-written migration (`schema.rs`: `MIGRATIONS`, all in one transaction, a `VACUUM INTO` backup copy of the file first). Version 2 added syncing, version 3 the built-in workouts' link, version 4 a workout's cues (a group added to a synced table says its version, so an older migration makes the same triggers as when it was released) | Riders' databases must survive an update. Small, with no dependency that dictates the Rust or rusqlite version. |
 | Stored format | Versioned JSON beside a format version; each version frozen, with a golden file | Readable data, and old rows keep decoding. |
 | Three representations | A domain type, a storage DTO and an IPC DTO | Neither the code nor the IPC contract can change a stored format by accident. |
 | Duplicate imports | Keyed on a hash of the file's bytes | Stable across renames and format changes. |

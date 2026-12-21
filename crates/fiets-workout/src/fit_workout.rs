@@ -1,8 +1,8 @@
 //! Reads a FIT workout file, the format Garmin, Wahoo and TrainingPeaks write structured
 //! workouts in: a `workout` message with the name and a `workout_step` per step. A step lasts a
 //! time and targets a power (in % of FTP or in watts), optionally a cadence beside it; a repeat
-//! step runs the steps from an earlier one again. Field numbers and enums are the FIT SDK
-//! profile's.
+//! step runs the steps from an earlier one again. A step's name and notes are shown to the
+//! rider as it starts. Field numbers and enums are the FIT SDK profile's.
 //!
 //! Only what a workout file needs is decoded, from the messages' definitions: either byte
 //! order, developer fields skipped, compressed timestamp headers. The file's CRC is checked.
@@ -10,7 +10,7 @@
 use thiserror::Error;
 
 use crate::fit::crc;
-use crate::workout_parser::{Block, Workout};
+use crate::workout_parser::{fitting_cues, Block, Cue, Workout};
 
 static LOGGER_TARGET: &str = "FitWorkout";
 
@@ -30,12 +30,14 @@ const MESSAGE_INDEX_MASK: u64 = 0x0FFF;
 
 /** The `workout_step` fields Fiets reads */
 mod step_field {
+    pub const NAME: u8 = 0;
     pub const DURATION_TYPE: u8 = 1;
     pub const DURATION_VALUE: u8 = 2;
     pub const TARGET_TYPE: u8 = 3;
     pub const TARGET_VALUE: u8 = 4;
     pub const CUSTOM_TARGET_LOW: u8 = 5;
     pub const CUSTOM_TARGET_HIGH: u8 = 6;
+    pub const NOTES: u8 = 8;
     pub const SECONDARY_TARGET_TYPE: u8 = 19;
     pub const SECONDARY_CUSTOM_TARGET_LOW: u8 = 21;
     pub const SECONDARY_CUSTOM_TARGET_HIGH: u8 = 22;
@@ -140,9 +142,9 @@ pub fn decode_workout(
     }
     steps.sort_by_key(|&(index, _)| index);
 
-    let blocks = StepBlocks::new(rider_ftp).blocks(&steps)?;
-    log::debug!(target: &LOGGER_TARGET, "Found {} blocks in {} steps", blocks.len(), steps.len());
-    Ok(Workout { name, blocks })
+    let (blocks, cues) = StepBlocks::new(rider_ftp).blocks(&steps)?;
+    log::debug!(target: &LOGGER_TARGET, "Found {} blocks in {} steps and {} cues", blocks.len(), steps.len(), cues.len());
+    Ok(Workout { name, blocks, cues })
 }
 
 /**
@@ -151,7 +153,25 @@ pub fn decode_workout(
  */
 struct StepBlocks {
     rider_ftp: Option<u16>,
-    blocks: Vec<(u64, Block)>,
+    blocks: Vec<StepBlock>,
+}
+
+/** A block, the index of the step it starts at, and its steps' messages */
+struct StepBlock {
+    index: u64,
+    block: Block,
+    /** ms from the start of the block, and the message, in time order */
+    cues: Vec<(u64, String)>,
+}
+
+/** A step's name and notes as one message, None if it has neither */
+fn step_message(step: &Message) -> Option<String> {
+    let name = step.text(step_field::NAME).filter(|text| !text.is_empty());
+    let notes = step.text(step_field::NOTES).filter(|text| !text.is_empty());
+    match (name, notes) {
+        (Some(name), Some(notes)) => Some(format!("{name}: {notes}")),
+        (name, notes) => name.or(notes),
+    }
 }
 
 impl StepBlocks {
@@ -162,7 +182,10 @@ impl StepBlocks {
         }
     }
 
-    fn blocks(mut self, steps: &[(u64, &Message)]) -> Result<Vec<Block>, FitWorkoutError> {
+    fn blocks(
+        mut self,
+        steps: &[(u64, &Message)],
+    ) -> Result<(Vec<Block>, Vec<Cue>), FitWorkoutError> {
         for &(index, step) in steps {
             // Steps are numbered from 1 in what the rider reads.
             let number = index.saturating_add(1);
@@ -175,7 +198,12 @@ impl StepBlocks {
                         },
                     )?;
                     let block = self.block(number, duration_ms, step)?;
-                    self.blocks.push((index, block));
+                    let cues = step_message(step).map(|message| (0, message));
+                    self.blocks.push(StepBlock {
+                        index,
+                        block,
+                        cues: cues.into_iter().collect(),
+                    });
                 }
                 Some(duration::REPEAT_UNTIL_STEPS_COMPLETE) => {
                     let from = step.number(step_field::DURATION_VALUE).unwrap_or(u64::MAX);
@@ -190,7 +218,19 @@ impl StepBlocks {
                 }
             }
         }
-        Ok(self.blocks.into_iter().map(|(_, block)| block).collect())
+        let mut blocks = Vec::with_capacity(self.blocks.len());
+        let mut cues = vec![];
+        for (position, step_block) in self.blocks.into_iter().enumerate() {
+            cues.extend(step_block.cues.into_iter().map(|(offset_ms, message)| Cue {
+                block: position,
+                offset_ms,
+                message,
+                duration_ms: None,
+            }));
+            blocks.push(step_block.block);
+        }
+        let cues = fitting_cues(&blocks, cues);
+        Ok((blocks, cues))
     }
 
     /** A timed step: a steady power, or a free ride for an open or cadence target */
@@ -285,7 +325,7 @@ impl StepBlocks {
         let start = self
             .blocks
             .iter()
-            .position(|&(block_index, _)| block_index >= from)
+            .position(|block| block.index >= from)
             .filter(|_| from < index)
             .ok_or_else(|| invalid.clone())?;
         let repeat = u8::try_from(count)
@@ -293,15 +333,25 @@ impl StepBlocks {
             .filter(|&count| count > 0)
             .ok_or_else(|| invalid.clone())?;
 
-        let group: Vec<(u64, Block)> = self.blocks.drain(start..).collect();
-        let first_index = group.first().map_or(from, |&(index, _)| index);
+        let group: Vec<StepBlock> = self.blocks.drain(start..).collect();
+        let first_index = group.first().map_or(from, |block| block.index);
         if repeat == 1 {
             self.blocks.extend(group);
             return Ok(());
         }
         let mut blocks = vec![];
-        for (_, block) in group {
-            match block {
+        // One run's messages, timed from the group's start
+        let mut run_cues = vec![];
+        let mut run_ms = 0u64;
+        for step_block in group {
+            run_cues.extend(
+                step_block
+                    .cues
+                    .into_iter()
+                    .map(|(offset_ms, message)| (run_ms.saturating_add(offset_ms), message)),
+            );
+            run_ms = run_ms.saturating_add(step_block.block.duration_ms());
+            match step_block.block {
                 Block::Repeat {
                     repeat: inner,
                     blocks: inner_blocks,
@@ -313,8 +363,20 @@ impl StepBlocks {
                 block => blocks.push(block),
             }
         }
-        self.blocks
-            .push((first_index, Block::Repeat { repeat, blocks }));
+        // Each run shows its messages again.
+        let cues = (0..u64::from(repeat))
+            .flat_map(|run| {
+                let shift = run.saturating_mul(run_ms);
+                run_cues.iter().map(move |(offset_ms, message)| {
+                    (offset_ms.saturating_add(shift), message.clone())
+                })
+            })
+            .collect();
+        self.blocks.push(StepBlock {
+            index: first_index,
+            block: Block::Repeat { repeat, blocks },
+            cues,
+        });
         Ok(())
     }
 }
@@ -691,6 +753,50 @@ mod tests {
                     blocks: [&on_off[..], &on_off[..], &[steady(60_000, 0.6)]].concat()
                 },
                 steady(10_000, 0.7),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_steps_name_and_notes_are_shown_as_it_starts_in_each_run() {
+        let file = workout_file(
+            None,
+            &[
+                timed(
+                    600_000,
+                    &[power(50, 50), Field::text(step_field::NAME, "Warm up")],
+                ),
+                timed(
+                    120_000,
+                    &[
+                        power(120, 120),
+                        Field::text(step_field::NAME, "On"),
+                        Field::text(step_field::NOTES, "Stay seated"),
+                    ],
+                ),
+                timed(60_000, &[power(50, 50)]),
+                repeat(1, 2),
+                timed(
+                    300_000,
+                    &[open(), Field::text(step_field::NOTES, " Spin easy ")],
+                ),
+            ],
+        );
+
+        let workout = decode_workout(&file, "x", None).unwrap();
+
+        let cues: Vec<_> = workout
+            .cues
+            .iter()
+            .map(|cue| (cue.block, cue.offset_ms, cue.message.as_str()))
+            .collect();
+        assert_eq!(
+            cues,
+            vec![
+                (0, 0, "Warm up"),
+                (1, 0, "On: Stay seated"),
+                (1, 180_000, "On: Stay seated"),
+                (2, 0, "Spin easy"),
             ]
         );
     }

@@ -19,6 +19,7 @@ import {
   rollingAverage,
   sinceTargetChange,
 } from './ride.models';
+import { CueBanner } from './CueBanner';
 import { IntensityBar } from './IntensityBar';
 import { PauseOverlay } from './PauseOverlay';
 import { IntervalTile, MetricTile, PowerTile, TotalTile } from './RideTiles';
@@ -41,10 +42,11 @@ interface RideScreenProps {
 }
 
 /**
- * What the rider sees while riding: the power against the target, the time left in the
- * interval and in the workout, heart rate and cadence, big enough to read from the bike, the
- * workout with the ride over it, and the intensity at the bottom. Pause sits at the top; Stop
- * shows only on the overlay while paused, so a workout can't be ended by a slip.
+ * What the rider sees while riding: the workout's messages (for one that has any), the power
+ * against the target, the time left in the interval and in the workout, heart rate and
+ * cadence, big enough to read from the bike, the workout with the ride over it, and the
+ * intensity at the bottom. Pause sits at the top; Stop shows only on the overlay while paused,
+ * so a workout can't be ended by a slip.
  */
 export const RideScreen = ({ progress, workout, recording }: RideScreenProps) => {
   const paused = progress.phase === 'paused';
@@ -55,6 +57,7 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
   useRideKeys({ onStep: intensity.step, onTogglePause: togglePause });
 
   const blocks = useMemo(() => workout?.blocks.map(asWorkoutBlock) ?? [], [workout]);
+  const hasCues = (workout?.cues.length ?? 0) > 0;
   const shapes = useMemo(() => profileShapes(blocks), [blocks]);
   const interval = currentInterval(shapes, progress.elapsedMs);
 
@@ -74,9 +77,21 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
   return (
     <Flex direction="column" gap={{ base: 3, lg: 4 }}>
       <Flex alignItems="center" justifyContent="space-between" gap={3} wrap="wrap" minHeight="9">
-        <Heading as="h1" size="lg" truncate minWidth={0}>
+        <Heading
+          as="h1"
+          size="lg"
+          truncate
+          minWidth={0}
+          flexShrink={hasCues ? 0 : 1}
+          maxWidth="full">
           {workout?.name ?? 'Workout'}
         </Heading>
+        {hasCues && (
+          // Between the name and Pause, on a line of its own in a narrow window
+          <Box flex="1 1 0" minWidth={{ base: 'full', md: '0' }} order={{ base: 1, md: 0 }}>
+            <CueBanner message={progress.cue} />
+          </Box>
+        )}
         {!paused && (
           <Button size="sm" variant="outline" onClick={pause}>
             <LuPause /> Pause

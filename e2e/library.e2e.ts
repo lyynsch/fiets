@@ -48,6 +48,40 @@ test.describe('library', () => {
     await expect(workoutCard(page, 'Sweet spot 2×10')).toBeVisible();
   });
 
+  test("a file's text events are its cues, shown with their blocks and kept by the editor", async ({
+    page,
+    backend,
+    fileDialog,
+  }) => {
+    fileDialog.willPick(workoutFile('cues.zwo'));
+    await page.goto('/library');
+
+    await page.getByRole('button', { name: 'Import' }).click();
+
+    const drawer = page.getByRole('dialog');
+    for (const message of ['Settle in', 'Over!', 'Last one']) {
+      await expect(drawer.getByText(message, { exact: true })).toBeVisible();
+    }
+    const [{ id }] = await backend.invoke<WorkoutSummary[]>('list_workouts');
+    expect((await backend.invoke<WorkoutDetail>('get_workout', { id })).cues).toEqual([
+      { block: 0, offsetMs: 0, message: 'Settle in', durationMs: null },
+      { block: 1, offsetMs: 0, message: 'Over!', durationMs: null },
+      { block: 1, offsetMs: 180_000, message: 'Last one', durationMs: 5_000 },
+    ]);
+
+    await page.goto(`/library/${id}/edit`);
+    await expect(page.getByText('Settle in', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Move down' }).first().click();
+    await page.getByRole('button', { name: 'Save' }).click();
+
+    await expect(page.getByRole('dialog').getByText('Over-unders with cues')).toBeVisible();
+    expect((await backend.invoke<WorkoutDetail>('get_workout', { id })).cues).toEqual([
+      { block: 0, offsetMs: 0, message: 'Over!', durationMs: null },
+      { block: 0, offsetMs: 180_000, message: 'Last one', durationMs: 5_000 },
+      { block: 1, offsetMs: 0, message: 'Settle in', durationMs: null },
+    ]);
+  });
+
   test('a file without a name is named after the file', async ({ page, fileDialog }) => {
     fileDialog.willPick(SAMPLE_WORKOUT);
     await page.goto('/library');
@@ -238,4 +272,11 @@ const createWorkout = (
   name: string,
   category: string | null,
   blocks: Record<string, unknown>[]
-) => backend.invoke<WorkoutSummary>('create_workout', { name, blocks, category, tags: [] });
+) =>
+  backend.invoke<WorkoutSummary>('create_workout', {
+    name,
+    blocks,
+    cues: [],
+    category,
+    tags: [],
+  });

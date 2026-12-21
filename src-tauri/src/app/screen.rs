@@ -225,6 +225,7 @@ mod tests {
             total_ms: 60_000,
             target_power: None,
             target_cadence: None,
+            cue: None,
             ftp: 250,
             intensity: Intensity::default(),
         }));

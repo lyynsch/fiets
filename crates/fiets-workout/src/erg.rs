@@ -2,11 +2,12 @@
 //! and `.erg` with powers in watts. Both are text: a `[COURSE HEADER]` whose last line names the
 //! columns (`MINUTES PERCENT` or `MINUTES WATTS`), then `[COURSE DATA]`, a point per line, time
 //! in minutes and power. Two points at the same time are a step, two points with different
-//! powers a ramp between them.
+//! powers a ramp between them. A `[COURSE TEXT]` section has the messages for the rider, a
+//! line each: the time in seconds, the text and how long to show it in seconds, tab-separated.
 
 use thiserror::Error;
 
-use crate::workout_parser::{Block, Workout};
+use crate::workout_parser::{cue_at, fitting_cues, Block, Cue, Workout};
 
 static LOGGER_TARGET: &str = "ErgParser";
 
@@ -74,9 +75,56 @@ pub fn parse_erg(
         .filter(|name| !name.is_empty())
         .unwrap_or(fallback_name)
         .to_owned();
+    let cues = course_text(&lines, &blocks);
 
-    log::debug!(target: &LOGGER_TARGET, "Found {} blocks in {} points", blocks.len(), points.len());
-    Ok(Workout { name, blocks })
+    log::debug!(target: &LOGGER_TARGET, "Found {} blocks in {} points and {} cues", blocks.len(), points.len(), cues.len());
+    Ok(Workout { name, blocks, cues })
+}
+
+/**
+ * The cues in `[COURSE TEXT]`, timed from the start of the workout. A line that isn't a time
+ * and a text is left out: a message is worth no failed import.
+ */
+fn course_text(lines: &[&str], blocks: &[Block]) -> Vec<Cue> {
+    let Some(start) = lines
+        .iter()
+        .position(|line| line.trim().eq_ignore_ascii_case("[COURSE TEXT]"))
+    else {
+        return vec![];
+    };
+    let cues = lines
+        .iter()
+        .skip(start + 1)
+        .map(|line| line.trim())
+        .take_while(|line| !line.starts_with('['))
+        .filter_map(|line| {
+            let (at_ms, message, duration_ms) = text_line(line)?;
+            cue_at(blocks, at_ms, message, duration_ms)
+        })
+        .collect();
+    fitting_cues(blocks, cues)
+}
+
+/**
+ * A `[COURSE TEXT]` line: seconds, the text and maybe the seconds to show it, tab-separated;
+ * without tabs, the time and the rest of the line.
+ */
+fn text_line(line: &str) -> Option<(u64, String, Option<u64>)> {
+    let seconds_ms = |text: &str| {
+        let seconds: f64 = text.trim().parse().ok()?;
+        // Finite and not negative; a huge one saturates.
+        (seconds.is_finite() && seconds >= 0.0).then(|| (seconds * 1_000.0).round() as u64)
+    };
+    let (at, rest) = line.split_once(['\t', ' '])?;
+    let at_ms = seconds_ms(at)?;
+    let (message, duration_ms) = match rest.rsplit_once('\t') {
+        Some((message, duration)) if seconds_ms(duration).is_some() => {
+            (message, seconds_ms(duration).filter(|&ms| ms > 0))
+        }
+        _ => (rest, None),
+    };
+    let message = message.trim();
+    (!message.is_empty()).then(|| (at_ms, message.to_owned(), duration_ms))
 }
 
 /**
@@ -282,14 +330,50 @@ mod tests {
                    [course data]\r\n0.00\t60\r\n\r\n2.50\t60\r\n[end course data]\r\n\
                    [COURSE TEXT]\r\n0\tGo!\t10\r\n[END COURSE TEXT]\r\n";
 
+        let workout = parse_erg(mrc, "m", None).unwrap();
+
         assert_eq!(
-            parse_erg(mrc, "m", None).unwrap().blocks,
+            workout.blocks,
             vec![Block::SteadyState {
                 duration_ms: 150_000,
                 power: 0.6,
                 cadence: None
             }]
         );
+        assert_eq!(workout.cues, vec![cue(0, 0, "Go!", Some(10_000))]);
+    }
+
+    #[test]
+    fn course_text_is_timed_from_the_start_in_the_block_it_falls_in() {
+        let mrc = format!(
+            "{MRC}[COURSE TEXT]\n\
+             1510\tSecond one, stay seated\t15\n\
+             600 Steady now\n\
+             90\tNo duration\t\n\
+             later\tNot a time\t5\n\
+             2120\tPast the end\t5\n\
+             [END COURSE TEXT]\n"
+        );
+
+        let workout = parse_erg(&mrc, "m", None).unwrap();
+
+        assert_eq!(
+            workout.cues,
+            vec![
+                cue(0, 90_000, "No duration", None),
+                cue(1, 0, "Steady now", None),
+                cue(3, 10_000, "Second one, stay seated", Some(15_000)),
+            ]
+        );
+    }
+
+    fn cue(block: usize, offset_ms: u64, message: &str, duration_ms: Option<u64>) -> Cue {
+        Cue {
+            block,
+            offset_ms,
+            message: message.into(),
+            duration_ms,
+        }
     }
 
     #[test]

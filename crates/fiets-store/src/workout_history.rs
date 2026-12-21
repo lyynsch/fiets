@@ -437,6 +437,7 @@ mod tests {
         let workout = Workout {
             name: "Sweet spot".into(),
             blocks: vec![],
+            cues: vec![],
         };
         let entry = store.library.import(b"file", &workout).await.unwrap();
         let id = completed(&store, header(Some(entry.id.0)), RecordEnd::Finished).await;
@@ -486,6 +487,7 @@ mod tests {
         let workout = Workout {
             name: "Sweet spot".into(),
             blocks: vec![],
+            cues: vec![],
         };
         let entry = store.library.import(b"file", &workout).await.unwrap();
         let plan = store.plans.plan(entry.id, 0, None).await.unwrap();

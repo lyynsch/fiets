@@ -90,6 +90,7 @@ mod kill {
                     duration_ms: 3_600_000,
                     cadence: None,
                 }],
+                cues: vec![],
             },
             ftp_w: 250,
             started_at: unix_ms(),

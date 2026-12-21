@@ -7,7 +7,6 @@ use fiets_store::workout_library::{LibraryEntry, WorkoutId, WorkoutLibrary};
 use fiets_store::user_profiles::UserProfiles;
 use fiets_workout::recorder::RecordingJournal;
 use fiets_workout::workout_file::read_workout_file;
-use fiets_workout::workout_parser::Workout;
 
 use crate::{
     app::{error::AppResult, state::Slot},
@@ -99,10 +98,7 @@ async fn select(
     let selection = Selection {
         library_id: Some(id.0),
         planned_id: planned_id.map(|id| id.0),
-        workout: Workout {
-            name: workout.entry.name,
-            blocks: workout.blocks,
-        },
+        workout: workout.workout(),
     };
     workout_state.select(selection.clone()).await?;
     Ok(selection)

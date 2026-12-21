@@ -325,6 +325,7 @@ mod tests {
                         power: 0.605,
                         cadence: None,
                     }],
+                    cues: vec![],
                 },
                 ftp_w: 250,
                 started_at: 1_761_475_200_000,

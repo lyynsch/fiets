@@ -530,6 +530,7 @@ mod tests {
             workout: Workout {
                 name: "W".into(),
                 blocks: vec![],
+                cues: vec![],
             },
             ftp_w: 250,
             started_at: STARTED_AT,

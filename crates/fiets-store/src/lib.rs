@@ -296,17 +296,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_version_2_database_is_migrated_with_a_copy_and_takes_the_links_its_peers_sent() {
+    async fn a_version_2_database_is_migrated_with_a_copy_and_takes_the_links_and_cues_its_peers_sent() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fiets.db");
         std::fs::copy(V2_DATABASE, &path).unwrap();
-        // A peer at version 3 sent a link while this device was at version 2: in the clock only
+        // Peers at versions 3 and 4 sent a link and cues while this device was at version 2: in
+        // the clock only
         rusqlite::Connection::open(&path)
             .unwrap()
             .execute_batch(
-                "INSERT INTO sync_clock (entity, row_key, field, value, version, site_id, db_version)
-                 SELECT 'workout', sync_id, 'recipe', '[\"vo2max\",60]', 1, 'peer', 0
-                 FROM workouts WHERE name = 'Made in the editor';",
+                r#"INSERT INTO sync_clock (entity, row_key, field, value, version, site_id, db_version)
+                   SELECT 'workout', sync_id, 'recipe', '["vo2max",60]', 1, 'peer', 0
+                   FROM workouts WHERE name = 'Made in the editor';
+                   INSERT INTO sync_clock (entity, row_key, field, value, version, site_id, db_version)
+                   SELECT 'workout', sync_id, 'cues',
+                          json_array(1, '[{"block":0,"offset_ms":0,"message":"Go"}]'), 1, 'peer', 0
+                   FROM workouts WHERE name = 'Made in the editor';"#,
             )
             .unwrap();
 
@@ -338,6 +343,22 @@ mod tests {
         assert!(workouts
             .iter()
             .any(|w| w.name == "Sweet spot" && w.recipe.is_none()));
+        let made_with_cues = store.library.get(made.id).await.unwrap();
+        let go = fiets_workout::workout_parser::Cue {
+            block: 0,
+            offset_ms: 0,
+            message: "Go".into(),
+            duration_ms: None,
+        };
+        assert_eq!(made_with_cues.cues, vec![go.clone()]);
+        let sweet_spot = workouts.iter().find(|w| w.name == "Sweet spot").unwrap();
+        assert!(store
+            .library
+            .get(sweet_spot.id)
+            .await
+            .unwrap()
+            .cues
+            .is_empty());
         let plans = store.plans.list(0, i64::MAX).await.unwrap();
         assert_eq!(plans.len(), 1);
         assert_eq!(plans[0].note.as_deref(), Some("Easy day"));
@@ -356,6 +377,7 @@ mod tests {
                         power: 1.1,
                         cadence: None,
                     }],
+                    cues: vec![],
                 },
                 &workout_library::RecipeLink {
                     recipe_id: "vo2max".into(),
@@ -374,6 +396,34 @@ mod tests {
             .map(|c| c.field)
             .collect();
         assert_eq!(fields, ["blocks", "recipe"].map(String::from).into());
+
+        // ...and a change of the cues, and nothing else of the workout
+        let before = store.sync.changes_since(0).await.unwrap().up_to;
+        let mut workout = store.library.get(made.id).await.unwrap().workout();
+        workout.cues = vec![fiets_workout::workout_parser::Cue {
+            message: "Go now".into(),
+            ..go
+        }];
+        store
+            .library
+            .update(made.id, &workout, &made.labels)
+            .await
+            .unwrap();
+        let fields: std::collections::BTreeSet<_> = store
+            .sync
+            .changes_since(before)
+            .await
+            .unwrap()
+            .changes
+            .into_iter()
+            .map(|c| c.field)
+            .collect();
+        // (The tags are written again by any update.)
+        assert!(fields.contains("cues"), "{fields:?}");
+        assert!(
+            !fields.contains("blocks") && !fields.contains("name"),
+            "{fields:?}"
+        );
     }
 
     #[tokio::test]

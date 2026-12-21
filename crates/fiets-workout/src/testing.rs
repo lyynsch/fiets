@@ -388,6 +388,7 @@ fn suite_events() -> Vec<StampedEvent> {
                 power_high: 0.75,
                 cadence: None,
             }],
+            cues: vec![],
         },
         ftp_w: 250,
         started_at: 1_761_475_200_000,

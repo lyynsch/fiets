@@ -16,15 +16,15 @@ pub(crate) const APPLICATION_ID: i32 = 0x4645_5453;
 /**
  * The schema version the app works with, in `user_version` in the file header. `SCHEMA` (version
  * 1, released with v0.1.0) is frozen; `MIGRATIONS` take it from there, one version each (2,
- * syncing, released with v0.2.0; 3, built-in workouts).
+ * syncing, released with v0.2.0; 3, built-in workouts; 4, cues).
  */
-pub(crate) const SCHEMA_VERSION: u32 = 3;
+pub(crate) const SCHEMA_VERSION: u32 = 4;
 
 /** A migration from the version before it, run in the transaction that sets the version */
 type Migration = fn(&Transaction<'_>) -> Result<(), StoreError>;
 
 /** `MIGRATIONS[n]` takes a database from version n + 1 to n + 2 */
-const MIGRATIONS: [Migration; 2] = [to_version_2, to_version_3];
+const MIGRATIONS: [Migration; 3] = [to_version_2, to_version_3, to_version_4];
 
 /**
  * Fails unless the file is a Fiets database or a new, empty one. Changes nothing.
@@ -232,6 +232,18 @@ fn to_version_3(tx: &Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+/**
+ * A workout keeps its cues, the messages shown to the rider during it (`cues`, versioned JSON
+ * like the blocks); synced as the group `cues`. Cues a peer sent while this device was at
+ * version 2 or 3 are in the clock already, and come into the columns here.
+ */
+fn to_version_4(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute_batch(CUES_SCHEMA)?;
+    tx.execute_batch(&tables::drop_triggers_sql(tx)?)?;
+    tx.execute_batch(&tables::triggers_sql(4))?;
+    Ok(())
+}
+
 /** Adds `column` to `table` unless it has it. The names are this file's, never a rider's. */
 fn add_missing_column(
     tx: &Transaction<'_>,
@@ -294,6 +306,16 @@ UPDATE workouts SET recipe_id = json_extract(c.value, '$[0]'), recipe_minutes = 
   WHERE c.entity = 'workout' AND c.field = 'recipe' AND c.row_key = workouts.sync_id
     AND json_type(c.value, '$[0]') = 'text' AND json_type(c.value, '$[1]') = 'integer'
     AND json_extract(c.value, '$[1]') > 0;
+";
+
+/** Version 4: never edited once released. */
+const CUES_SCHEMA: &str = "
+ALTER TABLE workouts ADD COLUMN cues_format_version INTEGER; -- set with cues
+ALTER TABLE workouts ADD COLUMN cues TEXT CHECK ((cues IS NULL) = (cues_format_version IS NULL)); -- versioned JSON: Vec<Cue>, NULL: none
+UPDATE workouts SET cues_format_version = json_extract(c.value, '$[0]'), cues = json_extract(c.value, '$[1]')
+  FROM sync_clock c
+  WHERE c.entity = 'workout' AND c.field = 'cues' AND c.row_key = workouts.sync_id
+    AND json_type(c.value, '$[0]') = 'integer' AND json_type(c.value, '$[1]') = 'text';
 ";
 
 /** Released with version 2: never edited. */

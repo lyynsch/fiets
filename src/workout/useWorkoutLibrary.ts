@@ -5,6 +5,7 @@ import { useCallback } from 'react';
 import { showError } from '@/errors';
 import { WorkoutBlock, toBlockDto } from './workoutBlocks.models';
 import {
+  Cue,
   SelectedWorkout,
   WorkoutCategory,
   WorkoutDetail,
@@ -17,13 +18,16 @@ export const WORKOUTS_KEY = ['workouts'];
 interface EditedWorkout {
   name: string;
   blocks: WorkoutBlock[];
+  /** Each in the block at its index in `blocks` */
+  cues: Cue[];
   category: WorkoutCategory | null;
   tags: string[];
 }
 
-const editedArgs = ({ name, blocks, category, tags }: EditedWorkout) => ({
+const editedArgs = ({ name, blocks, cues, category, tags }: EditedWorkout) => ({
   name,
   blocks: blocks.map(toBlockDto),
+  cues,
   category,
   tags,
 });
@@ -104,7 +108,7 @@ export const useCreateWorkout = () =>
     invoke<WorkoutSummary>('create_workout', editedArgs(workout))
   );
 
-/** Replaces a library workout's name, blocks, category and tags (`update_workout`). */
+/** Replaces a library workout's name, blocks, cues, category and tags (`update_workout`). */
 export const useUpdateWorkout = () =>
   useLibraryMutation(({ id, ...workout }: EditedWorkout & { id: number }) =>
     invoke<WorkoutSummary>('update_workout', { id, ...editedArgs(workout) })

@@ -82,6 +82,7 @@ pub(crate) fn events() -> Vec<StampedEvent> {
                 duration_ms: 60_000,
                 cadence: None,
             }],
+            cues: vec![],
         },
         ftp_w: 250,
         started_at: 1_761_475_200_000,
@@ -182,6 +183,7 @@ pub(crate) async fn library_workout(store: &Store, name: &str) -> WorkoutId {
     let workout = Workout {
         name: name.into(),
         blocks: vec![],
+        cues: vec![],
     };
     store
         .library

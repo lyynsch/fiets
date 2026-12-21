@@ -6,6 +6,7 @@
 pub(crate) mod block;
 pub(crate) mod changeset;
 pub(crate) mod completed_workout;
+pub(crate) mod cues;
 pub(crate) mod intensity;
 pub(crate) mod journal;
 pub(crate) mod unsaved_record;

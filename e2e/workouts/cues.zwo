@@ -1,0 +1,14 @@
+<workout_file>
+    <author>Fiets e2e</author>
+    <name>Over-unders with cues</name>
+    <sportType>bike</sportType>
+    <workout>
+        <SteadyState Duration="300" Power="0.60">
+            <textevent timeoffset="0" message="Settle in"/>
+        </SteadyState>
+        <IntervalsT Repeat="2" OnDuration="60" OffDuration="60" OnPower="1.10" OffPower="0.90">
+            <textevent timeoffset="0" message="Over!"/>
+            <textevent timeoffset="180" message="Last one" duration="5"/>
+        </IntervalsT>
+    </workout>
+</workout_file>

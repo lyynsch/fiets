@@ -24,6 +24,9 @@ pub(crate) mod v1 {
     }
 }
 
+/**
+ * A ride keeps the workout's name and blocks, not its cues: they were for the ride itself.
+ */
 impl TryFrom<&Workout> for v1::Workout {
     type Error = CodecError;
 
@@ -44,6 +47,7 @@ impl From<v1::Workout> for Workout {
         Workout {
             name: workout.name,
             blocks: workout.blocks.into_iter().map(Block::from).collect(),
+            cues: vec![],
         }
     }
 }

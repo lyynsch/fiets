@@ -199,6 +199,7 @@ mod tests {
         let workout = Workout {
             name: "Sweet spot".into(),
             blocks: vec![],
+            cues: vec![],
         };
         let entry = store.library.import(b"file", &workout).await.unwrap();
         let linked = header(Some(entry.id.0));

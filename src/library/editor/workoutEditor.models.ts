@@ -5,7 +5,7 @@ import {
   WorkoutStepType,
   totalDuration,
 } from '@/workout/workoutBlocks.models';
-import { WorkoutCategory } from '@/workout/workoutLibrary.models';
+import { Cue, WorkoutCategory } from '@/workout/workoutLibrary.models';
 
 /**
  * The workout as the editor changes it: each block with a `key` that stays while it moves, for
@@ -15,11 +15,16 @@ export type DraftStep = WorkoutStep & { key: string };
 export type DraftGroup = Omit<RepeatGroup, 'blocks'> & { key: string; blocks: DraftStep[] };
 export type DraftBlock = DraftStep | DraftGroup;
 
+/** A cue in the draft: in the top-level block with `blockKey`, so it moves with it */
+export type DraftCue = Omit<Cue, 'block'> & { blockKey: string };
+
 export interface WorkoutDraft {
   name: string;
   category: WorkoutCategory | null;
   tags: string[];
   blocks: DraftBlock[];
+  /** Kept as they came, with their blocks; `toCues` leaves out those of deleted blocks */
+  cues: DraftCue[];
 }
 
 /** What the backend accepts (`fiets_workout::validation`), so a save that passes here goes through */
@@ -142,6 +147,36 @@ export const toDraftBlocks = (blocks: WorkoutBlock[]): DraftBlock[] =>
       : { ...block, key: newKey() }
   );
 
+/** The draft of a stored workout's cues, each in its block of `blocks` (`toDraftBlocks`) */
+export const toDraftCues = (cues: Cue[], blocks: DraftBlock[]): DraftCue[] =>
+  cues.flatMap(({ block, ...cue }) => {
+    const blockKey = blocks[block]?.key;
+    return blockKey === undefined ? [] : [{ ...cue, blockKey }];
+  });
+
+/**
+ * The cues to save, each in its block's place now, in time order. A deleted block's cues go
+ * with it; one its block no longer holds (it was made shorter), the backend drops.
+ */
+export const toCues = ({ blocks, cues }: Pick<WorkoutDraft, 'blocks' | 'cues'>): Cue[] => {
+  const places = new Map(blocks.map((block, index) => [block.key, index]));
+  return cues
+    .flatMap(({ blockKey, offsetMs, message, durationMs }) => {
+      const block = places.get(blockKey);
+      return block === undefined ? [] : [{ block, offsetMs, message, durationMs }];
+    })
+    .sort((a, b) => a.block - b.block || a.offsetMs - b.offsetMs);
+};
+
+/** The draft's cues by their block's key, in time order */
+export const cuesByBlock = (cues: DraftCue[]): Record<string, DraftCue[]> => {
+  const byBlock: Record<string, DraftCue[]> = {};
+  for (const cue of [...cues].sort((a, b) => a.offsetMs - b.offsetMs)) {
+    (byBlock[cue.blockKey] ??= []).push(cue);
+  }
+  return byBlock;
+};
+
 /** The blocks to save, without the keys */
 export const toBlocks = (blocks: DraftBlock[]): WorkoutBlock[] =>
   blocks.map((block) =>
@@ -254,7 +289,8 @@ export const sameDraft = (a: WorkoutDraft, b: WorkoutDraft): boolean =>
   a.name.trim() === b.name.trim() &&
   a.category === b.category &&
   JSON.stringify(a.tags) === JSON.stringify(b.tags) &&
-  JSON.stringify(toBlocks(a.blocks)) === JSON.stringify(toBlocks(b.blocks));
+  JSON.stringify(toBlocks(a.blocks)) === JSON.stringify(toBlocks(b.blocks)) &&
+  JSON.stringify(toCues(a)) === JSON.stringify(toCues(b));
 
 /**
  * A duration as typed: "h:mm:ss", "m:ss", or whole minutes ("5"). Null when it can't be read.

@@ -216,10 +216,7 @@ impl Recipe {
             blocks.push(steady(after_s, fill_power, None));
         }
         blocks.push(self.cool_down(cool_down_s + extra_cool_down_s));
-        Ok(Workout {
-            name: self.name.to_string(),
-            blocks,
-        })
+        Ok(Workout::new(self.name.to_string(), blocks))
     }
 
     /** What `make(minutes)` gives, outlined */

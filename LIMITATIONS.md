@@ -44,13 +44,17 @@ change lifts a limitation, remove its entry in the same commit.
 ## Workout files
 
 - **Only steps Fiets can run are imported.** A .zwo with a block other than `SteadyState`,
-  `Ramp`, `Warmup`, `Cooldown`, `IntervalsT`, `FreeRide` and `MaxEffort` is rejected, and text
-  events are ignored. A FIT step with a power zone target (Fiets doesn't know the rider's
+  `Ramp`, `Warmup`, `Cooldown`, `IntervalsT`, `FreeRide` and `MaxEffort` is rejected. A FIT step with a power zone target (Fiets doesn't know the rider's
   zones), a heart rate, speed, grade or resistance target, or a step that lasts until the lap
   button, a distance or a heart rate makes the whole file fail with a message naming the step.
 - **An .erg without an FTP in its header is converted once.** Its watts become fractions of
   the profile's FTP at the import. Importing the same file after changing FTP finds the earlier
   import (same bytes) and keeps its fractions.
+- **Cues can't be edited.** A workout's text events are shown in the library and on the ride
+  screen, and the editor keeps them with their block (a cue past a shortened block's end goes
+  when saved), but can't add, change or remove one. A ride's record doesn't keep them either.
+- **Cues are timed to the whole second in the .zwo sent to intervals.icu.** A cue in a repeat
+  group goes in the run it falls in.
 - **No export.** The library and the rides can't be exported yet, other than a ride's upload
   to intervals.icu as a FIT file.
 
@@ -82,6 +86,9 @@ change lifts a limitation, remove its entry in the same commit.
 - **A plan's workout from intervals.icu can't be edited in Fiets.** It is the plan's own copy,
   outside the library. Copying it to the library (the plan's drawer) gives a workout that can
   be edited and planned again, but the plan keeps riding its own copy.
+- **A change to only a workout's cues on intervals.icu isn't pulled.** A planned workout whose
+  targets stay the same keeps Fiets' copy, cues included, so a text event added there doesn't
+  reach Fiets, while Fiets' cues are pushed.
 - **Notes stay in Fiets.** intervals.icu's description of a planned workout is its workout
   text, so a plan's note isn't sent.
 - **Clearing a ride's perceived effort doesn't clear its RPE on intervals.icu.** Fiets sends a
