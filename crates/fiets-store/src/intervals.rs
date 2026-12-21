@@ -439,10 +439,10 @@ impl IntervalsLinks {
     /**
      * Queues the completed workouts started since Fiets was connected that aren't queued yet.
      * Nothing while it isn't connected, and never another device's ride (its record isn't
-     * here; that device uploads it).
+     * here; that device uploads it). They are due from `now`, so a pass that queues them
+     * with its own time sends them in the same pass.
      */
-    pub async fn queue_new_rides(&self) -> Result<usize, StoreError> {
-        let now = unix_ms_now();
+    pub async fn queue_new_rides(&self, now: i64) -> Result<usize, StoreError> {
         self.database
             .write(RetryPolicy::Background, move |tx| {
                 Ok(tx.execute(
@@ -919,12 +919,12 @@ mod tests {
     async fn rides_since_connecting_are_queued_once() {
         let (_dir, store) = store();
         let before = completed(&store, header_at(1_000), RecordEnd::Finished).await;
-        assert_eq!(store.intervals.queue_new_rides().await.unwrap(), 0);
+        assert_eq!(store.intervals.queue_new_rides(unix_ms_now()).await.unwrap(), 0);
         store.intervals.connect("i1", None).await.unwrap();
         let after = completed(&store, header_at(unix_ms_now()), RecordEnd::Finished).await;
 
-        assert_eq!(store.intervals.queue_new_rides().await.unwrap(), 1);
-        assert_eq!(store.intervals.queue_new_rides().await.unwrap(), 0);
+        assert_eq!(store.intervals.queue_new_rides(unix_ms_now()).await.unwrap(), 1);
+        assert_eq!(store.intervals.queue_new_rides(unix_ms_now()).await.unwrap(), 0);
 
         let due = store
             .intervals

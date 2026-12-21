@@ -32,7 +32,7 @@ pub async fn upload_due(
     links: &IntervalsLinks,
     now: i64,
 ) -> Result<bool, SyncError> {
-    let mut changed = links.queue_new_rides().await? > 0;
+    let mut changed = links.queue_new_rides(now).await? > 0;
     for due in links.due_uploads(now, BATCH).await? {
         let record = match due.record {
             Ok(record) => record,

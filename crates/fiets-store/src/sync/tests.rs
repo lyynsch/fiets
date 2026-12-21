@@ -563,7 +563,7 @@ async fn another_athlete_from_another_device_drops_what_this_one_kept_for_the_pr
         .unwrap();
     a.intervals.set_synced(lyns.id, 10, synced()).await.unwrap();
     completed(&a, header_at(unix_ms_now()), RecordEnd::Finished).await;
-    assert_eq!(a.intervals.queue_new_rides().await.unwrap(), 1);
+    assert_eq!(a.intervals.queue_new_rides(unix_ms_now()).await.unwrap(), 1);
     send(&a, &b).await;
 
     b.intervals.connect("i2", Some("Kim")).await.unwrap();
