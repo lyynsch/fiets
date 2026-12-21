@@ -153,9 +153,14 @@ More detail:
    The APK's signing key is kept outside the repository; losing it means riders have to
    uninstall to update.
 4. Watch the run: `gh run watch $(gh run list -w release.yml -L 1 --json databaseId -q '.[0].databaseId')`.
-   - **It succeeded:** write the release notes over the generated list of pull requests: what
-     changed for riders since the last release (new features, fixes, anything they have to do,
-     such as a database migrated on first start), then publish the draft:
+   - **It succeeded:** the workflow has started each Linux bundle on current distributions
+     (`devtools/smoke_linux_bundle.sh <image> <bundle>`, which you can run on a bundle too),
+     but not on real hardware. Try the draft's files yourself first: start the AppImage (or
+     install the .rpm or .deb) on your computer, and install the APK over the last release on a
+     phone, which keeps its data only if the signing key matches. Then write the release notes
+     over the generated list of pull requests: what changed for riders since the last release
+     (new features, fixes, anything they have to do, such as a database migrated on first
+     start), and publish the draft:
      `gh release edit v<version> --notes-file <notes.md> --draft=false`.
    - **It failed:** delete the draft and the tag, here and on GitHub
      (`gh release delete v<version> --yes --cleanup-tag && git tag -d v<version>`), fix the cause
