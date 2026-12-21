@@ -1,5 +1,6 @@
 # A pushed version tag (v0.1.0) becomes a draft GitHub release with the Linux bundles and the
-# Android APK. Check the draft, then publish it by hand.
+# Android APK. When it succeeds, write the release notes and publish the draft; when it fails,
+# delete the draft and the tag, fix it and tag again (see Releasing in docs/DEVELOPMENT.md).
 #
 # Repository secrets it needs:
 #   FIETS_INTERVALS_CLIENT_ID  the intervals.icu OAuth client id, compiled in (src-tauri/build.rs)
