@@ -53,8 +53,9 @@ script in step rather than repeating the script's steps in the workflow. A pushe
 `.github/workflows/release.yml`: a draft GitHub release with the Linux bundles (.deb, .rpm,
 .AppImage) and a signed arm64 APK, built with the repository secrets
 `FIETS_INTERVALS_CLIENT_ID` (and the storages' `FIETS_*_CLIENT_ID`/`_SECRET`, optional) and `ANDROID_KEYSTORE_BASE64`/`_PASSWORD` (the APK's signing key,
-kept outside the repo; losing it means riders must uninstall to update). Watch the run: when it
-succeeds, write the release notes (what changed for riders since the last release) and publish the
+kept outside the repo; losing it means riders must uninstall to update). The workflow starts each Linux bundle in containers of current distributions
+(`devtools/smoke_linux_bundle.sh`) before uploading it. Watch the run: when it succeeds, start the
+draft's AppImage here and install its APK over the last release on a phone, then write the release notes (what changed for riders since the last release) and publish the
 draft; when it fails, delete the draft and the tag, fix the cause through a pull request and tag
 the fixed main again (see Releasing in `docs/DEVELOPMENT.md`).
 
