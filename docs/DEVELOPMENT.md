@@ -143,15 +143,24 @@ More detail:
 
 ## Releasing
 
-1. Bump `version` in `src-tauri/tauri.conf.json`, `package.json` and `src-tauri/Cargo.toml`.
-2. Tag and push: `git tag v<version> && git push origin v<version>`.
+1. Bump `version` in `src-tauri/tauri.conf.json`, `package.json` and `src-tauri/Cargo.toml`
+   (and the lock files: `npm install --package-lock-only`, `cargo check`), through a pull request.
+2. Once it is merged, tag main and push the tag: `git tag v<version> && git push origin v<version>`.
 3. `.github/workflows/release.yml` builds a draft GitHub release with the Linux bundles (.deb,
    .rpm, .AppImage) and a signed arm64 APK, using the repository secrets
    `FIETS_INTERVALS_CLIENT_ID` (and, optionally, `FIETS_GOOGLE_CLIENT_ID` and
    `FIETS_GOOGLE_CLIENT_SECRET`) and `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD`.
    The APK's signing key is kept outside the repository; losing it means riders have to
    uninstall to update.
-4. Publish the draft by hand.
+4. Watch the run: `gh run watch $(gh run list -w release.yml -L 1 --json databaseId -q '.[0].databaseId')`.
+   - **It succeeded:** write the release notes over the generated list of pull requests: what
+     changed for riders since the last release (new features, fixes, anything they have to do,
+     such as a database migrated on first start), then publish the draft:
+     `gh release edit v<version> --notes-file <notes.md> --draft=false`.
+   - **It failed:** delete the draft and the tag, here and on GitHub
+     (`gh release delete v<version> --yes --cleanup-tag && git tag -d v<version>`), fix the cause
+     through a pull request, then tag the fixed main with the same version and push it again
+     (step 2).
 
 The database schema and the stored formats of v0.1.0 are frozen: a change to them needs a
 migration or a new codec version, and the golden files in `crates/fiets-store/tests/fixtures/`
