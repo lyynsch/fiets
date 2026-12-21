@@ -13,7 +13,7 @@ use crate::error::StoreError;
 use crate::test_support::{completed, events, finished, header_at, store};
 use crate::user_profiles::{DateFormat, UserProfile, WeightUnit};
 use crate::workout_history::PerceivedEffort;
-use crate::workout_library::{WorkoutId, WorkoutLabels};
+use crate::workout_library::{RecipeLink, WorkoutId, WorkoutLabels};
 use crate::Store;
 
 // Real SQLite in a temp dir, in real time (see database.rs).
@@ -40,7 +40,15 @@ async fn a_new_database_records_its_changes_from_the_start() {
         .collect();
     assert_eq!(
         workout_fields,
-        ["", "blocks", "category", "imported_at", "name", "plan_only"]
+        [
+            "",
+            "blocks",
+            "category",
+            "imported_at",
+            "name",
+            "plan_only",
+            "recipe"
+        ]
     );
     let key = &changes.changes.first().unwrap().key;
     assert!(
@@ -670,7 +678,7 @@ async fn a_disconnected_device_loses_the_first_sync_of_the_athlete() {
             .write(crate::retry::RetryPolicy::Interactive, |tx| {
                 tx.execute_batch(&format!(
                     "DELETE FROM sync_clock; {}",
-                    super::tables::backfill_sql()
+                    super::tables::backfill_sql(crate::schema::SCHEMA_VERSION)
                 ))?;
                 Ok(())
             })
@@ -900,6 +908,46 @@ async fn the_first_device_to_sync_has_no_profile_to_choose_until_others_arrive()
     );
     a.profiles.save(&profile("Lyn", Some(260))).await.unwrap();
     assert_eq!(a.sync.profile_choice(true).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_built_in_workout_s_link_and_its_new_length_reach_the_other_device() {
+    let (_dir_a, a) = store();
+    let (_dir_b, b) = store();
+    let link = |minutes| RecipeLink {
+        recipe_id: "vo2max".into(),
+        minutes,
+    };
+    let entry = a
+        .library
+        .add_from_recipe(&workout("VO2max intervals", 1.15), None, &link(60))
+        .await
+        .unwrap();
+    send(&a, &b).await;
+    let on_b = only_workout(&b).await;
+    assert_eq!(
+        b.library.get(on_b).await.unwrap().entry.recipe,
+        Some(link(60))
+    );
+
+    later().await;
+    b.library
+        .remake(on_b, &workout("VO2max intervals", 1.1), &link(90))
+        .await
+        .unwrap();
+    send(&b, &a).await;
+    let on_a = a.library.get(entry.id).await.unwrap();
+    assert_eq!(on_a.entry.recipe, Some(link(90)));
+    assert_eq!(on_a.blocks, workout("VO2max intervals", 1.1).blocks);
+
+    later().await;
+    a.library
+        .update(entry.id, &workout("Mine now", 1.2), &labels(&[]))
+        .await
+        .unwrap();
+    send(&a, &b).await;
+    assert_eq!(b.library.get(on_b).await.unwrap().entry.recipe, None);
+    assert_same(&a, &b).await;
 }
 
 /** A's changes as one file */

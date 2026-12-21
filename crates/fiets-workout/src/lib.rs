@@ -3,6 +3,7 @@ pub mod fit;
 pub mod fit_workout;
 pub mod intensity;
 pub mod plan;
+pub mod recipes;
 pub mod record;
 pub mod recorder;
 pub mod runner;

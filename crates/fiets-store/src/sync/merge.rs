@@ -386,6 +386,21 @@ fn write_workout(
     if let Some(plan_only) = integer(fields, "plan_only") {
         changed |= set(tx, "workouts", "plan_only", &plan_only, "sync_id", &sync_id)?;
     }
+    if let Some(values) = fields.group("recipe") {
+        // Both or neither: a link without its length can't be made again.
+        let (recipe_id, minutes) = match values {
+            [Value::String(id), Value::Number(minutes)] => match minutes.as_i64() {
+                Some(minutes) if minutes > 0 => (Some(id.clone()), Some(minutes)),
+                _ => (None, None),
+            },
+            _ => (None, None),
+        };
+        changed |= tx.execute(
+            "UPDATE workouts SET recipe_id = ?1, recipe_minutes = ?2
+             WHERE sync_id = ?3 AND NOT (recipe_id IS ?1 AND recipe_minutes IS ?2)",
+            params![recipe_id, minutes, sync_id],
+        )? > 0;
+    }
     Ok(Some(if exists {
         changed_or_not(changed)
     } else {

@@ -4,6 +4,7 @@ use fiets_ftms::{
     gatt::ServiceKind,
 };
 use fiets_store::error::StoreError;
+use fiets_workout::recipes::RecipeError;
 use fiets_workout::workout_file::WorkoutFileError;
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 use thiserror::Error;
@@ -49,6 +50,9 @@ pub enum AppError {
     RideController(#[from] RideControllerError),
     #[error(transparent)]
     WorkoutFile(#[from] WorkoutFileError),
+    /** A built-in workout that isn't there, or a length it can't be made at */
+    #[error(transparent)]
+    BuiltInWorkout(#[from] RecipeError),
     #[error(transparent)]
     Workout(WorkoutError),
     /** The database failed: unavailable, or a read or write that didn't go through */
@@ -86,6 +90,7 @@ impl AppError {
             AppError::ControlPoint(_) => "controlPoint",
             AppError::RideController(_) => "rideController",
             AppError::WorkoutFile(_) => "workoutFile",
+            AppError::BuiltInWorkout(_) => "builtInWorkout",
             AppError::Workout(_) => "workout",
             AppError::Storage(_) => "storage",
             AppError::Intervals(_) => "intervals",
@@ -207,6 +212,7 @@ mod tests {
             | AppError::ControlPoint(_)
             | AppError::RideController(_)
             | AppError::WorkoutFile(_)
+            | AppError::BuiltInWorkout(_)
             | AppError::Workout(_)
             | AppError::Storage(_)
             | AppError::Intervals(_)
@@ -226,6 +232,7 @@ mod tests {
             AppError::ControlPoint(ControlPointError::Unknown("test".into())),
             AppError::RideController(RideControllerError::Timeout),
             AppError::WorkoutFile(WorkoutFileError::UnknownFormat),
+            AppError::BuiltInWorkout(RecipeError::UnknownRecipe("x".into())),
             AppError::Workout(WorkoutError::NotRunning),
             AppError::Storage(StoreError::WorkerGone),
             AppError::Intervals(IntervalsServiceError::NotConfigured),

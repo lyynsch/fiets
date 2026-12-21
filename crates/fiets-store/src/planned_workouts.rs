@@ -3,11 +3,24 @@ use std::collections::HashMap;
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 use uuid::Uuid;
 
+use crate::codec::{block::BlocksCodec, Codec};
 use crate::database::{unix_ms_now, Database};
 use crate::error::StoreError;
 use crate::retry::RetryPolicy;
 use crate::workout_history::{entry_from_row, HistoryEntry, ENTRY_COLUMNS, WITH_WORKOUT};
-use crate::workout_library::WorkoutId;
+use fiets_workout::workout_parser::Workout;
+
+use crate::workout_library::{
+    encode_valid, insert_from_recipe, link_from_columns, remake_in, FromRecipe, RecipeLink,
+    WorkoutCategory, WorkoutId,
+};
+
+/**
+ * How long a workout made from a built-in one stays while nothing uses it: one picked to ride
+ * without saving it has no plan or ride until the ride starts, and the rider may take a while
+ * on the way there.
+ */
+const UNUSED_BUILT_IN_GRACE_MS: i64 = 24 * 60 * 60 * 1000;
 
 /**
  * When the rider means to ride which library workout. A plan is done once a completed workout
@@ -37,6 +50,8 @@ pub struct PlannedWorkout {
      * workout (and once the workout is deleted)
      */
     pub workout_in_library: bool,
+    /** The built-in workout its workout was made from, while it is still that one's */
+    pub workout_recipe: Option<RecipeLink>,
     pub note: Option<String>,
     /** Unix ms */
     pub created_at: i64,
@@ -48,7 +63,7 @@ pub struct PlannedWorkout {
 
 pub(crate) const PLAN_COLUMNS: &str =
     "p.id, p.planned_for, p.workout_id, w.name, p.note, p.created_at, p.intervals_event_id,
-     COALESCE(w.plan_only = 0, 0)";
+     COALESCE(w.plan_only = 0, 0), w.recipe_id, w.recipe_minutes";
 /** A plan `p` with its library workout `w`, if it is still there */
 pub(crate) const WITH_PLAN_WORKOUT: &str = "planned_workouts p LEFT JOIN workouts w ON w.id = p.workout_id";
 
@@ -89,6 +104,115 @@ impl PlannedWorkouts {
                 // None only if nothing was inserted, now or by an earlier attempt
                 let id = id.ok_or(StoreError::WorkoutNotFound(workout_id.0))?;
                 find(tx, PlannedWorkoutId(id))
+            })
+            .await
+    }
+
+    /**
+     * Plans a workout made from a built-in one for `planned_for` (unix ms), with an optional
+     * note. The workout is the plan's own, outside the library, so changing the plan's duration
+     * changes nothing else. Repeating the call (a retry) can't plan it twice.
+     */
+    pub async fn plan_from_recipe(
+        &self,
+        workout: &Workout,
+        category: Option<WorkoutCategory>,
+        link: &RecipeLink,
+        planned_for: i64,
+        note: Option<&str>,
+    ) -> Result<PlannedWorkout, StoreError> {
+        let made = FromRecipe::of(workout, category, link)?;
+        let plan_key = Uuid::new_v4().to_string();
+        let note = clean_note(note);
+        let created_at = unix_ms_now();
+
+        self.database
+            .write(RetryPolicy::Interactive, move |tx| {
+                let workout_id = insert_from_recipe(tx, &made, true)?;
+                tx.execute(
+                    "INSERT INTO planned_workouts (plan_key, planned_for, workout_id, note, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT (plan_key) DO NOTHING",
+                    params![plan_key, planned_for, workout_id.0, note, created_at],
+                )?;
+                let id = tx.query_row(
+                    "SELECT id FROM planned_workouts WHERE plan_key = ?1",
+                    [&plan_key],
+                    |row| row.get(0),
+                )?;
+                find(tx, PlannedWorkoutId(id))
+            })
+            .await
+    }
+
+    /**
+     * Gives the plan the workout made at another length (`link.minutes`) of the built-in one
+     * its workout came from. The plan's own workout is changed; a library workout is left as it
+     * is and the plan gets its own copy at the new length, so the library and its other plans
+     * stay. A plan whose workout isn't that built-in one's is refused with
+     * `StoreError::NotFromRecipe`.
+     */
+    pub async fn remake_workout(
+        &self,
+        id: PlannedWorkoutId,
+        workout: &Workout,
+        link: &RecipeLink,
+    ) -> Result<PlannedWorkout, StoreError> {
+        let (blocks, duration_ms) = encode_valid(&workout.blocks)?;
+        // Made before the job, so a retry adds the copy once.
+        let copy_key = Uuid::new_v4().to_string();
+        let link = link.clone();
+
+        self.database
+            .write(RetryPolicy::Interactive, move |tx| {
+                let found: Option<(Option<i64>, bool)> = tx
+                    .query_row(
+                        "SELECT p.workout_id, coalesce(w.plan_only, 0)
+                         FROM planned_workouts p LEFT JOIN workouts w ON w.id = p.workout_id
+                         WHERE p.id = ?1",
+                        [id.0],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                let (workout_id, plan_only) =
+                    found.ok_or(StoreError::PlannedWorkoutNotFound(id.0))?;
+                let workout_id = workout_id.ok_or(StoreError::PlannedWorkoutDeleted(id.0))?;
+                if plan_only {
+                    remake_in(tx, WorkoutId(workout_id), &blocks, duration_ms, &link)?;
+                } else {
+                    let linked: Option<String> = tx.query_row(
+                        "SELECT recipe_id FROM workouts WHERE id = ?1",
+                        [workout_id],
+                        |row| row.get(0),
+                    )?;
+                    if linked.as_deref() != Some(link.recipe_id.as_str()) {
+                        return Err(StoreError::NotFromRecipe(workout_id));
+                    }
+                    tx.execute(
+                        "INSERT INTO workouts
+                           (name, created_key, format_version, blocks, duration_ms, imported_at,
+                            category, plan_only, recipe_id, recipe_minutes)
+                         SELECT name, ?2, ?3, ?4, ?5, ?6, category, 1, recipe_id, ?7
+                           FROM workouts WHERE id = ?1
+                         ON CONFLICT (created_key) DO NOTHING",
+                        params![
+                            workout_id,
+                            copy_key,
+                            BlocksCodec::CURRENT,
+                            blocks,
+                            duration_ms,
+                            unix_ms_now(),
+                            link.minutes
+                        ],
+                    )?;
+                    tx.execute(
+                        "UPDATE planned_workouts
+                         SET workout_id = (SELECT id FROM workouts WHERE created_key = ?1)
+                         WHERE id = ?2",
+                        params![copy_key, id.0],
+                    )?;
+                }
+                find(tx, id)
             })
             .await
     }
@@ -193,15 +317,19 @@ impl PlannedWorkouts {
 }
 
 /**
- * Removes the workouts that came with plans from intervals.icu once neither a plan nor a
- * completed workout uses them.
+ * Removes the workouts kept outside the library (a plan's own, from intervals.icu or a built-in
+ * one, or one ridden without saving it) once neither a plan nor a completed workout uses them.
+ * One made from a built-in workout stays a day (`UNUSED_BUILT_IN_GRACE_MS`) after it was made,
+ * so one selected to ride without saving is still there when the ride starts, whatever another
+ * write, or another device, removes meanwhile.
  */
 pub(crate) fn remove_unused_plan_workouts(tx: &Transaction<'_>) -> Result<(), StoreError> {
     tx.execute(
         "DELETE FROM workouts WHERE plan_only = 1
            AND NOT EXISTS (SELECT 1 FROM planned_workouts p WHERE p.workout_id = workouts.id)
-           AND NOT EXISTS (SELECT 1 FROM completed_workouts c WHERE c.workout_id = workouts.id)",
-        [],
+           AND NOT EXISTS (SELECT 1 FROM completed_workouts c WHERE c.workout_id = workouts.id)
+           AND NOT (recipe_id IS NOT NULL AND imported_at > ?1)",
+        [unix_ms_now().saturating_sub(UNUSED_BUILT_IN_GRACE_MS)],
     )?;
     Ok(())
 }
@@ -265,6 +393,7 @@ fn plan_from_row(row: &Row<'_>) -> rusqlite::Result<PlannedWorkout> {
         created_at: row.get(5)?,
         intervals_event_id: row.get(6)?,
         workout_in_library: row.get(7)?,
+        workout_recipe: link_from_columns(row.get(8)?, row.get(9)?),
         rides: vec![],
     })
 }
@@ -464,6 +593,124 @@ mod tests {
         assert_eq!(renamed.workout_name.as_deref(), Some("Over-unders"));
         assert_eq!((deleted.workout_id, deleted.workout_name), (None, None));
         assert!(!deleted.workout_in_library);
+    }
+
+    #[tokio::test]
+    async fn a_built_in_workout_is_planned_as_the_plan_s_own_and_its_length_changes_in_place() {
+        let (_dir, store) = store();
+
+        let plan = store
+            .plans
+            .plan_from_recipe(&minutes_long(60), None, &vo2max(60), 2 * DAY, Some("hard"))
+            .await
+            .unwrap();
+        assert!(!plan.workout_in_library);
+        assert_eq!(plan.workout_recipe, Some(vo2max(60)));
+        assert_eq!(plan.workout_name.as_deref(), Some("VO2max intervals"));
+        assert_eq!(plan.note.as_deref(), Some("hard"));
+        assert!(store.library.list().await.unwrap().is_empty());
+
+        let remade = store
+            .plans
+            .remake_workout(plan.id, &minutes_long(90), &vo2max(90))
+            .await
+            .unwrap();
+
+        assert_eq!(remade.workout_id, plan.workout_id, "the same, changed");
+        assert_eq!(remade.workout_recipe, Some(vo2max(90)));
+        let workout = store.library.get(remade.workout_id.unwrap()).await.unwrap();
+        assert_eq!(workout.entry.duration_ms, 90 * 60_000);
+    }
+
+    #[tokio::test]
+    async fn a_built_in_workout_picked_to_ride_unsaved_stays_a_day_while_unused() {
+        let (dir, store) = store();
+        let workout = library_workout(&store, "Sweet spot").await;
+        let unlisted = store
+            .library
+            .add_unlisted_from_recipe(&minutes_long(45), None, &vo2max(45))
+            .await
+            .unwrap();
+
+        let plan = store.plans.plan(workout, DAY, None).await.unwrap();
+        store.plans.delete(plan.id).await.unwrap();
+        assert!(
+            store.library.get(unlisted).await.is_ok(),
+            "kept while the rider may still start it"
+        );
+
+        connection(&dir)
+            .execute(
+                "UPDATE workouts SET imported_at = imported_at - ?1 WHERE id = ?2",
+                params![UNUSED_BUILT_IN_GRACE_MS + 1, unlisted.0],
+            )
+            .unwrap();
+        let plan = store.plans.plan(workout, DAY, None).await.unwrap();
+        store.plans.delete(plan.id).await.unwrap();
+        assert!(matches!(
+            store.library.get(unlisted).await,
+            Err(StoreError::WorkoutNotFound(_))
+        ));
+        assert!(store.library.get(workout).await.is_ok(), "the library's stays");
+    }
+
+    #[tokio::test]
+    async fn a_planned_library_workout_at_another_length_becomes_the_plan_s_own() {
+        let (_dir, store) = store();
+        let saved = store
+            .library
+            .add_from_recipe(&minutes_long(60), None, &vo2max(60))
+            .await
+            .unwrap();
+        let plan = store.plans.plan(saved.id, 2 * DAY, None).await.unwrap();
+
+        let remade = store
+            .plans
+            .remake_workout(plan.id, &minutes_long(45), &vo2max(45))
+            .await
+            .unwrap();
+
+        assert_ne!(remade.workout_id, Some(saved.id));
+        assert!(!remade.workout_in_library);
+        assert_eq!(remade.workout_recipe, Some(vo2max(45)));
+        let library = store.library.list().await.unwrap();
+        assert_eq!(library.len(), 1);
+        assert_eq!(library[0].recipe, Some(vo2max(60)), "the library's stays");
+        assert_eq!(library[0].duration_ms, 60 * 60_000);
+    }
+
+    #[tokio::test]
+    async fn a_plan_of_a_workout_not_made_from_a_built_in_one_keeps_its_length() {
+        let (_dir, store) = store();
+        let workout = library_workout(&store, "Sweet spot").await;
+        let plan = store.plans.plan(workout, 2 * DAY, None).await.unwrap();
+
+        assert_eq!(plan.workout_recipe, None);
+        assert!(matches!(
+            store
+                .plans
+                .remake_workout(plan.id, &minutes_long(45), &vo2max(45))
+                .await,
+            Err(StoreError::NotFromRecipe(_))
+        ));
+    }
+
+    fn vo2max(minutes: u32) -> RecipeLink {
+        RecipeLink {
+            recipe_id: "vo2max".into(),
+            minutes,
+        }
+    }
+
+    fn minutes_long(minutes: u64) -> Workout {
+        Workout {
+            name: "VO2max intervals".into(),
+            blocks: vec![fiets_workout::workout_parser::Block::SteadyState {
+                duration_ms: minutes * 60_000,
+                power: 1.15,
+                cadence: None,
+            }],
+        }
     }
 
     fn ridden_for(plan: PlannedWorkoutId, started_at: i64) -> JournalHeader {

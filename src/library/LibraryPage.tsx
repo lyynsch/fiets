@@ -11,6 +11,7 @@ import {
   SimpleGrid,
   Skeleton,
   Stack,
+  Tabs,
   Text,
 } from '@chakra-ui/react';
 import { ReactNode, useCallback, useEffect, useState } from 'react';
@@ -41,11 +42,17 @@ import {
   filterWorkouts,
   groupByCategory,
 } from './library.models';
+import { BuiltInChoice, BuiltInDrawer } from './BuiltInDrawer';
+import { BuiltInWorkouts } from './BuiltInWorkouts';
 import { WorkoutDrawer } from './WorkoutDrawer';
 import { WorkoutLabels } from './WorkoutLabels';
 
 type View = 'grid' | 'list';
 const isView = (value: string): value is View => value === 'grid' || value === 'list';
+
+/** The rider's own workouts, or the ones that come with Fiets */
+type Tab = 'mine' | 'builtIn';
+const isTab = (value: string): value is Tab => value === 'mine' || value === 'builtIn';
 
 type Grouping = 'none' | 'category';
 const isGrouping = (value: string): value is Grouping => value === 'none' || value === 'category';
@@ -56,14 +63,18 @@ const CARD_MIN_WIDTH = '15rem';
 const CARD_COLUMNS = `repeat(auto-fill, minmax(${CARD_MIN_WIDTH}, 1fr))`;
 
 /**
- * The workouts in the library, by name, as cards or a list: each one's name, category, tags,
- * duration and power profile. Search them by name, filter them by category, duration and tags,
- * or group them by category (remembered, the filters are not). Open one for its blocks, to
- * ride, plan, edit, rename or delete it; make a new one or import a workout file.
- * `/library?workout=<id>` opens that workout (where the editor returns).
+ * The library, in two tabs (the one shown remembered). The rider's workouts, by name, as cards
+ * or a list: each one's name, category, tags, duration and power profile. Search them by name,
+ * filter them by category, duration and tags, or group them by category (remembered, the
+ * filters are not). Open one for its blocks, to ride, plan, edit, rename or delete it; make a
+ * new one or import a workout file. And the workouts that come with Fiets, by zone, each made
+ * at the length picked. `/library?workout=<id>` opens that workout (where the editor returns).
  */
 export const LibraryPage = () => {
   const workouts = useWorkouts();
+  const [tab, setTab] = useStoredState<Tab>('fiets.library.tab', 'mine', isTab);
+  const [openBuiltIn, setOpenBuiltIn] = useState<string | null>(null);
+  const [planBuiltIn, setPlanBuiltIn] = useState<BuiltInChoice | null>(null);
   const [view, setView] = useStoredState<View>('fiets.library.view', 'grid', isView);
   const [grouping, setGrouping] = useStoredState<Grouping>(
     'fiets.library.grouping',
@@ -81,8 +92,9 @@ export const LibraryPage = () => {
     // Once: a reload doesn't open it again.
     if (searchParams.has('workout')) {
       setSearchParams({}, { replace: true });
+      setTab('mine');
     }
-  }, [searchParams, setSearchParams]);
+  }, [searchParams, setSearchParams, setTab]);
   const [planWorkoutId, setPlanWorkoutId] = useState<number | null>(null);
   const importWorkout = useImportWorkoutFile(
     useCallback((workout: WorkoutSummary) => setOpenId(workout.id), [])
@@ -91,6 +103,7 @@ export const LibraryPage = () => {
   const actions = (
     <HStack gap={2} wrap="wrap">
       <SegmentGroup.Root
+        hidden={tab !== 'mine'}
         value={view}
         onValueChange={(e) => e.value && isView(e.value) && setView(e.value)}>
         <SegmentGroup.Indicator />
@@ -131,7 +144,7 @@ export const LibraryPage = () => {
       );
     }
     if (workouts.data.length === 0) {
-      return <EmptyLibrary />;
+      return <EmptyLibrary onBrowse={() => setTab('builtIn')} />;
     }
     const shown = filterWorkouts(workouts.data, filters);
     const list = (items: WorkoutSummary[]) => (
@@ -171,7 +184,34 @@ export const LibraryPage = () => {
 
   return (
     <Page title="Library" actions={actions}>
-      {content()}
+      <Tabs.Root value={tab} onValueChange={(e) => isTab(e.value) && setTab(e.value)}>
+        <Tabs.List>
+          <Tabs.Trigger value="mine">My workouts</Tabs.Trigger>
+          <Tabs.Trigger value="builtIn">Fiets workouts</Tabs.Trigger>
+        </Tabs.List>
+        <Tabs.Content value="mine">{content()}</Tabs.Content>
+        <Tabs.Content value="builtIn">
+          <BuiltInWorkouts onOpen={setOpenBuiltIn} />
+        </Tabs.Content>
+      </Tabs.Root>
+      <BuiltInDrawer
+        builtInId={openBuiltIn}
+        onPlan={(choice) => {
+          setOpenBuiltIn(null);
+          setPlanBuiltIn(choice);
+        }}
+        onShowSaved={(id) => {
+          setOpenBuiltIn(null);
+          setTab('mine');
+          setOpenId(id);
+        }}
+        onClose={() => setOpenBuiltIn(null)}
+      />
+      <PlanDialog
+        day={planBuiltIn === null ? null : startOfDay(new Date())}
+        builtIn={planBuiltIn ?? undefined}
+        onClose={() => setPlanBuiltIn(null)}
+      />
       <WorkoutDrawer
         id={openId}
         onPlan={(id) => {
@@ -305,7 +345,7 @@ const NoMatches = ({ onClear }: { onClear: () => void }) => (
   </EmptyState.Root>
 );
 
-const EmptyLibrary = () => (
+const EmptyLibrary = ({ onBrowse }: { onBrowse: () => void }) => (
   <EmptyState.Root>
     <EmptyState.Content>
       <EmptyState.Indicator>
@@ -313,8 +353,12 @@ const EmptyLibrary = () => (
       </EmptyState.Indicator>
       <EmptyState.Title>No workouts yet</EmptyState.Title>
       <EmptyState.Description>
-        Make a workout with New workout, or import a workout file (.zwo, .mrc, .erg or .fit).
+        Start from one that comes with Fiets, make a workout with New workout, or import a workout
+        file (.zwo, .mrc, .erg or .fit).
       </EmptyState.Description>
+      <Button variant="outline" onClick={onBrowse}>
+        Browse Fiets workouts
+      </Button>
     </EmptyState.Content>
   </EmptyState.Root>
 );

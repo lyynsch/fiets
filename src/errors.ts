@@ -14,6 +14,7 @@ export type AppErrorKind =
   | 'controlPoint'
   | 'rideController'
   | 'workoutFile'
+  | 'builtInWorkout'
   | 'workout'
   | 'storage'
   | 'intervals'

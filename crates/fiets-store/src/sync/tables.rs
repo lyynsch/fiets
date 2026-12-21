@@ -1,6 +1,7 @@
 //! Which tables sync between devices, and the triggers that record every local change to them
-//! in `sync_clock`. Part of schema version 2: once released, never edited. A change is a
-//! migration that drops the triggers and creates new ones.
+//! in `sync_clock`. What a released schema version syncs is never edited: a group added later
+//! says the version it came with (`since`), and that version's migration drops the triggers
+//! and creates them anew, so an older migration still makes what it made when released.
 //!
 //! Each synced row is an entity (`ENTITIES`) with a key every device agrees on (a UUID, never
 //! the local integer id) and its columns in groups. A group changes as a whole: a workout's
@@ -19,6 +20,8 @@ pub(crate) struct Group {
     pub columns: &'static [&'static str],
     /** SQL giving the JSON array; `{r}` is NEW or OLD */
     pub value: &'static str,
+    /** The schema version that syncs it first */
+    pub since: u32,
 }
 
 /** A synced table */
@@ -54,6 +57,7 @@ macro_rules! single {
             name: $column,
             columns: &[$column],
             value: "",
+            since: 2,
         }
     };
 }
@@ -92,10 +96,17 @@ pub(crate) const ENTITIES: &[Entity] = &[
                 name: "blocks",
                 columns: &["format_version", "blocks", "duration_ms"],
                 value: "json_array({r}.format_version, {r}.blocks, {r}.duration_ms)",
+                since: 2,
             },
             single!("imported_at"),
             single!("category"),
             single!("plan_only"),
+            Group {
+                name: "recipe",
+                columns: &["recipe_id", "recipe_minutes"],
+                value: "",
+                since: 3,
+            },
         ],
         changed_at: "{r}.imported_at",
     },
@@ -118,6 +129,7 @@ pub(crate) const ENTITIES: &[Entity] = &[
                 name: "workout",
                 columns: &["workout_id"],
                 value: "json_array((SELECT sync_id FROM workouts WHERE id = {r}.workout_id))",
+                since: 2,
             },
             single!("note"),
             single!("created_at"),
@@ -132,6 +144,7 @@ pub(crate) const ENTITIES: &[Entity] = &[
                 ],
                 value: "json_array({r}.intervals_event_id, {r}.synced_planned_for, \
                         {r}.synced_content, {r}.synced_updated, {r}.intervals_athlete_id)",
+                since: 2,
             },
         ],
         changed_at: "{r}.created_at",
@@ -154,17 +167,20 @@ pub(crate) const ENTITIES: &[Entity] = &[
                 ],
                 value: "json_array({r}.started_at, {r}.ended_at, {r}.status, {r}.elapsed_ms, \
                         {r}.paused_ms)",
+                since: 2,
             },
             Group {
                 name: "workout",
                 columns: &["workout_id"],
                 value: "json_array((SELECT sync_id FROM workouts WHERE id = {r}.workout_id))",
+                since: 2,
             },
             Group {
                 name: "plan",
                 columns: &["planned_workout_id"],
                 value: "json_array((SELECT plan_key FROM planned_workouts \
                         WHERE id = {r}.planned_workout_id))",
+                since: 2,
             },
             single!("perceived_effort"),
         ],
@@ -179,6 +195,7 @@ pub(crate) const ENTITIES: &[Entity] = &[
             name: "athlete",
             columns: &["athlete_id", "athlete_name"],
             value: "",
+            since: 2,
         }],
         // A device that is no longer connected loses a first sync to one that is.
         changed_at: "CASE WHEN {r}.connected = 1 THEN {r}.connected_at ELSE 0 END",
@@ -214,6 +231,13 @@ impl Group {
 }
 
 impl Entity {
+    /** The groups schema `version` syncs */
+    pub(crate) fn groups_of(&self, version: u32) -> impl Iterator<Item = &Group> {
+        self.groups
+            .iter()
+            .filter(move |group| group.since <= version)
+    }
+
     pub(crate) fn key_sql(&self, r: &str) -> String {
         self.key.replace("{r}", r)
     }
@@ -251,14 +275,14 @@ const HLC: &str = "(SELECT hlc FROM sync_state)";
  * existence (field `EXISTS`) becomes odd on an insert and even on a delete. While a merge
  * writes a peer's changes (`sync_state.applying`), they record nothing.
  */
-pub(crate) fn triggers_sql() -> String {
+pub(crate) fn triggers_sql(version: u32) -> String {
     let mut sql = String::new();
     for entity in ENTITIES {
-        sql.push_str(&insert_trigger(entity));
+        sql.push_str(&insert_trigger(entity, version));
         if entity.appears_by_update() {
-            sql.push_str(&appear_trigger(entity));
+            sql.push_str(&appear_trigger(entity, version));
         }
-        for group in entity.groups {
+        for group in entity.groups_of(version) {
             sql.push_str(&update_trigger(entity, group));
         }
         sql.push_str(&delete_trigger(entity));
@@ -266,12 +290,26 @@ pub(crate) fn triggers_sql() -> String {
     sql
 }
 
+/** Drops every trigger `triggers_sql` made, whichever version's they are */
+pub(crate) fn drop_triggers_sql(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<String> {
+    let mut statement = tx.prepare(
+        "SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'sync\\_%' ESCAPE '\\'",
+    )?;
+    let names = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(names
+        .iter()
+        .map(|name| format!("DROP TRIGGER \"{name}\";\n"))
+        .collect())
+}
+
 /**
  * Records what is already there, for a database from before: each row as inserted by this
  * device, at db_version 1, each group versioned by when the row was last changed, so on a
  * first sync the device that changed it last wins. The clock starts after all of them.
  */
-pub(crate) fn backfill_sql() -> String {
+pub(crate) fn backfill_sql(version: u32) -> String {
     let mut sql = String::new();
     for entity in ENTITIES {
         let key = entity.key_sql(entity.table);
@@ -282,7 +320,7 @@ pub(crate) fn backfill_sql() -> String {
             name = entity.name,
             table = entity.table,
         ));
-        for group in entity.groups {
+        for group in entity.groups_of(version) {
             sql.push_str(&format!(
                 "INSERT INTO sync_clock (entity, row_key, field, value, version, site_id, db_version)
                  SELECT '{name}', {key}, '{field}', {value},
@@ -303,7 +341,7 @@ pub(crate) fn backfill_sql() -> String {
     sql
 }
 
-fn insert_trigger(entity: &Entity) -> String {
+fn insert_trigger(entity: &Entity, version: u32) -> String {
     format!(
         "CREATE TRIGGER sync_{table}_insert AFTER INSERT ON {table}
          WHEN {LOCAL_WRITE} AND {keyed}
@@ -311,12 +349,12 @@ fn insert_trigger(entity: &Entity) -> String {
          {body}END;\n",
         table = entity.table,
         keyed = entity.keyed_sql("NEW"),
-        body = appear_body(entity),
+        body = appear_body(entity, version),
     )
 }
 
 /** A row that becomes keyed by an update is recorded whole, as if it was inserted then */
-fn appear_trigger(entity: &Entity) -> String {
+fn appear_trigger(entity: &Entity, version: u32) -> String {
     format!(
         "CREATE TRIGGER sync_{table}_appear AFTER UPDATE ON {table}
          WHEN {LOCAL_WRITE} AND {keyed} AND NOT ({was_keyed})
@@ -325,12 +363,12 @@ fn appear_trigger(entity: &Entity) -> String {
         table = entity.table,
         keyed = entity.keyed_sql("NEW"),
         was_keyed = entity.keyed_sql("OLD"),
-        body = appear_body(entity),
+        body = appear_body(entity, version),
     )
 }
 
 /** Records the row `NEW` as existing, with all its groups */
-fn appear_body(entity: &Entity) -> String {
+fn appear_body(entity: &Entity, version: u32) -> String {
     let mut body = String::new();
     if entity.name == WORKOUT {
         // Every device knows a workout by its sync id. An imported file's is its hash, so the
@@ -354,7 +392,7 @@ fn appear_body(entity: &Entity) -> String {
              site_id = excluded.site_id, db_version = excluded.db_version;\n",
         name = entity.name,
     ));
-    for group in entity.groups {
+    for group in entity.groups_of(version) {
         body.push_str(&clock_write(entity, group, &key, "NEW"));
     }
     body

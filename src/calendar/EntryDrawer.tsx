@@ -24,9 +24,11 @@ import { RideStatsGrid } from '@/history/RideStats';
 import { useCompletedWorkout, useDeleteCompletedWorkout } from '@/history/useHistory';
 import { RideUpload } from '@/intervals/RideUpload';
 import { fromDateInput, toDateInput } from '@/plan/plan.models';
+import { DurationSlider } from '@/library/DurationSlider';
 import {
   useDeletePlannedWorkout,
   useReschedulePlannedWorkout,
+  useSetPlannedWorkoutLength,
   useSetPlannedWorkoutNote,
 } from '@/plan/usePlannedWorkouts';
 import { formatDateTime, useDateFormat } from '@/profile';
@@ -87,6 +89,7 @@ const PlanDetails = ({ entry: { plan, status }, onSelect, onClose }: PlanDetails
   const setNote = useSetPlannedWorkoutNote();
   const remove = useDeletePlannedWorkout();
   const copy = useCopyWorkoutToLibrary();
+  const setLength = useSetPlannedWorkoutLength();
   const [note, setNoteDraft] = useState(plan.note ?? '');
   /** The library's copy of the plan's own workout, once made from this drawer */
   const [copiedId, setCopiedId] = useState<number | null>(null);
@@ -171,15 +174,28 @@ const PlanDetails = ({ entry: { plan, status }, onSelect, onClose }: PlanDetails
               Save note
             </Button>
           </Field.Root>
+          {plan.workoutBuiltIn && status !== 'done' && (
+            <DurationSlider
+              offered={plan.workoutBuiltIn.offeredMinutes}
+              value={plan.workoutBuiltIn.minutes}
+              disabled={setLength.isPending}
+              onCommit={(minutes) =>
+                setLength.mutate(
+                  { id: plan.id, minutes },
+                  { onError: (e) => showError('Failed to change the length', e) }
+                )
+              }
+            />
+          )}
           {plan.workoutId !== null && !plan.workoutInLibrary && (
             <Stack gap={2} alignItems="flex-start">
               <Heading as="h3" size="sm">
                 Workout
               </Heading>
               <Text color="fg.muted" textStyle="sm">
-                {
-                  "This plan's workout came from intervals.icu and isn't in your library. A copy there can be planned again and edited; this plan keeps its own."
-                }
+                {plan.workoutBuiltIn
+                  ? "This plan's workout is its own, made from a built-in one, and isn't in your library. A copy there can be planned again; this plan keeps its own."
+                  : "This plan's workout came from intervals.icu and isn't in your library. A copy there can be planned again and edited; this plan keeps its own."}
               </Text>
               {copiedId === null ? (
                 <Button

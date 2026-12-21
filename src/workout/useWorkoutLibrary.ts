@@ -11,7 +11,7 @@ import {
   WorkoutSummary,
 } from './workoutLibrary.models';
 
-const WORKOUTS_KEY = ['workouts'];
+export const WORKOUTS_KEY = ['workouts'];
 
 /** What the editor saves */
 interface EditedWorkout {
@@ -117,6 +117,21 @@ export const useUpdateWorkout = () =>
 export const useCopyWorkoutToLibrary = () =>
   useLibraryMutation((id: number) => invoke<WorkoutSummary>('copy_workout_to_library', { id }));
 
+/**
+ * Makes a library workout from a built-in one again at another length (`set_workout_length`):
+ * a new workout for it, its name and labels kept. Its plans ride the new one.
+ */
+export const useSetWorkoutLength = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, minutes }: { id: number; minutes: number }) =>
+      invoke<WorkoutDetail>('set_workout_length', { id, minutes }),
+    onSuccess: (workout) => queryClient.setQueryData([...WORKOUTS_KEY, workout.id], workout),
+    // Its plans' profiles and durations change too.
+    onSettled: () => queryClient.invalidateQueries(),
+  });
+};
+
 export const useDeleteWorkout = () =>
   useLibraryMutation((id: number) => invoke<void>('delete_workout', { id }));
 
@@ -138,6 +153,19 @@ export const useSelectWorkout = () => {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: number) => invoke<SelectedWorkout>('select_workout', { id }),
+    onSuccess: (selected) => queryClient.setQueryData(SELECTED_WORKOUT_KEY, selected),
+  });
+};
+
+/**
+ * Makes a built-in workout at a length the one `start_workout` runs, without saving it to the
+ * library (`select_built_in_workout`).
+ */
+export const useSelectBuiltInWorkout = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ builtInId, minutes }: { builtInId: string; minutes: number }) =>
+      invoke<SelectedWorkout>('select_built_in_workout', { builtInId, minutes }),
     onSuccess: (selected) => queryClient.setQueryData(SELECTED_WORKOUT_KEY, selected),
   });
 };

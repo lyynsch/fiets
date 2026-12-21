@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use fiets_store::workout_library::{LibraryEntry, LibraryWorkout, WorkoutCategory};
 
+use super::built_in::BuiltInLinkDto;
 use super::workout::BlockDto;
 use crate::ride::workout::Selection;
 
@@ -20,6 +21,8 @@ pub struct WorkoutSummary {
     pub category: Option<WorkoutCategoryDto>,
     /** By name */
     pub tags: Vec<String>,
+    /** The built-in workout it was made from, its length changeable; null: none */
+    pub built_in: Option<BuiltInLinkDto>,
 }
 
 /**
@@ -68,6 +71,8 @@ pub struct WorkoutDetail {
     pub category: Option<WorkoutCategoryDto>,
     /** By name */
     pub tags: Vec<String>,
+    /** The built-in workout it was made from, its length changeable; null: none */
+    pub built_in: Option<BuiltInLinkDto>,
     pub blocks: Vec<BlockDto>,
 }
 
@@ -110,6 +115,7 @@ impl From<LibraryEntry> for WorkoutSummary {
             imported_at: entry.imported_at,
             category: entry.labels.category.map(Into::into),
             tags: entry.labels.tags,
+            built_in: BuiltInLinkDto::of(entry.recipe),
         }
     }
 }
@@ -138,6 +144,7 @@ impl From<LibraryWorkout> for WorkoutDetail {
             duration_ms: workout.entry.duration_ms,
             category: workout.entry.labels.category.map(Into::into),
             tags: workout.entry.labels.tags,
+            built_in: BuiltInLinkDto::of(workout.entry.recipe),
             blocks: workout.blocks.iter().map(BlockDto::from).collect(),
         }
     }
@@ -158,6 +165,7 @@ mod tests {
             imported_at: 1_761_475_200_000,
             category: Some(WorkoutCategoryDto::SweetSpot),
             tags: vec!["indoor".into()],
+            built_in: None,
         };
 
         assert_eq!(
@@ -168,7 +176,8 @@ mod tests {
                 "durationMs": 3_150_000,
                 "importedAt": 1_761_475_200_000_i64,
                 "category": "sweetSpot",
-                "tags": ["indoor"]
+                "tags": ["indoor"],
+                "builtIn": null
             })
         );
     }
@@ -230,6 +239,7 @@ mod tests {
             duration_ms: 60_000,
             category: None,
             tags: vec![],
+            built_in: None,
             blocks: vec![BlockDto::from(&Block::FreeRide {
                 duration_ms: 60_000,
                 cadence: None,
@@ -244,6 +254,7 @@ mod tests {
                 "durationMs": 60_000,
                 "category": null,
                 "tags": [],
+                "builtIn": null,
                 "blocks": [{ "type": "freeRide", "duration_ms": 60_000, "cadence": null }]
             })
         );

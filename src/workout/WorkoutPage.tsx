@@ -8,7 +8,7 @@ import { ReadyCard } from './ReadyCard';
 import { RideScreen } from './ride/RideScreen';
 import { RideSummary } from './RideSummary';
 import { useLiveRecording } from './useLiveRecording';
-import { useSelectedWorkout, useSelectWorkout } from './useWorkoutLibrary';
+import { useSelectBuiltInWorkout, useSelectedWorkout, useSelectWorkout } from './useWorkoutLibrary';
 import { useWorkoutProgress } from './useWorkoutProgress';
 import { isRiding } from './workoutProgress.models';
 
@@ -78,22 +78,31 @@ const useLastRide = () => {
 /**
  * Selects what a link to the page names, once: `?plan=<id>` (Ride on a plan in the calendar)
  * that plan's workout, `?workout=<id>` (Ride in the library, Ride again in the calendar) that
- * library workout. True until that selection is done.
+ * library workout, `?builtIn=<id>&minutes=<length>` (Ride on a built-in workout) that one made
+ * at that length. True until that selection is done.
  */
 const useSelectFromLink = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const selectWorkout = useSelectWorkout();
   const selectPlannedWorkout = useSelectPlannedWorkout();
+  const selectBuiltIn = useSelectBuiltInWorkout();
   const planId = searchParams.get('plan');
   const workoutId = searchParams.get('workout');
+  const builtInId = searchParams.get('builtIn');
+  const minutes = searchParams.get('minutes');
 
   useEffect(() => {
-    if (planId === null && workoutId === null) {
+    if (planId === null && workoutId === null && builtInId === null) {
       return;
     }
     // Once: a reload doesn't select it again.
     setSearchParams({}, { replace: true });
-    if (planId !== null) {
+    if (builtInId !== null) {
+      selectBuiltIn.mutate(
+        { builtInId, minutes: Number(minutes) },
+        { onError: (e) => showError('Failed to select the workout', e) }
+      );
+    } else if (planId !== null) {
       selectPlannedWorkout.mutate(Number(planId), {
         onError: (e) => showError('Failed to select the planned workout', e),
       });
@@ -102,12 +111,23 @@ const useSelectFromLink = () => {
         onError: (e) => showError('Failed to select the workout', e),
       });
     }
-  }, [planId, workoutId, setSearchParams, selectWorkout.mutate, selectPlannedWorkout.mutate]);
+  }, [
+    planId,
+    workoutId,
+    builtInId,
+    minutes,
+    setSearchParams,
+    selectWorkout.mutate,
+    selectPlannedWorkout.mutate,
+    selectBuiltIn.mutate,
+  ]);
 
   return (
     planId !== null ||
     workoutId !== null ||
+    builtInId !== null ||
     selectWorkout.isPending ||
-    selectPlannedWorkout.isPending
+    selectPlannedWorkout.isPending ||
+    selectBuiltIn.isPending
   );
 };

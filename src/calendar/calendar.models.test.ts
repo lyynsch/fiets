@@ -12,6 +12,7 @@ const plan = (id: number, plannedFor: number, rides: CompletedWorkoutSummary[] =
     workoutId: 10 + id,
     workoutName: 'Sweet spot',
     workoutInLibrary: true,
+    workoutBuiltIn: null,
     note: null,
     createdAt: 0,
     intervalsEventId: null,

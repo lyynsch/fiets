@@ -19,6 +19,7 @@ const workout = (id: number, overrides: Partial<WorkoutSummary>): WorkoutSummary
   importedAt: 0,
   category: null,
   tags: [],
+  builtIn: null,
   ...overrides,
 });
 

@@ -4,8 +4,8 @@ Desktop app (Tauri v2) for controlling smart bike trainers over Bluetooth LE. It
 trainer via the **Fitness Machine Service (FMS)** and, beside it, to a heart rate monitor via the
 **Heart Rate Service (HRS)**, streams ride data (power, cadence, speed) and the heart rate to the
 UI, and runs structured workouts (imported from Zwift `.zwo` XML, see `assets/workouts/sample.xml`,
-`.mrc`/`.erg` course files or FIT workout files) by
-setting target power block by block. Connected to **intervals.icu** (OAuth), it uploads the
+`.mrc`/`.erg` course files or FIT workout files, or built-in ones made for the length the
+rider picks) by setting target power block by block. Connected to **intervals.icu** (OAuth), it uploads the
 rides and keeps the planned workouts in step with its calendar, both ways.
 
 - Backend: Rust in `src-tauri/` (the Tauri app) and five Tauri-free crates in `crates/`:
@@ -94,6 +94,10 @@ src-tauri/src/
                    disconnect, reconnect_last_devices at startup: scans, tries each remembered
                    device every 5 s for 2 min, reports each search to Reconnects and ends it
                    when stopped),
+                   built_in.rs (the built-in workouts: make_built_in at a length, select_built_in
+                   (ridden unsaved: an unlisted plan_only workout, so the ride has its name),
+                   save_built_in, plan_built_in (the plan's own), change_workout_length,
+                   change_plan_length (a library workout stays, the plan gets its own copy)),
                    workouts.rs (import_workout (reads the file once for the parser and the
                    library, with the profile's FTP for watts), select_workout, select_planned_workout (the plan's workout,
                    ridden for the plan), start_workout (also starts the recording),
@@ -139,7 +143,9 @@ src-tauri/src/
                    events.rs (event-name constants: RIDE_DATA, HEART_RATE, DEVICES_UPDATED,
                    APP_ERROR, WORKOUT_STATUS, BLUETOOTH_STATUS, RECONNECT_STATUS,
                    RECORDING_UPDATE, INTERVALS_STATUS, SYNC_STATUS)
-  commands/        #[tauri::command]s: app_errors.rs (take_pending_app_errors), library.rs
+  commands/        #[tauri::command]s: app_errors.rs (take_pending_app_errors), built_in.rs
+                   (list/get/select/save/plan_built_in_workout, set_workout_length,
+                   set_planned_workout_length), library.rs
                    (import/create/update/list/get/rename/select/delete_workout,
                    copy_workout_to_library: a plan's own workout from intervals.icu), plan.rs (plan_workout,
                    list/reschedule/delete/select_planned_workout, set_planned_workout_note),
@@ -158,7 +164,9 @@ src-tauri/src/
                    (start/stop/pause/resume, set_workout_intensity, get_workout_status,
                    get_selected_workout (also the one being ridden), get_live_recording)
   ipc/             every wire type (serde lives only here and in AppError), each with explicit
-                   conversions from the domain type (or back, for an argument): device.rs
+                   conversions from the domain type (or back, for an argument): built_in.rs
+                   (BuiltInWorkoutDto at one length with its MainSetDto, BuiltInLinkDto: a saved
+                   or planned workout's builtIn, with the lengths offered), device.rs
                    (BluetoothDevice, DevicesInUse, ReconnectStatusDto, DeviceKindDto (also an argument),
                    BluetoothStatusDto), ride.rs (RideData,
                    HeartRateData from a Measurement), workout.rs (WorkoutProgressDto,
@@ -250,7 +258,12 @@ crates/
                    validation.rs (validate_blocks: the rules for a workout from the editor),
                    WorkoutPlan (blocks -> target segments with their cadence at absolute
                    offsets, repeat groups unrolled; same_targets: two workouts however written),
-                   zwo.rs (to_zwo: a workout as .zwo, which the parser reads back), fit.rs
+                   zwo.rs (to_zwo: a workout as .zwo, which the parser reads back), recipes/
+                   (the built-in workouts: Recipe::make(minutes), deterministic: warm-up and
+                   cool-down by share within limits, the main set's length, reps and sets
+                   chosen nearest the zone's work share under its cap, endurance around it;
+                   outline: the main set chosen; offered_minutes: 15-min steps; catalog.rs:
+                   two or three per Zone, ids stored with what is made from them), fit.rs
                    (encode_activity: a WorkoutRecord as a FIT activity file),
                    intensity.rs (Intensity: W added to each power target or a % of it),
                    stats.rs (RideStats::of a WorkoutRecord: distance, average/max/normalized
@@ -285,13 +298,16 @@ crates/
                    synchronous=FULL/foreign keys, creates the tables or migrates), schema.rs (SCHEMA:
                    version 1, released with v0.1.0, frozen; MIGRATIONS: to_version_2 (syncing:
                    workouts.sync_id, sync_state, sync_clock, sync_account, sync_peers, the
-                   triggers), migrate_if_older: a VACUUM INTO copy `<db>.v<N>-backup-<ms>`, then
+                   triggers; released with v0.2.0), to_version_3 (workouts.recipe_id/
+                   recipe_minutes, the link a peer sent while at version 2 taken from the
+                   clock, the triggers made anew), migrate_if_older: a VACUUM INTO copy `<db>.v<N>-backup-<ms>`, then
                    all in one transaction; a new database runs SCHEMA and every migration;
                    planned_workouts beside completed_workouts, which link a plan; a workout's name
                    only in workouts),
                    sync/ (SyncLog: syncing's half in the database; tables.rs (the synced
                    entities (profile, workouts, tags, plans, rides' summaries, the intervals.icu
-                   athlete, devices, deleted events), their keys and column groups, the triggers
+                   athlete, devices, deleted events), their keys and column groups (each with
+                   the schema version it came with: `since`), the triggers
                    that record each local change in sync_clock with a hybrid logical clock
                    version (sync_state.hlc), frozen with version 2), merge.rs (merge: a peer's
                    fields into the clock (higher version, then site id, wins), then each touched
@@ -311,11 +327,14 @@ crates/
                    from the editor, validated, each with its WorkoutLabels (category, tags in
                    workout_tags); an import whose blocks were updated is no longer its file's, so
                    importing that file again adds a copy; copy_to_library: a copy of a workout, a plan's own
-                   from intervals.icu too, by a created_key; list, get, rename, delete),
+                   from intervals.icu too, by a created_key; list, get, rename, delete;
+                   add_from_recipe/add_unlisted_from_recipe and remake: a built-in workout's
+                   RecipeLink, which an editor change of the blocks ends),
                    user_profiles.rs (UserProfiles: get, save over row 1; weight in g whatever unit it
                    is shown in; DateFormat, WeightUnit),
                    planned_workouts.rs (PlannedWorkouts: plan (idempotent by plan_key), list a
-                   time range, get, reschedule, set_note, delete; each plan with its rides),
+                   time range, get, reschedule, set_note, delete; each plan with its rides;
+                   plan_from_recipe, remake_workout: a built-in workout as the plan's own),
                    last_devices.rs (LastDevices: the device id last connected per DeviceRole,
                    get, remember, forget),
                    intervals.rs (IntervalsLinks: the account (kept while disconnected, another
@@ -355,12 +374,16 @@ src/
                    ridden dragged to today or a later day (@dnd-kit), its time of day kept,
                    shown there before the reload) or ListView (upcoming, today, past; show earlier; the profiles too), the
                    view remembered, the list in a narrow window; EntryDrawer: a plan (ride,
-                   move, note, delete, copy its own workout from intervals.icu to the library) or a ride (stats, chart, ride again, delete; one recorded on another device: its summary and rating only);
+                   move, note, delete, a built-in one's length, copy its own workout to the library) or a ride (stats, chart, ride again, delete; one recorded on another device: its summary and rating only);
                    PlanDialog: plan a library workout for a day
-  library/         LibraryPage: the library's workouts as cards or a list (name, category, tags,
+  library/         LibraryPage: two tabs (remembered), My workouts and Fiets workouts
+                   (BuiltInWorkouts: the built-in ones by zone; BuiltInDrawer: pick a length
+                   (DurationSlider: the offered lengths by steps, committed when let go), see it
+                   made, save, plan (PlanDialog's builtIn) or ride (/workout?builtIn=<id>&minutes=<m>);
+                   builtIn.models.ts; useBuiltInWorkouts). My workouts: the library's workouts as cards or a list (name, category, tags,
                    duration, power profile (StoredWorkoutProfile: loaded by id, as in the calendar); LibraryFilterBar: search by name, filters by category,
                    duration and tags, group by category, library.models.ts; new, import; ?workout=<id> opens one); WorkoutDrawer: a workout's
-                   blocks (ride, plan, edit, rename, delete); editor/: WorkoutEditorPage
+                   blocks (ride, plan, edit, rename, delete; one from a built-in workout: its length); editor/: WorkoutEditorPage
                    (/library/new, /library/:id/edit: name, category, tags, blocks and repeat
                    groups with duration, power in whole % of FTP and cadence, retype, delete at once,
                    reorder by drag and drop (@dnd-kit, a handle per block) or arrows;
@@ -418,7 +441,7 @@ src/
                    a time and saved alone (name, weight, FTP, date format, weight unit);
                    SyncSettings: the intervals.icu and sync cards; Section; useUserProfile; useDateFormat +
                    formatDate/formatDateTime (profile.models.ts): how every date is written
-e2e/               Playwright tests (*.e2e.ts, playwright.config.ts at the root): library, plans and the calendar,
+e2e/               Playwright tests (*.e2e.ts, playwright.config.ts at the root): library, built-in workouts, plans and the calendar,
                    profile, sync (through a folder in a temp dir). support/: backend.ts (Backend: a fiets-e2e per test with its own database; invoke
                    for setting up and checking), tauriShim.ts (window.__TAURI_INTERNALS__ over HTTP to it, events
                    by polling; the file dialog and opening links go to the test), fixtures.ts (test with

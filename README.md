@@ -38,6 +38,7 @@ in ERG mode, records every ride and keeps your plans in step with
 | ❤️ **Heart rate** | From any monitor that uses the standard Bluetooth **Heart Rate Service**, connected independently of the trainer. |
 | 🔁 **Reconnects at startup** | To the trainer and heart rate monitor you used last time. |
 | 📚 **Workout library** | Import `.zwo`, `.mrc`, `.erg` or FIT workout files or build workouts in the editor (steady blocks, ramps, intervals, free ride, repeat groups, cadence targets, power in % of FTP). Each has a category, tags and a power profile. Search, filter and group the library. |
+| 🧩 **Built-in workouts** | Two or three workouts for every zone, recovery to sprint, each made for the length you pick (in 15-minute steps): the warm-up and cool-down grow within limits, the main set adds reps and sets, and past what the zone sensibly takes the rest is endurance riding. No AI: each length always makes the same workout. Saved or planned, its length stays changeable until you edit its blocks. |
 | 📅 **Calendar** | Plan workouts for a day, see planned workouts (with their power profile) and completed rides together by month or as a list, drag plans to another day, add notes, see what's done or missed. |
 | ⏱️ **Riding** | Power against target, interval and total time remaining, heart rate and cadence, a live chart, pause and resume, and an intensity bar that scales the whole workout up or down in 1 % steps (also with the arrow keys; Space pauses). |
 | 💾 **Rides aren't lost** | The ride is written to disk every second, and a ride interrupted by a crash or power cut is recovered the next time Fiets starts. |
@@ -109,7 +110,8 @@ are in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 2. **Devices**: turn Bluetooth on and open the device page. Fiets searches while the page is
    open; pick your trainer and your heart rate monitor. Most heart rate straps only advertise
    while you wear them.
-3. **Library**: import a workout file (`.zwo`, `.mrc`, `.erg` or `.fit`) or create a workout.
+3. **Library**: pick a built-in workout and its length (Fiets workouts), import a workout file
+   (`.zwo`, `.mrc`, `.erg` or `.fit`) or create a workout.
 4. **Ride** a workout from the library, or plan it on the **calendar** and ride it from there.
    The ride screen shows your targets; the trainer holds the power for you.
 5. After the ride, its summary and stats are in the calendar, and it is uploaded to
