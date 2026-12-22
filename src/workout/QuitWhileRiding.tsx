@@ -6,12 +6,16 @@ import { useTauriEvent } from '@/useTauriEvent';
 
 /**
  * Asks before quitting while riding: the backend holds the window open and sends
- * `quit_requested` (QUIT_REQUESTED in src-tauri/src/app/events.rs). Quit stops the workout and
- * saves the ride as far as it went.
+ * `quit_requested` (QUIT_REQUESTED in src-tauri/src/app/events.rs) and waits for
+ * `quit_request_shown`. Quit stops the workout and saves the ride as far as it went.
  */
 export const QuitWhileRiding = () => {
   const [open, setOpen] = useState(false);
-  useTauriEvent<null>('quit_requested', () => setOpen(true));
+  useTauriEvent<null>('quit_requested', () => {
+    setOpen(true);
+    // Without this, the backend takes the next close for one with nothing to ask and quits.
+    invoke('quit_request_shown').catch((e) => showError('Failed to ask before quitting', e));
+  });
 
   const quit = () => {
     setOpen(false);

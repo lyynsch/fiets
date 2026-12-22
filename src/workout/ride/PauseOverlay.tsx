@@ -4,7 +4,7 @@ import { LuPlay, LuSquare } from 'react-icons/lu';
 interface PauseOverlayProps {
   /** Paused until the rider pedals (the backend's auto pause), not by them */
   waitsForPedalling: boolean;
-  /** Whether the workout has run yet: not before the rider first pedals */
+  /** Whether the workout has started: not while it waits for the rider's first pedalling */
   started: boolean;
   onResume: () => void;
   onStop: () => void;

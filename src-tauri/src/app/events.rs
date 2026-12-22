@@ -41,7 +41,8 @@ pub const SYNC_STATUS: &str = "sync_status";
 
 /**
  * The rider closed the window (or quit) while riding: the app stays open until the frontend
- * asks and calls `quit_app`. No payload.
+ * asks and calls `quit_app`. The frontend calls `quit_request_shown` when it shows the
+ * question; without that, the next quit goes through. No payload.
  */
 pub const QUIT_REQUESTED: &str = "quit_requested";
 

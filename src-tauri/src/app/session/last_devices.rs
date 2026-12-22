@@ -17,6 +17,7 @@ use crate::{
     bluetooth::{
         device_context::{DeviceConnector, DeviceContext},
         discovery::DeviceKind,
+        error::BluetoothError,
         peripheral::BlePeripheral,
     },
 };
@@ -121,7 +122,9 @@ async fn reconnect<C: DeviceConnector>(
         if let Some(id) = &remembered.trainer {
             let search = reconnects.begin(DeviceKind::Trainer, id);
             let outcome = keep_trying(&search, id, || {
-                reconnect_trainer(id, connector, devices, measurements, app_errors)
+                when_advertising(connector, id, async {
+                    reconnect_trainer(id, connector, devices, measurements, app_errors).await
+                })
             })
             .await;
             reconnects.end(&search, outcome == Outcome::GaveUp);
@@ -131,19 +134,39 @@ async fn reconnect<C: DeviceConnector>(
         if let Some(id) = &remembered.heart_rate_monitor {
             let search = reconnects.begin(DeviceKind::HeartRateMonitor, id);
             let outcome = keep_trying(&search, id, || {
-                reconnect_heart_rate_monitor(
-                    id,
-                    connector,
-                    devices.heart_rate_monitor,
-                    devices.trainer,
-                    measurements,
-                )
+                when_advertising(connector, id, async {
+                    reconnect_heart_rate_monitor(
+                        id,
+                        connector,
+                        devices.heart_rate_monitor,
+                        devices.trainer,
+                        measurements,
+                    )
+                    .await
+                })
             })
             .await;
             reconnects.end(&search, outcome == Outcome::GaveUp);
         }
     };
     tokio::join!(trainer, heart_rate_monitor);
+}
+
+/**
+ * Runs `attempt` if `connector` saw the device `device_id` advertising lately, else fails as
+ * not found: on Linux a connect to a device that isn't there pauses the scan for up to
+ * `CONNECT_TIMEOUT`, and trying both remembered devices every `RECONNECT_INTERVAL` would keep
+ * it paused for the whole `RECONNECT_WINDOW`.
+ */
+async fn when_advertising<C: DeviceConnector>(
+    connector: &C,
+    device_id: &str,
+    attempt: impl Future<Output = AppResult<bool>>,
+) -> AppResult<bool> {
+    if !connector.advertised_lately(device_id) {
+        return Err(AppError::Bluetooth(BluetoothError::DeviceNotFound));
+    }
+    attempt.await
 }
 
 /** How `keep_trying` ended. */
@@ -227,7 +250,7 @@ fn role(kind: DeviceKind) -> DeviceRole {
 #[cfg(test)]
 mod tests {
     use tokio::sync::{broadcast, mpsc};
-    use tokio::time::timeout;
+    use tokio::time::{sleep, timeout};
     use fiets_ftms::gatt::GattPeripheral as _;
     use fiets_ftms::testing::{Call, ConnectBehaviour, FakePeripheral};
     use fiets_ftms::uuids::FITNESS_MACHINE_SERVICE_UUID;
@@ -299,6 +322,31 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_is_connected_only_once_it_advertises() {
+        guard(async {
+            let trainer = FakePeripheral::new().with_control_point_responder();
+            let slots = Slots::default();
+            let connector = FakeConnector::new(&trainer);
+            connector.set_advertising(false);
+            let switch_on = async {
+                sleep(RECONNECT_INTERVAL * 3).await;
+                assert_eq!(trainer.count(&Call::Connect), 0, "not while it's silent");
+                connector.set_advertising(true);
+            };
+
+            let remembered = trainer_only();
+            tokio::join!(
+                reconnect_through(&connector, &remembered, &slots),
+                switch_on
+            );
+
+            assert!(slots.trainer.get().await.unwrap().has_control());
+            assert_eq!(trainer.count(&Call::Connect), 1);
+        })
+        .await;
     }
 
     #[tokio::test(start_paused = true)]

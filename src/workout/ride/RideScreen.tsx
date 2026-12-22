@@ -134,7 +134,7 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
         {paused && (
           <PauseOverlay
             waitsForPedalling={progress.waitsForPedalling}
-            started={progress.elapsedMs > 0}
+            started={!progress.waitsToStart}
             onResume={resume}
             onStop={stop}
           />

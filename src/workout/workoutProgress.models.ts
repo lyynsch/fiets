@@ -28,6 +28,8 @@ export interface WorkoutProgress {
   intensity: Intensity;
   /** Paused until the rider pedals, not by them: before the start, or after they stopped */
   waitsForPedalling: boolean;
+  /** Paused until the rider pedals for the first time: the workout hasn't started */
+  waitsToStart: boolean;
 }
 
 /** Whether a workout is being ridden: running or paused */

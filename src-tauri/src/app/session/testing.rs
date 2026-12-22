@@ -1,6 +1,7 @@
 //! The fakes and helpers the session's tests share.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,6 +55,8 @@ pub(crate) struct FakeConnector {
     others: Vec<FakePeripheral>,
     /** None: discovering the services times out */
     services: Option<BTreeSet<Service>>,
+    /** What `advertised_lately` answers */
+    advertising: Arc<AtomicBool>,
 }
 
 impl FakeConnector {
@@ -65,7 +68,15 @@ impl FakeConnector {
                 fitness_machine_service(),
                 heart_rate_service(),
             ])),
+            advertising: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    /**
+     * Whether its devices count as advertising lately (`advertised_lately`), true at first.
+     */
+    pub(crate) fn set_advertising(&self, advertising: bool) {
+        self.advertising.store(advertising, Ordering::SeqCst);
     }
 
     /**
@@ -110,6 +121,10 @@ impl DeviceConnector for FakeConnector {
 
     fn link_drops(&self, _peripheral: &FakePeripheral) -> LinkDrops {
         no_link_drops()
+    }
+
+    fn advertised_lately(&self, _device_id: &str) -> bool {
+        self.advertising.load(Ordering::SeqCst)
     }
 
     async fn discover_services(

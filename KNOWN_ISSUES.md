@@ -28,7 +28,7 @@ Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
   reconnect.** About 10 s after connecting, the strap asks for a ~2 s connection interval,
   and BlueZ keeps it for the next connection. It goes back to 255 ms only once its
   notifications are on, so at 2 s, discovering its services takes about 37 s. Fiets now keeps
-  such a link up instead of starting over (`try_connect_to_device` waits up to 60 s,
+  such a link up instead of starting over (`try_connect_to_device` asks again for up to 60 s,
   `GattLink` keeps a link that is up when a connect times out), but the connect stays slow.
   Seen on the hardware test of 2026-12-08: the heart rate came every 4 to 6 s for two minutes
   after a reconnect. Linux has no API for an app to set the connection parameters.

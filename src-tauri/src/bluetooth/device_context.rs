@@ -4,7 +4,7 @@ use std::future::Future;
 use std::hash::Hash;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -25,7 +25,7 @@ use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use fiets_ftms::connectivity::ConnectionError;
+use fiets_ftms::connectivity::{ConnectionError, CONNECT_TIMEOUT};
 use fiets_ftms::gatt::{discover_services, GattPeripheral};
 use fiets_ftms::link_supervisor::LinkDrops;
 
@@ -70,6 +70,11 @@ const EVENTS_RETRY_INTERVAL: Duration = Duration::from_secs(15);
  * this time of the last lookup is dropped: discovery only needs to know it's still there.
  */
 const SIGHTING_INTERVAL: Duration = Duration::from_secs(2);
+/**
+ * How recently a device must have advertised for `advertised_lately`: a few of
+ * `SIGHTING_INTERVAL`, so a missed event or two doesn't count it gone.
+ */
+const ADVERTISED_LATELY: Duration = Duration::from_secs(10);
 /** Disconnect events kept for link supervisors that haven't read them yet */
 const LINK_DROP_BUFFER: usize = 16;
 
@@ -232,6 +237,8 @@ pub struct DeviceContext {
     forwarding: Arc<AtomicBool>,
     // Every peripheral the adapter reported disconnected.
     link_drops: broadcast::Sender<PeripheralId>,
+    // When each device was last seen advertising, whether discovery listens or not.
+    advertised: Arc<StdMutex<Advertised<PeripheralId>>>,
     // Cancels the task `follow_events` started.
     events_token: Arc<RwLock<CancellationToken>>,
 }
@@ -245,6 +252,7 @@ impl DeviceContext {
             listeners: Arc::new(Mutex::new(HashMap::new())),
             forwarding: Arc::new(AtomicBool::new(false)),
             link_drops: broadcast::channel(LINK_DROP_BUFFER).0,
+            advertised: Arc::new(StdMutex::new(Advertised::default())),
             events_token: Arc::new(RwLock::new(CancellationToken::new())),
         }
     }
@@ -302,12 +310,13 @@ impl DeviceContext {
 
     /**
      * Connects to the device whose `PeripheralId` reads `device_id` (`BluetoothDevice::id`),
-     * with the scan paused meanwhile (see `ScanState`). BlueZ's connect also waits for the
-     * device's services, but only 5 s (bluez-async), while a device at a slow connection
-     * interval needs far longer: as long as its link is up, the connect is asked again. Gives
-     * up after `DEVICE_CONNECT_TIMEOUT` or a failure with the link down, and then disconnects,
-     * since dropping the connect doesn't cancel the OS connect on every platform and a link
-     * may be up.
+     * with the scan paused meanwhile (see `ScanState`). Each attempt is bounded by
+     * `CONNECT_TIMEOUT`. BlueZ's connect also waits for the device's services, but only 5 s
+     * (bluez-async), while a device at a slow connection interval needs far longer: when an
+     * attempt fails only for that and the link is up, the connect is asked again, until
+     * `DEVICE_CONNECT_TIMEOUT`. Any other failure, or a timed-out attempt, gives up at once.
+     * Giving up disconnects, since dropping the connect doesn't cancel the OS connect on every
+     * platform and a link may be up.
      */
     pub async fn try_connect_to_device(
         &self,
@@ -329,12 +338,17 @@ impl DeviceContext {
         loop {
             // GattPeripheral has a connect too.
             let connect = async { cleared(ApiPeripheral::connect(&p).await) };
-            match time::timeout_at(deadline, connect).await {
+            let attempt_deadline = (Instant::now() + CONNECT_TIMEOUT).min(deadline);
+            match time::timeout_at(attempt_deadline, connect).await {
                 Ok(Ok(())) => {
                     log::info!(target: &CONTEXT_LOGGER_TARGET, "Connected to device {device_id}");
                     return Ok(BlePeripheral::new(p, self.clone()));
                 }
-                Ok(Err(e)) if Instant::now() < deadline && link_is_up(&p).await => {
+                Ok(Err(e))
+                    if services_still_loading(&e)
+                        && Instant::now() < deadline
+                        && link_is_up(&p).await =>
+                {
                     log::info!(target: &CONTEXT_LOGGER_TARGET, "The link to {device_id} is up, its services aren't known yet: waiting. {e}");
                     time::sleep(CONNECT_RETRY_INTERVAL).await;
                 }
@@ -508,6 +522,10 @@ impl DeviceContext {
                 }
                 event => {
                     if let Some(id) = sighting(event) {
+                        self.advertised
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .seen(&id, Instant::now());
                         self.forward_sighting(id, &mut sightings).await;
                     }
                 }
@@ -541,14 +559,26 @@ impl DeviceContext {
         cleared(self.central.start_scan(ScanFilter::default()).await)
     }
 
-    /** Pauses the scan until the `ScanPause` is dropped. */
+    /**
+     * Pauses the scan until the `ScanPause` is dropped, on Linux only: BlueZ makes no
+     * connection while its discovery runs, and connects to a device it knows without it. On the
+     * other platforms a connect needs no pause, and some connect only to a device they see
+     * advertising, which the startup's reconnect scans for.
+     */
     pub(super) async fn pause_scan(&self) -> ScanPause {
-        self.scan
-            .pause(|| async { cleared(self.central.stop_scan().await) })
-            .await;
-        ScanPause {
+        let mut pause = ScanPause {
             context: self.clone(),
+            counted: false,
+        };
+        if !cfg!(target_os = "linux") {
+            return pause;
         }
+        self.scan
+            .pause(&mut pause.counted, || async {
+                cleared(self.central.stop_scan().await)
+            })
+            .await;
+        pause
     }
 
     /**
@@ -659,6 +689,14 @@ pub trait DeviceConnector: Send + Sync {
         &self,
         peripheral: &Self::Peripheral,
     ) -> Result<BTreeSet<Service>, ConnectionError>;
+
+    /**
+     * Whether `device_id` was seen advertising lately, where a connect to a device that isn't
+     * there would hold up the scan: the startup's reconnect waits for it then.
+     */
+    fn advertised_lately(&self, _device_id: &str) -> bool {
+        true
+    }
 }
 
 #[async_trait]
@@ -667,6 +705,21 @@ impl DeviceConnector for DeviceContext {
 
     async fn connect(&self, device_id: &str) -> Result<BlePeripheral, BluetoothError> {
         self.try_connect_to_device(device_id).await
+    }
+
+    /**
+     * On Linux, whether the device advertised within `ADVERTISED_LATELY`: BlueZ connects to a
+     * device it knows whether it is there or not, and the scan is paused meanwhile. True
+     * elsewhere, where a connect needs no pause.
+     */
+    fn advertised_lately(&self, device_id: &str) -> bool {
+        if !cfg!(target_os = "linux") {
+            return true;
+        }
+        self.advertised
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .lately(|id| id.to_string() == device_id, Instant::now())
     }
 
     fn link_drops(&self, peripheral: &BlePeripheral) -> LinkDrops {
@@ -679,6 +732,16 @@ impl DeviceConnector for DeviceContext {
     ) -> Result<BTreeSet<Service>, ConnectionError> {
         discover_services(peripheral.inner()).await
     }
+}
+
+/**
+ * Whether a connect failed only because the device's services weren't known in time: BlueZ's
+ * connect (bluez-async's `ServiceDiscoveryTimedOut`, which btleplug passes on as `Other`). The
+ * other platforms' connects don't wait for the services.
+ */
+fn services_still_loading(error: &btleplug::Error) -> bool {
+    cfg!(target_os = "linux")
+        && matches!(error, btleplug::Error::Other(inner) if inner.to_string() == "Service discovery timed out")
 }
 
 /**
@@ -754,6 +817,43 @@ impl<Id: Eq + Hash + Clone> Sightings<Id> {
 }
 
 /**
+ * When each device was last seen advertising, for `DeviceConnector::advertised_lately`.
+ */
+#[derive(Debug)]
+struct Advertised<Id> {
+    seen: HashMap<Id, Instant>,
+}
+
+impl<Id> Default for Advertised<Id> {
+    fn default() -> Advertised<Id> {
+        Advertised {
+            seen: HashMap::new(),
+        }
+    }
+}
+
+impl<Id: Eq + Hash + Clone> Advertised<Id> {
+    /** Devices remembered at most; then those not seen lately are forgotten. */
+    const LIMIT: usize = 1024;
+
+    /** The device `id` advertised at `now`. */
+    fn seen(&mut self, id: &Id, now: Instant) {
+        if self.seen.len() >= Self::LIMIT && !self.seen.contains_key(id) {
+            self.seen
+                .retain(|_, at| now.saturating_duration_since(*at) < ADVERTISED_LATELY);
+        }
+        self.seen.insert(id.clone(), now);
+    }
+
+    /** Whether a device that `is` picks out advertised within `ADVERTISED_LATELY` of `now`. */
+    fn lately(&self, is: impl Fn(&Id) -> bool, now: Instant) -> bool {
+        self.seen
+            .iter()
+            .any(|(id, at)| is(id) && now.saturating_duration_since(*at) < ADVERTISED_LATELY)
+    }
+}
+
+/**
  * The adapter's discovery events, for `DeviceDiscovery`: `DeviceContext` in the app, a fake in
  * tests.
  */
@@ -788,15 +888,21 @@ impl DeviceEventSource for DeviceContext {
 
 /**
  * A `DeviceContext::pause_scan`, which ends when dropped: also when the connect it is for is
- * cancelled, so the scan can't stay paused. The scan starts again on a task of its own, as
- * drop can't wait.
+ * cancelled, so the scan can't stay paused. It exists before the pause is counted, so a
+ * `pause_scan` cancelled while it stops the scan resumes too. The scan starts again on a task
+ * of its own, as drop can't wait.
  */
 pub(super) struct ScanPause {
     context: DeviceContext,
+    /** Whether `ScanState::pause` counted this pause, which then needs its resume */
+    counted: bool,
 }
 
 impl Drop for ScanPause {
     fn drop(&mut self) {
+        if !self.counted {
+            return;
+        }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -891,10 +997,11 @@ impl ScanState {
 
     /**
      * Pauses the scan for a connect: stops it with `stop_scan` if it runs. Counted even if
-     * stopping fails, which is only logged: the connect is tried anyway. Each `pause` needs
-     * one `resume`.
+     * stopping fails, which is only logged: the connect is tried anyway. Each counted `pause`
+     * needs one `resume`: `counted` is set as soon as it is counted, before the scan is
+     * stopped, so a caller cancelled meanwhile still knows to resume.
      */
-    async fn pause<Fut, E>(&self, stop_scan: impl FnOnce() -> Fut)
+    async fn pause<Fut, E>(&self, counted: &mut bool, stop_scan: impl FnOnce() -> Fut)
     where
         Fut: Future<Output = Result<(), E>>,
         E: Display,
@@ -902,6 +1009,7 @@ impl ScanState {
         let mut counts = self.counts.lock().await;
         let was_scanning = counts.scanning();
         counts.pauses += 1;
+        *counted = true;
         if was_scanning {
             log::debug!(target: &CONTEXT_LOGGER_TARGET, "Pausing the scan for a connect");
             // Logged inside
@@ -1168,7 +1276,7 @@ mod tests {
         let adapter = FakeAdapter::default();
         scan.start(|| adapter.start()).await.unwrap();
 
-        scan.pause(|| adapter.stop()).await;
+        scan.pause(&mut false, || adapter.stop()).await;
         assert_eq!(adapter.calls(), (1, 1));
 
         scan.resume(|| adapter.start()).await;
@@ -1180,7 +1288,7 @@ mod tests {
         let scan = ScanState::default();
         let adapter = FakeAdapter::default();
 
-        scan.pause(|| adapter.stop()).await;
+        scan.pause(&mut false, || adapter.stop()).await;
         scan.resume(|| adapter.start()).await;
 
         assert_eq!(adapter.calls(), (0, 0));
@@ -1192,8 +1300,8 @@ mod tests {
         let adapter = FakeAdapter::default();
         scan.start(|| adapter.start()).await.unwrap();
 
-        scan.pause(|| adapter.stop()).await;
-        scan.pause(|| adapter.stop()).await;
+        scan.pause(&mut false, || adapter.stop()).await;
+        scan.pause(&mut false, || adapter.stop()).await;
         scan.resume(|| adapter.start()).await;
         assert_eq!(adapter.calls(), (1, 1));
 
@@ -1206,7 +1314,7 @@ mod tests {
         let scan = ScanState::default();
         let adapter = FakeAdapter::default();
 
-        scan.pause(|| adapter.stop()).await;
+        scan.pause(&mut false, || adapter.stop()).await;
         scan.start(|| adapter.start()).await.unwrap();
         scan.restart(|| adapter.start()).await.unwrap();
         assert_eq!(adapter.calls(), (0, 0));
@@ -1220,7 +1328,7 @@ mod tests {
         let scan = ScanState::default();
         let adapter = FakeAdapter::default();
         scan.start(|| adapter.start()).await.unwrap();
-        scan.pause(|| adapter.stop()).await;
+        scan.pause(&mut false, || adapter.stop()).await;
 
         scan.stop(|| adapter.stop()).await.unwrap();
         scan.resume(|| adapter.start()).await;
@@ -1235,12 +1343,56 @@ mod tests {
         let adapter = FakeAdapter::default();
         scan.start(|| adapter.start()).await.unwrap();
 
-        scan.pause(|| async { Err("adapter off") }).await;
+        scan.pause(&mut false, || async { Err("adapter off") }).await;
         scan.start(|| adapter.start()).await.unwrap();
         assert_eq!(adapter.calls(), (1, 0));
 
         scan.resume(|| adapter.start()).await;
         assert_eq!(adapter.calls(), (2, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_cancelled_while_it_stops_the_scan_is_counted() {
+        let scan = ScanState::default();
+        let adapter = FakeAdapter::default();
+        scan.start(|| adapter.start()).await.unwrap();
+
+        let mut counted = false;
+        let pause = scan.pause(&mut counted, || {
+            std::future::pending::<Result<(), &'static str>>()
+        });
+        let cancelled = time::timeout(SCAN_TIMEOUT / 2, pause).await;
+        assert!(cancelled.is_err());
+
+        assert!(counted, "the caller knows to resume");
+        scan.resume(|| adapter.start()).await;
+        assert_eq!(adapter.calls(), (2, 0));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_bluez_s_service_discovery_timeout_is_worth_asking_again() {
+        let other = |message: &str| {
+            btleplug::Error::Other(Box::new(std::io::Error::other(message.to_owned())))
+        };
+
+        assert!(services_still_loading(&other("Service discovery timed out")));
+        assert!(!services_still_loading(&other(
+            "org.bluez.Error.AuthenticationFailed"
+        )));
+        assert!(!services_still_loading(&btleplug::Error::NotConnected));
+    }
+
+    #[test]
+    fn a_device_counts_as_advertising_for_a_while_after_it_was_seen() {
+        let mut advertised = Advertised::default();
+        let start = Instant::now();
+
+        assert!(!advertised.lately(|id| *id == 1, start));
+        advertised.seen(&1, start);
+        assert!(advertised.lately(|id| *id == 1, start + ADVERTISED_LATELY / 2));
+        assert!(!advertised.lately(|id| *id == 2, start));
+        assert!(!advertised.lately(|id| *id == 1, start + ADVERTISED_LATELY));
     }
 
     #[tokio::test]

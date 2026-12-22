@@ -23,6 +23,8 @@ use super::recordings::Recordings;
 use super::trainer::{Trainer, TrainerEvent};
 
 const LOGGER_TARGET: &str = "Workout";
+/** The rider's pauses and resumes not yet passed on; more are dropped, like the runner's. */
+const RIDER_COMMAND_BUFFER: usize = 8;
 
 /**
  * The selected workout and, once one is started, its runner and its progress. The lock is only
@@ -99,12 +101,17 @@ pub struct WorkoutProgress {
     pub intensity: Intensity,
     /** Paused until the rider pedals (`AutoPause`), not by them */
     pub waits_for_pedalling: bool,
+    /** Paused until the rider pedals for the first time: the workout hasn't really started */
+    pub waits_to_start: bool,
 }
 
 #[derive(Default)]
 struct WorkoutStateInner {
     selected: Option<Selection>,
     running: Option<WorkoutHandle>,
+    // The rider's pauses and resumes for the running workout's task, which tells `AutoPause`
+    // and passes them on.
+    rider_commands: Option<mpsc::Sender<Command>>,
     // Set by `stop` while its runner stops; closes when it has (see `stopping`).
     stopping: Option<watch::Receiver<()>>,
 }
@@ -196,15 +203,20 @@ impl WorkoutState {
         let (events, workout_events) = mpsc::unbounded_channel();
         recordings.start(selection, ftp, workout_events).await;
         let handle = WorkoutHandle::start_observed(plan, trainer.sink, events);
+        let (rider_commands, rider) = mpsc::channel(RIDER_COMMAND_BUFFER);
         tokio::spawn(follow_workout(
             handle.status(),
-            Some(trainer.events),
-            Some(recordings.measurements()),
+            Followed {
+                rider: Some(rider),
+                events: Some(trainer.events),
+                measurements: Some(recordings.measurements()),
+            },
             handle.commands(),
             self.progress.clone(),
             self.progress.next_workout(),
         ));
         state.running = Some(handle);
+        state.rider_commands = Some(rider_commands);
         Ok(())
     }
 
@@ -213,13 +225,15 @@ impl WorkoutState {
      * has unprocessed commands already, so this one is dropped.
      */
     pub async fn send_command(&self, command: Command) -> Result<(), WorkoutError> {
-        let commands = self
-            .inner
-            .lock()
-            .await
-            .active()
-            .ok_or(WorkoutError::NotRunning)?
-            .commands();
+        let commands = {
+            let mut state = self.inner.lock().await;
+            let runner = state.active().ok_or(WorkoutError::NotRunning)?.commands();
+            match (&command, &state.rider_commands) {
+                // Through the workout's task, so `AutoPause` knows whose they are.
+                (Command::Pause | Command::Resume, Some(rider)) => rider.clone(),
+                _ => runner,
+            }
+        };
 
         try_send_command(&commands, command)
     }
@@ -253,6 +267,7 @@ impl WorkoutState {
             let mut state = self.inner.lock().await;
             state.active().ok_or(WorkoutError::NotRunning)?;
             state.stopping = Some(stopping);
+            state.rider_commands = None;
             state.running.take()
         };
         if let Some(handle) = handle {
@@ -280,7 +295,9 @@ impl WorkoutState {
      * Takes the workout out, whether it is still active or not.
      */
     pub async fn take_running(&self) -> Option<WorkoutHandle> {
-        self.inner.lock().await.running.take()
+        let mut state = self.inner.lock().await;
+        state.rider_commands = None;
+        state.running.take()
     }
 
     /**
@@ -301,6 +318,7 @@ impl WorkoutStateInner {
         if self.running.as_ref().is_some_and(|w| !w.is_active()) {
             log::debug!(target: &LOGGER_TARGET, "The previous workout has ended.");
             self.running = None;
+            self.rider_commands = None;
         }
         self.running.as_mut()
     }
@@ -352,6 +370,7 @@ impl From<&WorkoutStatus> for WorkoutProgress {
             ftp: status.ftp,
             intensity: status.intensity,
             waits_for_pedalling: false,
+            waits_to_start: false,
         }
     }
 }
@@ -386,25 +405,31 @@ impl ProgressPublisher {
  * - Publishes the workout's progress whenever its status changes. The status is terminal
  *   before the end is published, so the workout no longer counts as active when the frontend
  *   hears it.
- * - Pauses and resumes the workout when the rider does that on the trainer.
+ * - Pauses and resumes the workout when the rider does that on the trainer, and passes on
+ *   those they make in the app: `AutoPause` hears of both first.
  * - Starts it once the rider pedals, and pauses it while they don't (`AutoPause`).
  *
  * Ends on a terminal phase, or when the runner is gone, which is published as stopped.
  */
 async fn follow_workout(
     mut status: watch::Receiver<WorkoutStatus>,
-    mut events: Option<broadcast::Receiver<TrainerEvent>>,
-    mut measurements: Option<broadcast::Receiver<Measurement>>,
+    followed: Followed,
     commands: mpsc::Sender<Command>,
     progress: ProgressPublisher,
     workout: u64,
 ) {
+    let Followed {
+        mut rider,
+        mut events,
+        mut measurements,
+    } = followed;
     let mut auto_pause = AutoPause::default();
     loop {
         let mut current = WorkoutProgress::from(&*status.borrow_and_update());
         let phase = current.phase;
         auto_pause.on_phase(phase);
         current.waits_for_pedalling = auto_pause.waits_for_pedalling();
+        current.waits_to_start = auto_pause.waits_to_start();
         progress.publish(workout, current);
         if !phase.is_active() {
             return;
@@ -421,9 +446,21 @@ async fn follow_workout(
                 progress.publish(workout, stopped);
                 return;
             },
+            command = next_command(&mut rider) => match command {
+                Some(command) => {
+                    auto_pause.on_rider_command(&command, Instant::now());
+                    send(&commands, command);
+                }
+                // The workout was stopped or taken out. Keep watching the status.
+                None => rider = None,
+            },
             event = next_event(&mut events) => match event {
-                Ok(TrainerEvent::PausedByUser) => forward(&commands, Command::Pause),
-                Ok(TrainerEvent::ResumedByUser) => forward(&commands, Command::Resume),
+                Ok(TrainerEvent::PausedByUser) => {
+                    forward(&mut auto_pause, &commands, Command::Pause);
+                }
+                Ok(TrainerEvent::ResumedByUser) => {
+                    forward(&mut auto_pause, &commands, Command::Resume);
+                }
                 Err(RecvError::Lagged(missed)) => {
                     log::warn!(target: &LOGGER_TARGET, "Missed {missed} trainer events");
                 }
@@ -446,6 +483,28 @@ async fn follow_workout(
 }
 
 /**
+ * What the per-workout task follows besides the workout's status. Each is None once it ended
+ * (and in tests that leave it out).
+ */
+struct Followed {
+    /** The rider's pauses and resumes in the app */
+    rider: Option<mpsc::Receiver<Command>>,
+    /** The trainer's, pauses and resumes pressed on it */
+    events: Option<broadcast::Receiver<TrainerEvent>>,
+    measurements: Option<broadcast::Receiver<Measurement>>,
+}
+
+/**
+ * The rider's next command, None once the sender is gone. Never ready without a receiver.
+ */
+async fn next_command(rider: &mut Option<mpsc::Receiver<Command>>) -> Option<Command> {
+    match rider {
+        Some(rider) => rider.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/**
  * The next trainer event or measurement. Never ready without a receiver.
  */
 async fn next_event<T: Clone>(events: &mut Option<broadcast::Receiver<T>>) -> Result<T, RecvError> {
@@ -455,8 +514,9 @@ async fn next_event<T: Clone>(events: &mut Option<broadcast::Receiver<T>>) -> Re
     }
 }
 
-fn forward(commands: &mpsc::Sender<Command>, command: Command) {
+fn forward(auto_pause: &mut AutoPause, commands: &mpsc::Sender<Command>, command: Command) {
     log::info!(target: &LOGGER_TARGET, "{command:?} from the trainer");
+    auto_pause.on_rider_command(&command, Instant::now());
     send(commands, command);
 }
 
@@ -480,6 +540,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::ride::auto_pause::START_GRACE;
     use crate::ride::recordings::RecorderSetup;
 
     #[tokio::test(start_paused = true)]
@@ -899,10 +960,15 @@ mod tests {
             wait_for_phase(&mut progress, Phase::Running).await;
 
             measurements.send(pedalling(0.0)).unwrap();
+            sleep(START_GRACE).await;
+            measurements.send(pedalling(0.0)).unwrap();
             let waiting = wait_for_phase(&mut progress, Phase::Paused).await;
             assert!(waiting.waits_for_pedalling);
+            assert!(waiting.waits_to_start);
+            let waited = state.progress().unwrap().elapsed_ms;
+            assert_eq!(waited, START_GRACE.as_millis() as u64, "the grace only");
             sleep(Duration::from_secs(10)).await;
-            assert_eq!(state.progress().unwrap().elapsed_ms, 0);
+            assert_eq!(state.progress().unwrap().elapsed_ms, waited);
 
             measurements.send(pedalling(90.0)).unwrap();
             let running = wait_for_phase(&mut progress, Phase::Running).await;
@@ -915,6 +981,7 @@ mod tests {
             }
             let stopped = wait_for_phase(&mut progress, Phase::Paused).await;
             assert!(stopped.waits_for_pedalling);
+            assert!(!stopped.waits_to_start);
             assert_eq!(sink.last(), Some(PAUSE_TARGET));
         })
         .await;
@@ -1002,8 +1069,11 @@ mod tests {
         let publisher = WorkoutState::default().progress;
         let task = tokio::spawn(follow_workout(
             handle.status(),
-            Some(events_rx),
-            None,
+            Followed {
+                rider: None,
+                events: Some(events_rx),
+                measurements: None,
+            },
             handle.commands(),
             publisher.clone(),
             publisher.next_workout(),
@@ -1036,6 +1106,7 @@ mod tests {
             ftp: 200,
             intensity: Intensity::Offset(10),
             waits_for_pedalling: false,
+            waits_to_start: false,
         }
     }
 

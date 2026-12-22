@@ -30,6 +30,8 @@ pub struct WorkoutProgressDto {
     pub intensity: IntensityDto,
     /** Paused until the rider pedals, not by them */
     pub waits_for_pedalling: bool,
+    /** Paused until the rider pedals for the first time: the workout hasn't started */
+    pub waits_to_start: bool,
 }
 
 /**
@@ -140,6 +142,7 @@ impl From<&WorkoutProgress> for WorkoutProgressDto {
             ftp: progress.ftp,
             intensity: progress.intensity.into(),
             waits_for_pedalling: progress.waits_for_pedalling,
+            waits_to_start: progress.waits_to_start,
         }
     }
 }
@@ -299,6 +302,7 @@ mod tests {
             ftp: 250,
             intensity: Intensity::Offset(-10),
             waits_for_pedalling: true,
+            waits_to_start: false,
         };
 
         assert_eq!(
@@ -313,6 +317,7 @@ mod tests {
                 "ftp": 250,
                 "intensity": { "kind": "offset", "value": -10 },
                 "waitsForPedalling": true,
+                "waitsToStart": false,
             })
         );
     }

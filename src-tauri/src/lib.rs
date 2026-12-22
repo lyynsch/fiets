@@ -33,6 +33,7 @@ use app::{
     emitters::{spawn_emitters, spawn_intervals_emitter, spawn_sync_emitter},
     events::QUIT_REQUESTED,
     intervals::IntervalsService,
+    quit_requests::QuitRequests,
     sync::{CloudClients, SyncService},
     vault::{TokenVault, VaultEntry},
     reconnects::Reconnects,
@@ -43,7 +44,7 @@ use app::{
 };
 use bluetooth::{device_context::DeviceContext, discovery::DeviceDiscovery};
 use commands::{
-    app::quit_app,
+    app::{quit_app, quit_request_shown},
     app_errors::take_pending_app_errors,
     built_in::{
         get_built_in_workout, list_built_in_workouts, plan_built_in_workout, save_built_in_workout,
@@ -205,14 +206,22 @@ pub fn run() {
 
 /**
  * Whether quitting waits for the rider to confirm it: while riding, a closed window would end
- * the workout. Tells the frontend to ask (`QUIT_REQUESTED`); without a frontend to ask it
- * quits.
+ * the workout. Tells the frontend to ask (`QUIT_REQUESTED`), which says it shows the question
+ * (`quit_request_shown`). Quits without a frontend to ask: the emit failed, or an earlier
+ * question went unseen (`QuitRequests`).
  */
 fn ask_before_quitting<R: Runtime>(handle: &AppHandle<R>) -> bool {
     let riding = handle
         .try_state::<WorkoutState>()
         .is_some_and(|workout| is_riding(workout.progress().as_ref()));
     if !riding {
+        return false;
+    }
+    let ask = handle
+        .try_state::<QuitRequests>()
+        .is_some_and(|requests| requests.ask(std::time::Instant::now()));
+    if !ask {
+        log::warn!("The frontend didn't show the question before quitting, quitting.");
         return false;
     }
     match handle.emit(QUIT_REQUESTED, ()) {
@@ -363,7 +372,8 @@ pub(crate) fn build_app<R: Runtime>(
             remove_sync_device,
             keep_sync_profile,
             take_pending_app_errors,
-            quit_app
+            quit_app,
+            quit_request_shown
         ])
         .build(context)
 }
@@ -374,6 +384,7 @@ pub(crate) fn build_app<R: Runtime>(
 fn set_up<R: Runtime>(app: &mut App<R>, setup: &Setup) {
     log::debug!("Initializing app state.");
     app.manage(WorkoutState::default());
+    app.manage(QuitRequests::default());
     let receivers = manage_channels(app);
 
     // Services that can be missing (no Bluetooth adapter, no trainer yet) or replaced
