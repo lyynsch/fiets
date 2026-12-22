@@ -21,7 +21,8 @@ interface RideControlsProps {
  * buttons solid and wide, to hit from the bike: only this interval, by 5 W per tap or skipped,
  * and the whole workout, by 1 % of every target per tap. The keys (`useRideKeys`) do the same.
  * A click doesn't focus a button, or the next Space would press it again instead of pausing;
- * Tab still does.
+ * Tab still does. From `md` on it is one row, so the screen fits a low window; the labels go
+ * above the values where there is no room beside them.
  */
 export const RideControls = ({ offset, onSkip, intensity }: RideControlsProps) => (
   <Grid
@@ -29,8 +30,8 @@ export const RideControls = ({ offset, onSkip, intensity }: RideControlsProps) =
     position="sticky"
     bottom={0}
     zIndex={1}
-    templateColumns={{ base: '1fr', lg: '1fr 1fr' }}
-    columnGap={8}
+    templateColumns={{ base: '1fr', md: '1fr 1fr' }}
+    columnGap={{ base: 4, lg: 8 }}
     rowGap={2}
     paddingX={{ base: 3, lg: 5 }}
     paddingY={2}
@@ -51,7 +52,7 @@ export const RideControls = ({ offset, onSkip, intensity }: RideControlsProps) =
       }}
       action={
         <Button
-          size={{ base: 'md', sm: 'xl' }}
+          size={{ base: 'md', sm: 'xl', md: 'lg', lg: 'xl' }}
           variant="outline"
           onClick={() => onSkip?.()}
           disabled={!onSkip}
@@ -111,16 +112,22 @@ const Stepper = ({
   <Grid
     role="group"
     aria-label={label}
-    templateColumns={{ base: '1fr auto', sm: '1fr auto 1fr' }}
+    templateColumns={{ base: '1fr auto', sm: '1fr auto 1fr', md: '1fr auto', lg: '1fr auto 1fr' }}
     alignItems="center"
     gap={3}>
-    <Text display={{ base: 'none', sm: 'block' }} textStyle="sm" {...LABEL}>
+    <Text
+      display={{ base: 'none', sm: 'block', md: 'none', lg: 'block' }}
+      textStyle="sm"
+      {...LABEL}>
       {label}
     </Text>
-    <Flex alignItems="center" gap={{ base: 2, sm: 4, lg: 2, xl: 4 }}>
+    <Flex alignItems="center" gap={{ base: 2, sm: 4, md: 2, xl: 4 }}>
       <Step {...easier} icon={<LuMinus />} />
       <Box minWidth="24" textAlign="center">
-        <Text display={{ base: 'block', sm: 'none' }} textStyle="2xs" {...LABEL}>
+        <Text
+          display={{ base: 'block', sm: 'none', md: 'block', lg: 'none' }}
+          textStyle="2xs"
+          {...LABEL}>
           {label}
         </Text>
         <Text
@@ -152,7 +159,7 @@ const Step = ({ label, onClick, icon }: StepButton & { icon: ReactNode }) => (
   <IconButton
     aria-label={label}
     size="xl"
-    minWidth={{ base: 14, sm: 24, lg: 14, xl: 20 }}
+    minWidth={{ base: 14, sm: 24, md: 14, xl: 20 }}
     onClick={() => onClick?.()}
     disabled={!onClick}>
     {icon}
