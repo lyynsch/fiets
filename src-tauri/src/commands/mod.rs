@@ -1,3 +1,4 @@
+pub mod app;
 pub mod app_errors;
 pub mod built_in;
 pub mod device;

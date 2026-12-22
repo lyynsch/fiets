@@ -17,8 +17,8 @@ interface RideTileProps {
 export const RideTile = ({ label, aside, colorPalette, children }: RideTileProps) => (
   <Flex
     direction="column"
-    gap={2}
-    padding={{ base: 4, lg: 5 }}
+    gap={{ base: 2, md: 'clamp(0.25rem, 1vh, 0.5rem)' }}
+    padding={{ base: 4, md: 'clamp(0.625rem, 2vh, 1.25rem)' }}
     borderWidth="1px"
     borderRadius="l3"
     bg={colorPalette ? 'colorPalette.subtle' : 'bg.panel'}
@@ -42,17 +42,20 @@ export const RideTile = ({ label, aside, colorPalette, children }: RideTileProps
   </Flex>
 );
 
-/** A value to read from the bike, with its unit smaller beside it */
+/**
+ * A value to read from the bike, with its unit smaller beside it. From `md` on it grows with
+ * the window, its height first, so the ride screen fits without scrolling.
+ */
 export const BigValue = ({ value, unit }: { value: string | number; unit?: string }) => (
   <Text
-    fontSize={{ base: '5xl', lg: '7xl' }}
+    fontSize={{ base: '5xl', md: 'clamp(2rem, min(7vh, 5vw), 4.5rem)' }}
     fontWeight="semibold"
     lineHeight="1"
     fontVariantNumeric="tabular-nums"
     whiteSpace="nowrap">
     {value}
     {unit && (
-      <Box as="span" fontSize={{ base: '2xl', lg: '3xl' }} color="fg.muted" marginStart={2}>
+      <Box as="span" fontSize="0.45em" color="fg.muted" marginStart={2}>
         {unit}
       </Box>
     )}

@@ -1,6 +1,5 @@
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 
-use btleplug::platform::Peripheral;
 use fiets_ftms::{
     connectivity::SubscriptionError,
     gatt::GattPeripheral,
@@ -13,6 +12,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::bluetooth::peripheral::BlePeripheral;
 use super::{
     connected_devices::ConnectedDevice,
     measurement::{heart_rate_measurement, Measurements},
@@ -27,7 +27,7 @@ const LOGGER_TARGET: &str = "HeartRateMonitor";
  * connected. It is set up and replaced as a whole (in a `Slot<HeartRateMonitor>`).
  */
 #[derive(Debug, Clone)]
-pub struct HeartRateMonitor<P: GattPeripheral = Peripheral> {
+pub struct HeartRateMonitor<P: GattPeripheral = BlePeripheral> {
     hrs: HeartRateService<P>,
     // Stops the monitor's tasks.
     token: CancellationToken,

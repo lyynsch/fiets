@@ -10,19 +10,29 @@ const BLUETOOTH_STATUS_KEY = ['bluetoothStatus'] as const;
 const DEVICES_IN_USE_KEY = ['devicesInUse'] as const;
 const RECONNECT_STATUS_KEY = ['reconnectStatus'] as const;
 
+const NO_DEVICES: BluetoothDevice[] = [];
+
 /**
- * The discovered devices, as the latest `devices_updated` (DEVICES_UPDATED in
- * src-tauri/src/app/events.rs) sent them. The backend sends the list only when it changes, so
- * `useFollowDevices` keeps it for the whole app, and the device page has it when it opens again.
+ * The discovered devices: the list the backend last sent (`get_discovered_devices`), loaded
+ * once, then each `devices_updated` (DEVICES_UPDATED in src-tauri/src/app/events.rs). The
+ * backend sends the list only when it changes, so a page loaded again (a reload) must ask for
+ * it. `useFollowDevices` keeps it for the whole app, and the device page has it when it opens
+ * again. None until loaded.
  */
-export const useDevices = (): BluetoothDevice[] =>
-  useQuery({
+export const useDevices = (): BluetoothDevice[] => {
+  const query = useQuery({
     queryKey: DEVICES_KEY,
-    queryFn: () => Promise.resolve<BluetoothDevice[]>([]),
-    initialData: [],
+    queryFn: () => invoke<BluetoothDevice[]>('get_discovered_devices'),
     staleTime: Infinity,
     gcTime: Infinity,
-  }).data;
+  });
+  useEffect(() => {
+    if (query.isError) {
+      showError('Could not get the devices found', query.error);
+    }
+  }, [query.isError, query.error]);
+  return query.data ?? NO_DEVICES;
+};
 
 /**
  * Keeps `useDevices` up to date, and `useDevicesInUse`: DEVICES_UPDATED also comes when the
@@ -32,6 +42,8 @@ export const useDevices = (): BluetoothDevice[] =>
 export const useFollowDevices = () => {
   const queryClient = useQueryClient();
   useTauriEvent<BluetoothDevice[]>('devices_updated', (devices) => {
+    // A load still under way may have read an older list: it mustn't overwrite this one.
+    void queryClient.cancelQueries({ queryKey: DEVICES_KEY });
     queryClient.setQueryData<BluetoothDevice[]>(DEVICES_KEY, devices);
     void queryClient.invalidateQueries({ queryKey: DEVICES_IN_USE_KEY });
   });

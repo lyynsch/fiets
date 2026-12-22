@@ -122,7 +122,10 @@ impl<P: GattPeripheral, H: SessionHandler> GattLink<P, H> {
      * Connects unless connected, and adopts the link unless it has a session. A link without
      * a session still counts as connected: `ensure_session`, or the supervisor's next check,
      * tries again. Gives up after `CONNECT_TIMEOUT` and then disconnects, since dropping the
-     * connect doesn't cancel the OS connect on every platform.
+     * connect doesn't cancel the OS connect on every platform, unless the link is up by then:
+     * BlueZ's connect also discovers the services, which takes far longer at a slow connection
+     * interval (37 s for a heart rate strap at 2 s). The link is kept then, and the next
+     * connect adopts it.
      */
     pub(crate) async fn connect(&self) -> Result<(), ConnectionError> {
         let _connecting = self.connecting.lock().await;
@@ -284,6 +287,10 @@ impl<P: GattPeripheral, H: SessionHandler> GattLink<P, H> {
                 Err(ConnectionError::Unknown(e.to_string()))
             }
             Err(_) => {
+                if self.is_connected().await {
+                    log::warn!(target: self.logger_target, "Connecting to peripheral {} timed out with the link up: keeping it while its services are discovered", self.peripheral.id());
+                    return Err(ConnectionError::Timeout);
+                }
                 log::error!(target: self.logger_target, "Connecting to peripheral {} timed out", self.peripheral.id());
                 match time::timeout(GATT_TIMEOUT, self.peripheral.disconnect()).await {
                     Ok(Ok(())) => {}

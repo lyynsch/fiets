@@ -1,7 +1,7 @@
-use btleplug::platform::Peripheral;
 use fiets_ftms::gatt::GattPeripheral;
 use tokio::sync::watch;
 
+use crate::bluetooth::peripheral::BlePeripheral;
 use crate::bluetooth::discovery::DeviceKind;
 
 use super::{heart_rate_monitor::HeartRateMonitor, trainer::Trainer};
@@ -38,7 +38,7 @@ pub trait ConnectedDevice {
  * connected.
  */
 #[derive(Debug)]
-pub struct ConnectedDevices<P: GattPeripheral = Peripheral> {
+pub struct ConnectedDevices<P: GattPeripheral = BlePeripheral> {
     pub trainer: Option<Trainer<P>>,
     pub heart_rate_monitor: Option<HeartRateMonitor<P>>,
 }

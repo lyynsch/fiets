@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 
-use btleplug::{api::Peripheral as ApiPeripheral, platform::Peripheral};
+use btleplug::api::Peripheral as ApiPeripheral;
 use tauri::State;
 use fiets_store::last_devices::LastDevices;
 
 use crate::{
     app::{
         channels::{
-            AppErrorChannel, BluetoothStatusChannel, DiscoveredDeviceChannel, MeasurementChannel,
+            AppErrorChannel, BluetoothStatusChannel, DeviceListChannel, DiscoveredDeviceChannel,
+            MeasurementChannel,
         },
         error::AppResult,
         reconnects::Reconnects,
@@ -21,6 +22,7 @@ use crate::{
     bluetooth::{
         device_context::{device_info, DeviceContext, DeviceInfo},
         discovery::{find_usable_devices, DeviceDiscovery, DeviceKind, DiscoveredDevice},
+        peripheral::BlePeripheral,
     },
     ipc::device::{
         BluetoothDevice, BluetoothStatusDto, DeviceKindDto, DevicesInUse, ReconnectStatusDto,
@@ -41,6 +43,17 @@ pub async fn get_bluetooth_status(
     status: State<'_, BluetoothStatusChannel>,
 ) -> AppResult<BluetoothStatusDto> {
     Ok(BluetoothStatusDto::from(*status.sender.borrow()))
+}
+
+/**
+ * The device list as DEVICES_UPDATED last sent it, which is sent only when it changes: what a
+ * page that loads (or reloads) shows until the next change.
+ */
+#[tauri::command(async)]
+pub async fn get_discovered_devices(
+    device_list: State<'_, DeviceListChannel>,
+) -> AppResult<Vec<BluetoothDevice>> {
+    Ok(device_list.sender.borrow().clone())
 }
 
 /**
@@ -135,7 +148,8 @@ pub async fn get_devices_in_use(
 /**
  * The device in use on `peripheral`, without its name if the adapter can't tell it.
  */
-async fn in_use(kind: DeviceKind, peripheral: &Peripheral, is_connected: bool) -> BluetoothDevice {
+async fn in_use(kind: DeviceKind, peripheral: &BlePeripheral, is_connected: bool) -> BluetoothDevice {
+    let peripheral = peripheral.inner();
     let info = device_info(peripheral).await.unwrap_or_else(|e| {
         log::warn!(target: &LOGGER_TARGET, "No device info for the {kind:?} in use. {e}");
         DeviceInfo {

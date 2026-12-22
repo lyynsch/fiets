@@ -736,6 +736,28 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_connect_that_times_out_with_the_link_up_keeps_it_for_the_next_one() {
+        guard(async {
+            let (fms, trainer) = service();
+            trainer.set_connect(ConnectBehaviour::HangLinkUp);
+
+            let result = fms.connect().await;
+
+            assert!(matches!(result, Err(ConnectionError::Timeout)));
+            assert!(!trainer.calls().contains(&Call::Disconnect));
+            assert_eq!(*fms.link_changes().borrow(), 0);
+
+            // The services are known by the next try: it adopts the link without connecting.
+            trainer.release_connect();
+            fms.connect().await.unwrap();
+            assert_eq!(trainer.count(&Call::Connect), 1);
+            assert!(fms.is_connected().await);
+            assert_eq!(*fms.link_changes().borrow(), 1);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn concurrent_calls_all_finish() {
         guard(async {
             let (fms, _trainer) = service();

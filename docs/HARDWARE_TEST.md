@@ -26,14 +26,16 @@ Before you start:
 1. Build with the intervals.icu client id if you have it (section 9), else without.
 2. Start Fiets with its log saved to a file:
    ```sh
-   npm run tauri dev 2>&1 | tee ~/fiets-hw-$(date +%F).log
+   npm run tauri dev 2>&1 | tee -a ~/fiets-hw-$(date +%F).log
    ```
-   The log is at debug level. To find a step later, search for its time or for the quoted
+   `-a` appends, so starting Fiets again keeps the earlier runs. The log is at debug level, and
+   its times are UTC. To find a step later, search for its time or for the quoted
    log lines below.
 3. In a second terminal, record the raw Bluetooth traffic, for byte-level questions:
    ```sh
-   sudo btmon -w ~/fiets-hw-$(date +%F).btsnoop
+   sudo btmon -w ~/fiets-hw-$(date +%F-%H%M).btsnoop
    ```
+   btmon can't append: the time in the name keeps a restart from overwriting the capture.
 4. A debug build uses its own database, `~/.local/share/dev.fiets/fiets-dev.db`, so your
    real rides are safe. Copy that file aside first if you want to keep what's in it.
 5. Set your FTP and weight under **Profile**.
@@ -42,25 +44,25 @@ Before you start:
 
 Open **Devices** and keep it open.
 
-- [ ] `bluetoothctl power off`: the page says to turn Bluetooth on, Connect is disabled.
+- [x] `bluetoothctl power off`: the page says to turn Bluetooth on, Connect is disabled.
       Log: `Bluetooth is Off`.
-- [ ] `bluetoothctl power on`: the note goes away and the search starts again by itself.
+- [x] `bluetoothctl power on`: the note goes away and the search starts again by itself.
       Devices show up again. Log: `Bluetooth is On`. A warning `already in progress` is
       harmless.
-- [ ] `rfkill block bluetooth`, then `rfkill unblock bluetooth`: the same as above.
-- [ ] `sudo systemctl restart bluetooth`: the adapter's events end. Log: `The adapter's events
+- [x] `rfkill block bluetooth`, then `rfkill unblock bluetooth`: the same as above.
+- [x] `sudo systemctl restart bluetooth`: the adapter's events end. Log: `The adapter's events
       ended`, the status becomes unknown, the search stops. Within about 15 s: `Bluetooth is
       On` again. Click **Search for devices**: devices are found again.
-- [ ] Only with a USB adapter: unplug it. Within about 15 s the status changes (note whether to
+- [x] Only with a USB adapter: unplug it. Within about 15 s the status changes (note whether to
       unknown or off). Plug it back in and note how long until it's on and searching again.
 
 ## 2. Discovery
 
 Checks (`LIMITATIONS.md`): *A trainer that also advertises the Heart Rate Service can't be the heart rate monitor*.
 
-- [ ] Wake the trainer (pedal a few turns). It shows under **Trainer** within a few seconds.
-- [ ] Put the strap on. It shows under **Heart rate monitor**.
-- [ ] If the trainer also advertises the Heart Rate Service, it shows under **Trainer** only.
+- [x] Wake the trainer (pedal a few turns). It shows under **Trainer** within a few seconds.
+- [x] Put the strap on. It shows under **Heart rate monitor**.
+- [x] If the trainer also advertises the Heart Rate Service, it shows under **Trainer** only.
 - [ ] Sit still with the strap on and the page open for 3 minutes. The strap must stay listed
       all the time. If it drops out and comes back, note how often: it means a sighting comes
       only with a signal change on your setup (see the entry).
@@ -76,53 +78,64 @@ Checks (`LIMITATIONS.md`): *A trainer that also advertises the Heart Rate Servic
 
 Checks: *A Thinkrider trainer's Supported Resistance Level Range is 3 bytes*.
 
-1. [ ] Click **Connect** beside the trainer. It shows as **Connected**. The log shows each step
+1. [x] Click **Connect** beside the trainer. It shows as **Connected**. The log shows each step
        of the setup: control requested, the features, `Supported power range: ...`. Note the
        range.
-2. [ ] Note what the log says about the resistance range: `Supported resistance range: ...`
+2. [x] Note what the log says about the resistance range: `Supported resistance range: ...`
        or `Could not read the supported resistance range: ...`. For the latter, find the read
        of `0x2AD6` in the btmon capture and note its bytes (a Thinkrider sends
        `01 C8 01`, see the entry).
 3. [ ] Pedal. Power, cadence and speed update about once a second. Compare them with the
        trainer's own app or a head unit. Write down any that are off by more than a few
        percent.
-4. [ ] If the trainer reports a resistance level, note one value from the log, and find the
+       Note: not available
+4. [x] If the trainer reports a resistance level, note one value from the log, and find the
        same Indoor Bike Data notification in the btmon capture (`btmon -r
        ~/fiets-hw-*.btsnoop`, handle of `0x2AD2`). The resistance level field is read as a
        signed 16-bit number: check that the value matches.
-5. [ ] **Disconnect**: the trainer is released (Reset) and leaves ERG. Connect again.
+5. [x] **Disconnect**: the trainer is released (Reset) and leaves ERG. Connect again.
 
 ## 4. Heart rate monitor
 
-1. [ ] Click **Connect** beside the strap. It shows as **Connected**, with the heart rate
+1. [x] Click **Connect** beside the strap. It shows as **Connected**, with the heart rate
        about once a second.
-2. [ ] Take the strap off (or loosen it). After a few seconds no heart rate is shown, not 0
+2. [x] Take the strap off (or loosen it). After a few seconds no heart rate is shown, not 0
        and not the last value. Note what the strap does: it may keep advertising or stop.
-3. [ ] Connecting or disconnecting the trainer leaves the strap connected.
+3. [x] Connecting or disconnecting the trainer leaves the strap connected.
 4. [ ] Walk out of range with the strap (another room, or wrap it in foil) for 30 s, then
-       come back. It shows **Reconnecting**, then **Connected** with the heart rate again.
-5. [ ] Try to connect the trainer as the heart rate monitor, if it is listed there at all: it
+       come back, with the devices page open (it searches). It shows **Reconnecting**, then
+       **Connected** with the heart rate again, without stopping the search.
+5. [x] Try to connect the trainer as the heart rate monitor, if it is listed there at all: it
        is refused, and the trainer stays connected.
+       Note: cant do, not available as hrm
 
 ## 5. Ride
 
-1. [ ] Pick a workout with a few blocks in the **Library**, **Ride**, **Start**.
-2. [ ] The trainer holds each block's target power (ERG). The resistance changes at each
+1. [ ] Pick a workout with a few blocks in the **Library**, **Ride**, **Start** without
+       pedalling. The overlay says **Ready**, *Start pedalling to begin the workout*, and the
+       time stands at 0. Pedal: it starts within a second. Stop pedalling: after about 3 s it
+       pauses (*Pedal to go on*) and the trainer lets go. Pedal again: it resumes and the
+       trainer takes the target. Pause with Space while pedalling: it stays paused until you
+       resume.
+2. [x] The trainer holds each block's target power (ERG). The resistance changes at each
        block, and the power tile follows the target. Its color: within 5 % is fine, 10 %
        warns, and nothing is judged for 5 s after a target change. Note whether that
        feels right from the saddle.
-3. [ ] Change the intensity with the bar and with ↑/↓. The trainer follows within a second of
+3. [x] Change the intensity with the bar and with ↑/↓. The trainer follows within a second of
        your last tap. Note whether that is quick enough.
-4. [ ] Pause and resume with Space. The trainer lets go while paused and takes the target
+4. [x] Pause and resume with Space. The trainer lets go while paused and takes the target
        again on resume.
 5. [ ] If the trainer has its own pause/stop button: press it. The ride screen shows the pause
        overlay; resume from the trainer if it can, else from Fiets.
-6. [ ] A free ride block releases the target: flat road, or the lowest resistance level.
-7. [ ] Leave the mouse and keyboard alone for longer than the screen's blank timeout (lower
+       - does not apply
+6. [x] A free ride block releases the target: flat road, or the lowest resistance level.
+7. [x] Leave the mouse and keyboard alone for longer than the screen's blank timeout (lower
        it in the system settings first if it's long). The screen stays on while the workout
        runs and while it's paused. After the workout it goes off as usual again.
-8. [ ] Note whether the numbers are readable from the saddle.
-9. [ ] Let it finish. The summary shows the ride. Power, cadence, speed, distance and heart rate
+8. [ ] Note whether the numbers are readable from the saddle. Make the window lower and
+       narrower: the ride screen shrinks to fit and never needs scrolling (a phone-narrow
+       window may).
+9. [x] Let it finish. The summary shows the ride. Power, cadence, speed, distance and heart rate
        all have values for the whole ride, with no unexpected gaps. It is in the **Calendar**.
 10. [ ] Ride a short one from each imported format (section 10: a `.mrc`, an `.erg` and a FIT
         file, a few minutes of each is enough; **Ready** shows the targets in watts). The
@@ -136,20 +149,22 @@ Checks: *A connect that `shutdown` cancels may still complete in the OS*.
 
 Start a workout and keep riding through these.
 
-1. [ ] Find the trainer's address (`bluetoothctl devices Connected`) and run
+1. [x] Find the trainer's address (`bluetoothctl devices Connected`) and run
        `bluetoothctl disconnect <address>`. Within a second the log shows `<id> disconnected`
        and `The link was reported lost`. The trainer shows **Reconnecting**, then
        **Connected**. Power values come back, and the trainer holds the target again (log:
        control requested again, the target applied).
-2. [ ] The same for the strap: the heart rate comes back.
-3. [ ] Switch the trainer off for 10 s, then on. The ride goes on. It reconnects by itself and
+2. [ ] The same for the strap: the heart rate comes back, within about a minute even when the
+       strap is at its slow 2 s interval (log: `The link to ... is up, its services aren't
+       known yet` or `timed out with the link up`, never a disconnect from Fiets).
+3. [x] Switch the trainer off for 10 s, then on. The ride goes on. It reconnects by itself and
        gets the current target again.
-4. [ ] Switch the trainer off and on as fast as you can (under 2 s off, if it allows that).
+4. [x] Switch the trainer off and on as fast as you can (under 2 s off, if it allows that).
        Afterwards power values still arrive and the trainer still holds the target. If
        power stops until the next block, that is the quick drop the entry describes. Note
        whether `The link was reported lost` was in the log.
-5. [ ] Walk the strap out of range during the ride and back.
-6. [ ] Stop the workout. The recording shows the gaps where devices were gone, and nothing
+5. [x] Walk the strap out of range during the ride and back.
+6. [x] Stop the workout. The recording shows the gaps where devices were gone, and nothing
        else is missing.
 
 ## 7. Startup, exit and recovery
@@ -159,21 +174,24 @@ Checks: *A device whose id changes isn't found again at startup*.
 The exit only shuts the session down since #89 (before, it panicked first), so steps 1 and 3
 are the first real check of it.
 
-1. [ ] Quit with both devices connected (no workout). The trainer leaves ERG. Start Fiets
+1. [x] Quit with both devices connected (no workout). The trainer leaves ERG. Start Fiets
        again with both on: **Devices** shows each as **Looking for it**, then connects it.
-2. [ ] Quit, switch the trainer off, start Fiets. It looks for 2 minutes, then says the
+2. [x] Quit, switch the trainer off, start Fiets. It looks for 2 minutes, then says the
        trainer wasn't found. Switch it on before the 2 minutes are up in a second try: it
        connects.
-3. [ ] Quit while a workout runs. The trainer is released, and the ride is saved: it's in the
-       calendar after the next start, with no toast.
-4. [ ] Kill Fiets during a workout: `pkill -9 -x fiets`. The trainer may stay in ERG until
+       - shows it as connected but this trainer can power itself with pedalling alone
+3. [ ] Close the window while a workout runs. Fiets asks first: **Keep riding** goes on with
+       the ride. Close it again and **Stop and quit**: the trainer is released, and the ride is
+       saved: it's in the calendar after the next start, with no toast.
+4. [x] Kill Fiets during a workout: `pkill -9 -x fiets`. The trainer may stay in ERG until
        you switch it off; that is expected. Start Fiets again: a toast says **Ride
        recovered**, **Open calendar** shows it, marked **Recovered**. At most about the last
        second is missing.
-5. [ ] Click Connect on a trainer that is switched off, and quit while it is still trying.
+5. [x] Click Connect on a trainer that is switched off, and quit while it is still trying.
        Fiets closes within about 3 s. Note whether the trainer shows as connected to
        something afterwards (`bluetoothctl info <address>`).
-6. [ ] The fallback file. Start a workout, then lock the database from another terminal and
+       - shows it as connected but this trainer can power itself with pedalling alone
+6. [x] The fallback file. Start a workout, then lock the database from another terminal and
        keep that shell open:
        ```sh
        sqlite3 ~/.local/share/dev.fiets/fiets-dev.db
@@ -186,9 +204,9 @@ are the first real check of it.
 
 ## 8. Ride numbers
 
-1. [ ] Open the ride from section 5 in the calendar and note its stats (average and normalized
+1. [x] Open the ride from section 5 in the calendar and note its stats (average and normalized
        power, IF, TSS, kJ, heart rate, cadence).
-2. [ ] Upload it to intervals.icu (section 9), or export the FIT file and open it in Golden
+2. [x] Upload it to intervals.icu (section 9), or export the FIT file and open it in Golden
        Cheetah. Note the same numbers there. Differences of a few percent can come from how
        each tool fills gaps (see the entry). Larger ones are a bug.
 
@@ -196,22 +214,23 @@ are the first real check of it.
 
 Needs the OAuth client id, with the redirect URI `http://127.0.0.1:41827/intervals/callback`.
 
-1. [ ] **Profile** → **Sync** → intervals.icu → **Connect**. The browser opens, you allow Fiets, the card shows your account.
-2. [ ] Quit and start Fiets: it is still connected (the token survived in the keychain).
-3. [ ] Plan a workout in Fiets for tomorrow. Within a minute it's on the intervals.icu calendar,
+1. [x] **Profile** → **Sync** → intervals.icu → **Connect**. The browser opens, you allow Fiets, the card shows your account.
+2. [x] Quit and start Fiets: it is still connected (the token survived in the keychain).
+3. [x] Plan a workout in Fiets for tomorrow. Within a minute it's on the intervals.icu calendar,
        with its blocks.
-4. [ ] Plan a workout in intervals.icu. After **Sync now** it's in Fiets with its blocks. Note
+4. [x] Plan a workout in intervals.icu. After **Sync now** it's in Fiets with its blocks. Note
        in the log whether each workout was downloaded on its own (one call per event): then
        the event list didn't carry the `.zwo`.
-5. [ ] Move it in intervals.icu. After **Sync now** it has moved in Fiets.
+5. [x] Move it in intervals.icu. After **Sync now** it has moved in Fiets.
 6. [ ] Change only the name of an event in intervals.icu, sync, and check that nothing else on
        it changed.
-7. [ ] Delete a plan in Fiets: after the next sync it's gone from intervals.icu. Delete one in
+       - rename does not work
+7. [x] Delete a plan in Fiets: after the next sync it's gone from intervals.icu. Delete one in
        intervals.icu: after **Sync now** it's gone from Fiets.
-8. [ ] Ride a planned one (a short one) and finish. The ride is uploaded within a few minutes,
+8. [x] Ride a planned one (a short one) and finish. The ride is uploaded within a few minutes,
        and the plan shows as done on intervals.icu. The ride's upload in the calendar opens
        the activity.
-9. [ ] Disconnect. The card says so, and nothing more is uploaded.
+9. [x] Disconnect. The card says so, and nothing more is uploaded.
 
 ## 10. Workout files from other apps
 
@@ -260,7 +279,29 @@ tee ~/fiets-android-$(date +%F).log` running.
 
 | Section | Step | Time | What happened / numbers |
 |---|---|---|---|
-| | | | |
+| 1 | power off/on | 2026-12-08 07:46:45, 07:47:16 | As expected. The trainer reconnected 14 s and 20 s after `Bluetooth is On`. While Bluetooth was off the supervisor kept retrying, `Input/output error` at ERROR level. |
+| 1 | rfkill, restart bluetooth, USB | 2026-12-08 | Ticked, but not in the log or capture: `tee` and `btmon -w` overwrote both when Fiets was started again (setup now appends). To run again. |
+| 2 | trainer, strap | 07:45:22 | Both found within a second of the search starting. The trainer (Think XX02) doesn't advertise the Heart Rate Service, so the step about it doesn't apply. |
+| 2 | strap connect | 07:46:27, 07:46:40, 07:52:07 | The strap (HRMPro+) never connected: `Connecting ... timed out` after 10 s each time. BlueZ started a connection only when its discovery cycle ended (about every 10.5 s; every LE Create Connection in the capture follows a "Discovering: stopped"), and the strap's service discovery at a 255 ms interval took about 4 s more. Fixed: the scan pauses while connecting, and the rider's connect waits 20 s. |
+| 2 | white page | 07:46–07:52 | The page went white. The top-level error page called a router hook outside the router and crashed itself. Fixed: it shows the error. What threw first isn't known: next time copy the webview console (right-click, Inspect). |
+| 2 | strap not listed | 07:48:21–07:51:31 | After the page reloaded (Vite restarted on an `.env.example` change), the strap wasn't listed until the trainer's disconnect changed the list: the backend sends the list only when it changes, and the reloaded page started empty. Fixed: the page loads the current list (`get_discovered_devices`). |
+| 2 | trainer off while connected | | Not in the capture: the trainer streamed Indoor Bike Data (all zeros) without a gap from 07:47:34 to 07:51:32 and from 07:53:42 to the end. To repeat, noting the time and whether the trainer's lights go out. |
+| 3 | 1, 2 | 07:46:11 | Power range 0–2000 W, increment 1. Resistance range: `Could not read ...: [01, C8, 01]`, as in the Thinkrider entry. |
+| 3 | 4 | | Doesn't apply: the trainer's Indoor Bike Data has flags `0x0044` (speed, cadence and power), no resistance level. |
+| 3 | 5 | 07:53:23 | Reset succeeded. After the reconnects at 07:47, Disconnect (07:51:31) logged `No control over the trainer, not resetting it`: control wasn't requested again without a workout. |
+
+| 4 | 4 | 2026-12-08 08:16:49–08:19:28 | The strap's link timed out; five reconnects failed with the search running, though the strap advertised: no LE Create Connection until the search stopped, then it connected 1.5 s later. Fixed: every connect pauses the search (`BlePeripheral`). |
+| 4 | log, capture | 2026-12-08 | The log covers only 08:40–08:44 (sections 7.6 and 9), the capture 08:12–08:45: the old setup commands from the shell history overwrote both. |
+| 5 | 1–6 | | ERG held 29 W for 30 W and 54 W for 55 W; pauses and the free ride released the target, intensity 101–116 % moved it, the ramp stepped every 15 s. Asked for: start on pedalling, pause when it stops. Built (`AutoPause`), to test. |
+| 5 | 8 | | The tiles needed scrolling at some window heights. Fixed: the screen fits the window from `md` on. To test. |
+| 6 | 1 | 08:31:33 | The trainer was back after 0.6 s; the ride has a 3.6 s power gap. |
+| 6 | 2 | 08:32:04–08:33:11 | The strap was gone 100 s: five reconnects at its 2 s interval, each torn down by Fiets after 10 s while BlueZ still discovered the services. Then the heart rate came every 4 to 6 s. Fixed: a link that is up is kept. The slow interval itself stays (`KNOWN_ISSUES.md`). |
+| 6, 7 | 6: 3, 4; 7: 2, 5 | | Not tested: the trainer powers itself by pedalling, so switching it off doesn't drop its link. |
+| 6 | 5 | | No strap drop in the capture during the ride. To repeat. |
+| 7 | 1, 4, 6 | | As expected: both reconnected after the start (9 s and 11 s), the killed ride is `recovered`, the fallback file was imported and its folder is empty. |
+| 7 | 3 | | Asked for: confirm before quitting during a workout. Built, to test. |
+| 9 | 6 | | Renaming an event on intervals.icu didn't rename the plan: an event with the same targets kept Fiets's workout, name included. Fixed. |
+| 9 | 8 | | Not checked: no plan is left and no ride is linked to one (the deletes of step 7 unlink the rides). |
 
 Afterwards, update `KNOWN_ISSUES.md` and `LIMITATIONS.md`: remove an entry the session showed
 fixed or lifted, and add one to `KNOWN_ISSUES.md` for anything that broke and isn't fixed at once, with the numbers you measured.

@@ -7,6 +7,7 @@ pub mod error;
 pub mod events;
 pub mod intervals;
 pub mod pending_errors;
+pub mod quit_requests;
 pub mod reconnects;
 pub mod recovered_rides;
 pub mod screen;

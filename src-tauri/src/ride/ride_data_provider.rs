@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use btleplug::platform::Peripheral;
 use thiserror::Error;
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
@@ -11,6 +10,7 @@ use fiets_ftms::{
     gatt::GattPeripheral,
 };
 
+use crate::bluetooth::peripheral::BlePeripheral;
 use super::measurement::{trainer_measurement, Measurements};
 
 static LOGGER_TARGET: &str = "RideDataProvider";
@@ -26,7 +26,7 @@ pub enum RideDataProviderError {
 }
 
 #[derive(Debug, Clone)]
-pub struct RideDataProvider<P: GattPeripheral = Peripheral> {
+pub struct RideDataProvider<P: GattPeripheral = BlePeripheral> {
     fitness_machine_service: FitnessMachineService<P>,
     measurements: Measurements,
     // Every stream's token is a child of it, so cancelling it stops the stream, also one that

@@ -14,6 +14,14 @@ change lifts a limitation, remove its entry in the same commit.
   seconds to reach 200 % of FTP, so a 10 to 20 s sprint is mostly that climb. There is no
   free-sprint block (resistance released, ridden all out) yet.
 - **Cadence targets are only shown.** The rider sees them; the trainer never gets them.
+- **The auto start and pause can't be switched off or tuned.** A workout waits for pedalling
+  (10 rpm, or 10 W without a cadence; it runs for the first 2 s, while a trainer's cadence
+  may still read 0) and pauses after 3 s without it (`ride/auto_pause.rs`).
+  There is no setting for either, and a trainer that sends neither cadence nor power never
+  pauses by itself.
+- **Only closing the window asks before quitting during a workout.** A kill or a crash ends the
+  ride at once (the recording is recovered at the next start), and Android's back gesture and
+  task switcher don't ask.
 - **Bluetooth FTMS and the Heart Rate Service only.** No ANT+, no proprietary trainer
   protocols, no separate power meter or cadence sensor (Cycling Power and Cycling Speed and
   Cadence services).

@@ -235,13 +235,17 @@ Discovery takes the devices the adapter sees while it scans (each looked up at m
 couple of seconds, however often it advertises), keeps only fitness machines (indoor bikes)
 and heart rate monitors, and passes them on with their kind, and says when it stops. An
 emitter keeps the list and sends it when it changes, or when a known device connects or
-disconnects. A device not seen for a minute of scanning leaves the list, unless it is in use
+disconnects; it also keeps the last one sent, for a page that loads afterwards. A device not seen for a minute of scanning leaves the list, unless it is in use
 (a connected device stops advertising); while discovery is stopped, nothing ages. Commands that need Bluetooth fail
 right away while it is off or not allowed, instead of running into a timeout; when it comes
 back on, scanning resumes by itself.
 
 Connecting replaces what the slot holds: shut down the old device, connect, find the service,
-set it up, put it into the slot. Any failure along the way disconnects the device again. A
+set it up, put it into the slot. The scan pauses while any connect runs, the link supervisor's
+reconnects too: BlueZ starts no connection while its discovery runs. BlueZ's connect also
+discovers the services, which a device at a slow connection interval takes far longer for
+(a heart rate strap at 2 s: 37 s), so a link that is up is kept and waited for rather than
+dropped and started again. Any other failure along the way disconnects the device again. A
 device already in use as the other kind is refused before anything changes, so its link stays
 up.
 
@@ -296,7 +300,9 @@ on the trainer's target writer. The runner keeps one clock, sets each segment's 
 boundary (adjusted by the current intensity), reports the segment's cadence target, and
 handles pause, resume, stop and intensity changes. It also reports the cue shown: from its
 time for its duration, or 10 s, until the next. Pauses and
-resumes pressed on the trainer reach the runner the same way. The workout's progress is
+resumes pressed on the trainer reach the runner the same way, and so do the automatic ones:
+the workout waits for the rider to pedal and pauses a few seconds after they stop, from the
+trainer's measurements, but never resumes a pause of the rider's. The workout's progress is
 published as the latest state, so the UI follows the workout rather than its own buttons.
 
 ### Recording

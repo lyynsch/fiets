@@ -6,7 +6,7 @@ import { ErrorBoundary } from 'react-error-boundary';
 
 import { Provider } from '@/components/ui/provider';
 import { RouterProvider } from 'react-router-dom';
-import { ErrorPage } from './ErrorPage';
+import { BoundaryErrorPage } from './ErrorPage';
 import { router } from './routing';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -17,7 +17,7 @@ const queryClient = new QueryClient();
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
     <Provider>
-      <ErrorBoundary fallback={<ErrorPage />}>
+      <ErrorBoundary FallbackComponent={BoundaryErrorPage}>
         <QueryClientProvider client={queryClient}>
           <RouterProvider router={router} />
           <ReactQueryDevtools initialIsOpen={false} />

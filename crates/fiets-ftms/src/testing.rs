@@ -264,6 +264,11 @@ pub enum ConnectBehaviour {
     Fail,
     /** Waits for `release_connect`, then succeeds */
     Hang,
+    /**
+     * Brings the link up at once, then waits for `release_connect`: BlueZ discovering the
+     * services of a device at a slow connection interval.
+     */
+    HangLinkUp,
 }
 
 #[derive(Debug, Default)]
@@ -446,6 +451,10 @@ impl GattPeripheral for FakePeripheral {
                 return Err(btleplug::Error::Other("simulated connect failure".into()))
             }
             ConnectBehaviour::Hang => self.release_connect.notified().await,
+            ConnectBehaviour::HangLinkUp => {
+                self.state().connected = true;
+                self.release_connect.notified().await;
+            }
         }
         self.state().connected = true;
         Ok(())
