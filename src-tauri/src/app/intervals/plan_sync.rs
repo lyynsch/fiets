@@ -173,12 +173,26 @@ async fn run<Tz: TimeZone>(
             };
             let local = plan.and_then(|plan| locals.get(&plan).copied());
             let current = local.and_then(|local| local.workout.as_ref());
+            let last_synced = local.and_then(|local| local.plan.synced.as_ref());
+            // The content intervals.icu has, when it isn't what the plan ends up with.
+            let mut theirs_differ = None;
             let (pulled, resulting) = match (&remote.workout, current) {
-                // A rename alone changes the workout too: the plan's name is its workout's.
-                (Some(theirs), Some(ours))
-                    if ours.name == theirs.name && same_targets(&ours.blocks, &theirs.blocks) =>
-                {
-                    (PulledWorkout::Keep, Some(ours.clone()))
+                (Some(theirs), Some(ours)) if same_targets(&ours.blocks, &theirs.blocks) => {
+                    if ours.name == theirs.name {
+                        (PulledWorkout::Keep, Some(ours.clone()))
+                    } else if renamed_there(theirs, ours, last_synced) {
+                        // A rename alone changes the workout too: the plan's name is its
+                        // workout's.
+                        (PulledWorkout::Replace(theirs.clone()), Some(theirs.clone()))
+                    } else {
+                        // Renamed here only: the plan keeps its library workout, and its name
+                        // goes to intervals.icu in the next round.
+                        theirs_differ = Some(content(&Workout {
+                            name: theirs.name.clone(),
+                            ..ours.clone()
+                        }));
+                        (PulledWorkout::Keep, Some(ours.clone()))
+                    }
                 }
                 (Some(theirs), _) => (PulledWorkout::Replace(theirs.clone()), Some(theirs.clone())),
                 (None, ours) => (PulledWorkout::Keep, ours.cloned()),
@@ -186,7 +200,9 @@ async fn run<Tz: TimeZone>(
             let planned_for = days.start_of(remote.event.date);
             let synced = SyncedState {
                 planned_for,
-                content: resulting.as_ref().map(content).unwrap_or_default(),
+                content: theirs_differ
+                    .or_else(|| resulting.as_ref().map(content))
+                    .unwrap_or_default(),
                 updated: remote.event.updated.clone(),
             };
             links
@@ -252,6 +268,22 @@ async fn run<Tz: TimeZone>(
 /** The fingerprint of what a workout looks like on intervals.icu */
 fn content(workout: &Workout) -> String {
     fingerprint(&workout.name, &to_zwo(workout))
+}
+
+/**
+ * Whether the event's name changed since the plan and the event last agreed (`synced`), for
+ * an event whose workout has the same targets as the plan's (`ours`): the agreed content is
+ * then their name with our blocks and cues. Without an agreement, any other name counts.
+ */
+fn renamed_there(theirs: &Workout, ours: &Workout, synced: Option<&SyncedState>) -> bool {
+    let Some(synced) = synced else {
+        return true;
+    };
+    let unrenamed = Workout {
+        name: theirs.name.clone(),
+        ..ours.clone()
+    };
+    content(&unrenamed) != synced.content
 }
 
 /** A plan with what the sync works out from it */
@@ -459,6 +491,28 @@ mod tests {
         let stored = store.plans.get(plan.id).await.unwrap();
         assert_eq!(stored.planned_for, 3 * DAY);
         assert_eq!(stored.workout_id, Some(workout));
+    }
+
+    #[tokio::test]
+    async fn a_rename_here_survives_a_move_there_and_goes_to_intervals() {
+        let (_dir, store, fake) = setup();
+        let workout = library_workout(&store).await;
+        let plan = store.plans.plan(workout, 2 * DAY, None).await.unwrap();
+        sync(&fake, &store).await.unwrap();
+        let event = fake.events()[0].id;
+
+        store.library.rename(workout, "Sweet spot, long").await.unwrap();
+        fake.edit_event(event, |event| event.date = day(3));
+        sync(&fake, &store).await.unwrap();
+
+        let stored = store.plans.get(plan.id).await.unwrap();
+        assert_eq!(stored.planned_for, 3 * DAY);
+        assert_eq!(stored.workout_id, Some(workout), "still the library's");
+        assert_eq!(stored.workout_name.as_deref(), Some("Sweet spot, long"));
+        sync(&fake, &store).await.unwrap();
+        assert_eq!(fake.events()[0].name, "Sweet spot, long");
+        let again = sync(&fake, &store).await.unwrap();
+        assert_eq!(again, PlanSyncReport::default(), "in step after the rename");
     }
 
     #[tokio::test]
