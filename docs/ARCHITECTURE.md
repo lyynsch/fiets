@@ -303,11 +303,11 @@ handles pause, resume, stop, skips and intensity changes. A step is what the rid
 interval: a steady block, a whole ramp, one on or off part. A skip moves the clock to the next
 step's start, so the clock is the place in the workout, while a recording's workout time stays
 the time ridden; the recording keeps each skip, from which the live chart places its points. A
-skip and an offset name the step they mean, so one sent late doesn't hit the next one. Another
-skip within a second is ignored, as the second tap of a double tap may already name the next
-step, and the last step can't be skipped, as that would end the workout. An offset leaves a
-target that has power at least 1 W, also when the intensity goes down after it. The runner also reports the cue shown: from its
-time for its duration, or 10 s, until the next. Pauses and
+skip and an offset name the step they mean, so one sent late doesn't hit the next one. A
+skip within a second of a step following another is ignored, as the second tap of a double tap,
+or a tap meant for a step that just ran out, may already name the next step, and the last step
+can't be skipped, as that would end the workout. An offset leaves a target that has power at least 1 W, also when the intensity goes down after it. The runner also reports the cue shown: from its
+time for its duration, or 10 s, until the next, but not past a skip. Pauses and
 resumes pressed on the trainer reach the runner the same way, and so do the automatic ones:
 the workout waits for the rider to pedal and pauses a few seconds after they stop, from the
 trainer's measurements, but never resumes a pause of the rider's. The workout's progress is

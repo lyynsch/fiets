@@ -26,8 +26,9 @@ pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
  */
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 /**
- * How long after a skip another one is ignored. The status names the new step at once, so the
- * second tap of a double tap may already mean that one, and a skip can't be taken back.
+ * How long after a step follows another a skip is ignored. The status names the new step at
+ * once, so the second tap of a double tap, or a tap meant for a step that just ran out, may
+ * already name the new one, and a skip can't be taken back.
  */
 pub const SKIP_GUARD: Duration = Duration::from_secs(1);
 const COMMAND_BUFFER: usize = 8;
@@ -50,9 +51,10 @@ pub enum Command {
     SetIntensity(Intensity),
     /**
      * Goes on with the step after the one that starts at `from`, workout time. Ignored when
-     * another step is being ridden (it ended meanwhile), within `SKIP_GUARD` of the last skip
-     * (a double tap), and for the last step: a slip must not end the workout. While paused,
-     * the workout stays paused.
+     * another step is being ridden (it ended meanwhile), within `SKIP_GUARD` of the step
+     * following another, skipped or ridden to its end, and for the last step: a slip must not
+     * end the workout. A cue from before the new step isn't shown any more. While paused, the
+     * workout stays paused.
      */
     SkipStep {
         from: Duration,
@@ -253,10 +255,13 @@ async fn run(
     let ftp = plan.ftp();
     let mut intensity = Intensity::default();
     let mut clock = Clock::started();
-    // The start of the step `step_offset` is for, and the offset.
-    let mut offset_step = Duration::ZERO;
+    // The start of the step being ridden, when it followed another (None for the first), and
+    // its offset.
+    let mut step_start = Duration::ZERO;
+    let mut step_began: Option<Instant> = None;
     let mut step_offset = 0;
-    let mut skipped_at: Option<Instant> = None;
+    // Where the last skip went.
+    let mut skipped_to = Duration::ZERO;
     let mut last_target = None;
     let end = loop {
         let elapsed = clock.elapsed();
@@ -265,8 +270,9 @@ async fn run(
         else {
             break Phase::Finished;
         };
-        if step.start != offset_step {
-            offset_step = step.start;
+        if step.start != step_start {
+            step_start = step.start;
+            step_began = Some(Instant::now());
             step_offset = 0;
         }
         let (phase, target, cadence, cue) = if clock.is_paused() {
@@ -276,7 +282,10 @@ async fn run(
                 Phase::Running,
                 offset_target(intensity.adjust(segment.target), step_offset),
                 segment.cadence,
-                plan.cue_at(elapsed).map(str::to_owned),
+                // A cue can outlast its step, but not the skip of it.
+                plan.cue_at(elapsed)
+                    .filter(|cue| cue.start >= skipped_to)
+                    .map(|cue| cue.message.clone()),
             )
         };
         // The writer only writes changes, and only changes are events.
@@ -326,9 +335,9 @@ async fn run(
                     }
                 }
                 Some(Command::SkipStep { from }) => {
-                    let double_tap = skipped_at.is_some_and(|at| at.elapsed() < SKIP_GUARD);
-                    if from == step.start && step.end < total && !double_tap {
-                        skipped_at = Some(Instant::now());
+                    let just_began = step_began.is_some_and(|at| at.elapsed() < SKIP_GUARD);
+                    if from == step.start && step.end < total && !just_began {
+                        skipped_to = step.end;
                         clock.jump_to(step.end);
                         let to_ms = u64::try_from(step.end.as_millis()).unwrap_or(u64::MAX);
                         log::info!(target: LOGGER_TARGET, "Skipped to {to_ms} ms");
@@ -898,6 +907,55 @@ mod tests {
             skip(&handle, 30);
             settle().await;
             assert_eq!(handle.status().borrow().segment, Some(2));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_skip_just_after_a_step_ran_out_leaves_the_next_one() {
+        guard(async {
+            let handle = WorkoutHandle::start(intervals(2, 30, 60), RecordingSink::new());
+
+            sleep(Duration::from_millis(30_200)).await;
+            skip(&handle, 30);
+            settle().await;
+            assert_eq!(handle.status().borrow().segment, Some(1));
+
+            sleep(SKIP_GUARD).await;
+            skip(&handle, 30);
+            settle().await;
+            assert_eq!(handle.status().borrow().segment, Some(2));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_skip_leaves_the_skipped_steps_cue_behind() {
+        guard(async {
+            let cue = |block, offset_ms, message: &str| Cue {
+                block,
+                offset_ms,
+                message: message.to_owned(),
+                duration_ms: None,
+            };
+            let workout = Workout {
+                name: "Cues".to_owned(),
+                blocks: vec![steady(60, 1.0), steady(60, 0.5)],
+                cues: vec![cue(0, 55_000, "All out"), cue(1, 7_000, "Easy")],
+            };
+            let plan = WorkoutPlan::of_workout(&workout, 200);
+            // Shown past the step's end when that is ridden.
+            assert!(plan.cue_at(secs(61)).is_some());
+            let handle = WorkoutHandle::start(plan, RecordingSink::new());
+
+            sleep(secs(20)).await;
+            skip(&handle, 0);
+            settle().await;
+            assert_eq!(handle.status().borrow().elapsed, secs(60));
+            assert_eq!(handle.status().borrow().cue, None);
+
+            sleep(secs(8)).await;
+            assert_eq!(handle.status().borrow().cue.as_deref(), Some("Easy"));
         })
         .await;
     }

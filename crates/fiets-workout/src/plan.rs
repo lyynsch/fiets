@@ -88,13 +88,10 @@ impl WorkoutPlan {
         &self.cues
     }
 
-    /** The message shown at `elapsed`, if any */
-    pub fn cue_at(&self, elapsed: Duration) -> Option<&str> {
+    /** The cue shown at `elapsed`, if any */
+    pub fn cue_at(&self, elapsed: Duration) -> Option<&CueSpan> {
         let index = self.cues.partition_point(|cue| cue.end <= elapsed);
-        self.cues
-            .get(index)
-            .filter(|cue| cue.start <= elapsed)
-            .map(|cue| cue.message.as_str())
+        self.cues.get(index).filter(|cue| cue.start <= elapsed)
     }
 
     /** The first time after `elapsed` a cue appears or goes */
@@ -429,9 +426,10 @@ mod tests {
                 (115, 120, "Done"),
             ]
         );
-        assert_eq!(plan.cue_at(secs(4)), Some("Go"));
-        assert_eq!(plan.cue_at(secs(35)), None);
-        assert_eq!(plan.cue_at(secs(119)), Some("Done"));
+        let message_at = |at| plan.cue_at(secs(at)).map(|cue| cue.message.as_str());
+        assert_eq!(message_at(4), Some("Go"));
+        assert_eq!(message_at(35), None);
+        assert_eq!(message_at(119), Some("Done"));
         assert_eq!(plan.next_cue_change(secs(0)), Some(secs(5)));
         assert_eq!(plan.next_cue_change(secs(40)), Some(secs(50)));
         assert_eq!(plan.next_cue_change(secs(115)), Some(secs(120)));
