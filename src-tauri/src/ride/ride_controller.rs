@@ -125,7 +125,7 @@ impl<P: GattPeripheral> RideController<P> {
 
     /**
      * Holds a resistance, `percent` of the trainer's range. A trainer that has none, or refuses
-     * the level, is released instead: it would hold the last power through the block. That is
+     * or fails to set the level, is released instead: it would hold the last power through the block. That is
      * `ResistanceUnsupported` the first time, then Ok, so a workout with many sprints tells the
      * rider once.
      */
@@ -137,7 +137,14 @@ impl<P: GattPeripheral> RideController<P> {
                 .send_command(ControlPointCommand::SetTargetResistance(level))
                 .await
             {
-                Err(e) if e.is_rejection() => {
+                // Failed counts too: retried, the trainer would hold the last power meanwhile.
+                Err(
+                    e @ RideControllerError::ControlPoint(
+                        ControlPointError::OpCodeNotSupported(_)
+                        | ControlPointError::InvalidParameter(_)
+                        | ControlPointError::OperationFailed(_),
+                    ),
+                ) => {
                     log::warn!(target: &LOGGER_TARGET, "The trainer refused resistance level {level}: {e}");
                 }
                 result => return result,
@@ -366,6 +373,27 @@ mod tests {
             "{:?}",
             peripheral.calls()
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_trainer_that_fails_to_hold_a_resistance_is_released() {
+        let peripheral = FakePeripheral::new().with_control_point_responder();
+        // Simulation, power and resistance targets; the last answered with "operation failed".
+        let controller = initialized(&peripheral, 0x0C, &[1, 200, 1]).await;
+        controller.limits.write().await.features = Some(features(SIMULATION | RESISTANCE | POWER));
+        peripheral.answer_control_point_with(0x04, 0x04);
+
+        let result = controller.apply(Target::Resistance(50)).await;
+
+        assert!(
+            matches!(result, Err(RideControllerError::ResistanceUnsupported)),
+            "{result:?}"
+        );
+        let released = peripheral
+            .calls()
+            .iter()
+            .any(|call| matches!(call, Call::Write(_, data) if data.first() == Some(&0x11)));
+        assert!(released, "{:?}", peripheral.calls());
     }
 
     #[test]
