@@ -1,6 +1,8 @@
-use tauri::State;
+use std::time::Duration;
+
 use fiets_store::recording_journal::WorkoutJournal;
 use fiets_workout::runner::Command;
+use tauri::State;
 
 use crate::{
     app::{error::AppResult, session, state::Slot},
@@ -56,6 +58,40 @@ pub async fn set_workout_intensity(
     workout_state: State<'_, WorkoutState>,
 ) -> AppResult<()> {
     workout_state.set_intensity(intensity.into()).await?;
+    Ok(())
+}
+
+/**
+ * Skips the rest of the interval that starts at `step_start_ms` in the workout and goes on with
+ * the next one. Does nothing when that interval isn't the one being ridden, or is the last, or
+ * within a second of the last skip (a double tap).
+ */
+#[tauri::command(async)]
+pub async fn skip_workout_step(
+    step_start_ms: u64,
+    workout_state: State<'_, WorkoutState>,
+) -> AppResult<()> {
+    let from = Duration::from_millis(step_start_ms);
+    workout_state
+        .send_command(Command::SkipStep { from })
+        .await?;
+    Ok(())
+}
+
+/**
+ * Makes only the interval that starts at `step_start_ms` harder or easier, by `watts` on top
+ * of the intensity. Does nothing when that interval isn't the one being ridden.
+ */
+#[tauri::command(async)]
+pub async fn set_workout_step_offset(
+    step_start_ms: u64,
+    watts: i16,
+    workout_state: State<'_, WorkoutState>,
+) -> AppResult<()> {
+    let step = Duration::from_millis(step_start_ms);
+    workout_state
+        .send_command(Command::SetStepOffset { step, watts })
+        .await?;
     Ok(())
 }
 

@@ -372,7 +372,8 @@ impl<J: RecordingJournal> Recorder<J> {
                         WorkoutEvent::Ended(phase) => break (RecordEnd::from(phase), t_ms),
                         WorkoutEvent::Paused
                         | WorkoutEvent::Resumed
-                        | WorkoutEvent::IntensityChanged(_) => flush_now = true,
+                        | WorkoutEvent::IntensityChanged(_)
+                        | WorkoutEvent::Skipped { .. } => flush_now = true,
                         WorkoutEvent::TargetChanged(_) => {}
                     }
                 }

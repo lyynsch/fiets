@@ -4,7 +4,7 @@ import { Intensity, WorkoutPhase } from './workoutProgress.models';
 export interface Points<T> {
   /** ms since the start, pauses included */
   tMs: number[];
-  /** workout time, frozen while paused */
+  /** The time ridden, frozen while paused */
   workoutMs: number[];
   values: T[];
 }
@@ -41,6 +41,17 @@ export interface IntensityChangeDto {
   intensity: Intensity;
 }
 
+/**
+ * `SkipDto`: the rest of an interval was skipped. From here on the place in the workout is
+ * ahead of `workoutMs`, the time ridden.
+ */
+export interface Skip {
+  atMs: number;
+  workoutMs: number;
+  /** Where in the workout it went on, ms from its start as planned */
+  toMs: number;
+}
+
 /** `LiveRecording`: the recording so far, `get_live_recording` */
 export interface LiveRecording {
   recordingId: string;
@@ -53,6 +64,7 @@ export interface LiveRecording {
   ftp: number;
   pauses: Pause[];
   intensities: IntensityChangeDto[];
+  skips: Skip[];
   series: Series;
 }
 
@@ -70,6 +82,7 @@ export type RecordingUpdateEvent =
   | { kind: 'paused' }
   | { kind: 'resumed' }
   | { kind: 'intensityChanged'; intensity: Intensity }
+  | { kind: 'skipped'; toMs: number }
   | { kind: 'targetChanged'; power: number | null }
   | { kind: 'ended'; phase: WorkoutPhase };
 
@@ -167,9 +180,35 @@ export const applyUpdate = (recording: LiveRecording, update: RecordingUpdate): 
         { atMs: tMs, workoutMs, intensity: event.intensity },
       ];
       break;
+    case 'skipped':
+      next.skips = [...recording.skips, { atMs: tMs, workoutMs, toMs: event.toMs }];
+      break;
     case 'targetChanged':
       next.series = { ...series, targetPower: push(series.targetPower, event.power) };
       break;
   }
   return next;
+};
+
+/** Where in the workout a point was recorded */
+export interface Place {
+  /** ms from the workout's start as planned */
+  ms: number;
+  /** The first point after a skip: a line to it would cross what wasn't ridden */
+  afterSkip: boolean;
+}
+
+/** Where in the workout each of `points` was recorded: the time ridden plus what was skipped */
+export const placesInWorkout = (points: Points<unknown>, skips: Skip[]): Place[] => {
+  let passed = 0;
+  let aheadMs = 0;
+  return points.workoutMs.map((workoutMs, i) => {
+    let afterSkip = false;
+    while (passed < skips.length && points.tMs[i] >= skips[passed].atMs) {
+      aheadMs = skips[passed].toMs - skips[passed].workoutMs;
+      passed++;
+      afterSkip = true;
+    }
+    return { ms: workoutMs + aheadMs, afterSkip };
+  });
 };

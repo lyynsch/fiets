@@ -86,7 +86,7 @@ impl<P: GattPeripheral> From<&Trainer<P>> for WorkoutTrainer {
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkoutProgress {
     pub phase: Phase,
-    /** Workout time, frozen while paused */
+    /** Where in the workout: the time ridden plus what was skipped. Frozen while paused */
     pub elapsed_ms: u64,
     pub total_ms: u64,
     /** W. None while the trainer rides freely: a free ride, a pause, or the workout ended */
@@ -99,6 +99,8 @@ pub struct WorkoutProgress {
     pub ftp: u16,
     /** Applied to each power target, `target_power` included */
     pub intensity: Intensity,
+    /** W added to the current step's targets, `target_power` included; 0 from the next step on */
+    pub step_offset: i16,
     /** Paused until the rider pedals (`AutoPause`), not by them */
     pub waits_for_pedalling: bool,
     /** Paused until the rider pedals for the first time: the workout hasn't really started */
@@ -369,6 +371,7 @@ impl From<&WorkoutStatus> for WorkoutProgress {
             cue: status.cue.clone(),
             ftp: status.ftp,
             intensity: status.intensity,
+            step_offset: status.step_offset,
             waits_for_pedalling: false,
             waits_to_start: false,
         }
@@ -1105,6 +1108,7 @@ mod tests {
             cue: None,
             ftp: 200,
             intensity: Intensity::Offset(10),
+            step_offset: 0,
             waits_for_pedalling: false,
             waits_to_start: false,
         }

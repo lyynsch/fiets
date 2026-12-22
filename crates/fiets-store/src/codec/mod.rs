@@ -1,7 +1,6 @@
 //! The stored formats: each model is stored as JSON next to a `format_version` column. A
 //! released version (`mod v1`, ...) is frozen; a change is a new version that the previous
 //! one converts into on read. Rows aren't rewritten in bulk.
-//! Fiets isn't released yet, so the `v1`s are still changed in place, with their golden files.
 
 pub(crate) mod block;
 pub(crate) mod changeset;

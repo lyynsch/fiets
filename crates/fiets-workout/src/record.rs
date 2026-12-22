@@ -80,6 +80,8 @@ pub struct Recording {
     pub pauses: Vec<Pause>,
     /** Each change, the one the workout started with at 0 */
     pub intensities: Vec<IntensityChange>,
+    /** In order */
+    pub skips: Vec<Skip>,
     pub series: Series,
 }
 
@@ -97,6 +99,17 @@ pub struct IntensityChange {
 }
 
 /**
+ * The rider skipped the rest of a step. `workout_ms` doesn't count what was skipped: it is the
+ * time ridden.
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Skip {
+    pub at_ms: u64,
+    /** Where in the workout it went on: ms from its start as planned, a step's start */
+    pub to_ms: u64,
+}
+
+/**
  * The recorded values, each series with its own times.
  */
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -109,7 +122,7 @@ pub struct Series {
     /** None: no skin contact */
     pub heart_rate_bpm: TimeSeries<Option<u16>>,
     /**
-     * W, a point each time the runner set a target, after the intensity. What the workout
+     * W, a point each time the runner set a target, after the intensity and the step's offset. What the workout
      * asked for, not a confirmation from the trainer. None while the target is free.
      */
     pub target_power_w: TimeSeries<Option<u16>>,
@@ -141,7 +154,7 @@ pub struct WorkoutRecord {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordEnd {
-    /** Every block was ridden */
+    /** Ridden to the end, whatever was skipped on the way */
     Finished,
     /** Stopped early, or the runner went away */
     Stopped,
@@ -262,6 +275,7 @@ impl RecordBuilder {
                     at_ms: 0,
                     intensity: Intensity::default(),
                 }],
+                skips: vec![],
                 series: Series::default(),
             },
             last_t_ms: 0,
@@ -362,6 +376,9 @@ impl RecordBuilder {
                     intensity,
                 });
             }
+            WorkoutEvent::Skipped { to_ms } => {
+                self.recording.skips.push(Skip { at_ms: t_ms, to_ms });
+            }
             WorkoutEvent::TargetChanged(target) => {
                 let watts = match target {
                     Target::Power(watts) => Some(watts),
@@ -451,6 +468,23 @@ mod tests {
             builder.recording().pauses,
             [pause(10_000, Some(20_000)), pause(40_000, None)]
         );
+    }
+
+    #[test]
+    fn a_skip_is_kept_and_not_counted_as_ridden() {
+        let mut builder = RecordBuilder::new(start());
+
+        builder.apply(5_000, &workout(WorkoutEvent::Skipped { to_ms: 60_000 }));
+        let record = builder.finish(RecordEnd::Finished, 8_000);
+
+        assert_eq!(
+            record.recording.skips,
+            [Skip {
+                at_ms: 5_000,
+                to_ms: 60_000
+            }]
+        );
+        assert_eq!(record.workout_ms(), 8_000);
     }
 
     #[test]
@@ -617,6 +651,7 @@ mod tests {
             Just(WorkoutEvent::Resumed),
             (0..300u16).prop_map(|watts| WorkoutEvent::TargetChanged(Target::Power(watts))),
             Just(WorkoutEvent::TargetChanged(Target::Free)),
+            (0..600_000u64).prop_map(|to_ms| WorkoutEvent::Skipped { to_ms }),
             (50..150u16).prop_map(|p| WorkoutEvent::IntensityChanged(Intensity::Percent(p))),
         ]
         .prop_map(workout)

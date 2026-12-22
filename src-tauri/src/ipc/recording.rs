@@ -25,12 +25,13 @@ pub struct LiveRecording {
     pub ftp: u16,
     pub pauses: Vec<PauseDto>,
     pub intensities: Vec<IntensityChangeDto>,
+    pub skips: Vec<SkipDto>,
     pub series: SeriesDto,
 }
 
 /**
  * One event of the recording as it happens (RECORDING_UPDATE). `tMs` counts pauses,
- * `workoutMs` is workout time.
+ * `workoutMs` is the time ridden.
  */
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +66,11 @@ pub enum RecordingUpdateEvent {
     IntensityChanged {
         intensity: IntensityDto,
     },
+    /** The workout went on at `toMs`, ms from its start as planned */
+    #[serde(rename_all = "camelCase")]
+    Skipped {
+        to_ms: u64,
+    },
     /** null while the target is free */
     TargetChanged {
         power: Option<u16>,
@@ -90,6 +96,19 @@ pub struct IntensityChangeDto {
     pub at_ms: u64,
     pub workout_ms: u64,
     pub intensity: IntensityDto,
+}
+
+/**
+ * The rider skipped the rest of an interval: from here on the place in the workout is ahead of
+ * `workoutMs`, the time ridden.
+ */
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkipDto {
+    pub at_ms: u64,
+    pub workout_ms: u64,
+    /** Where in the workout it went on, ms from its start as planned */
+    pub to_ms: u64,
 }
 
 /**
@@ -132,6 +151,7 @@ impl From<RecordingSnapshot> for LiveRecording {
             ftp: recording.ftp_w,
             pauses: PauseDto::all(recording),
             intensities: IntensityChangeDto::all(recording),
+            skips: SkipDto::all(recording),
             series: SeriesDto::from(recording),
         }
     }
@@ -162,6 +182,20 @@ impl IntensityChangeDto {
                 at_ms: change.at_ms,
                 workout_ms: recording.workout_ms(change.at_ms),
                 intensity: change.intensity.into(),
+            })
+            .collect()
+    }
+}
+
+impl SkipDto {
+    fn all(recording: &Recording) -> Vec<SkipDto> {
+        recording
+            .skips
+            .iter()
+            .map(|skip| SkipDto {
+                at_ms: skip.at_ms,
+                workout_ms: recording.workout_ms(skip.at_ms),
+                to_ms: skip.to_ms,
             })
             .collect()
     }
@@ -216,6 +250,7 @@ impl From<RecordingEvent> for RecordingUpdateEvent {
                         intensity: intensity.into(),
                     }
                 }
+                WorkoutEvent::Skipped { to_ms } => RecordingUpdateEvent::Skipped { to_ms },
                 WorkoutEvent::TargetChanged(target) => RecordingUpdateEvent::TargetChanged {
                     power: match target {
                         Target::Power(watts) => Some(watts),

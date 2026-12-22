@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Points } from '../liveRecording.models';
 import { ProfileShape } from '../workoutProfile.models';
+import { Intensity } from '../workoutProgress.models';
 import {
   applyIntensity,
   currentInterval,
@@ -10,6 +11,7 @@ import {
   remainingMs,
   rollingAverage,
   sinceTargetChange,
+  stepOffset,
   stepPercent,
 } from './ride.models';
 
@@ -156,5 +158,44 @@ describe('stepPercent', () => {
 
   it('turns an offset into the percentage that keeps a block at FTP', () => {
     expect(stepPercent({ kind: 'offset', value: 10 }, 1, 250)).toBe(105);
+  });
+});
+
+describe('stepOffset', () => {
+  const shape = {
+    startMs: 0,
+    durationMs: 60_000,
+    from: 0.5,
+    to: 0.5,
+    free: false,
+    block: 0,
+    cadence: null,
+  };
+  const planned: Intensity = { kind: 'percent', value: 100 };
+
+  it('goes in steps of 5 W, up to 100 W', () => {
+    expect(stepOffset(0, 1, shape, 200, planned)).toBe(5);
+    expect(stepOffset(5, -2, shape, 200, planned)).toBe(-5);
+    expect(stepOffset(100, 1, shape, 200, planned)).toBe(100);
+  });
+
+  it("leaves the interval's lowest target some power", () => {
+    const ramp = { ...shape, from: 0.05, to: 0.5 };
+
+    expect(stepOffset(0, -1, ramp, 200, planned)).toBe(-5);
+    expect(stepOffset(-5, -1, ramp, 200, planned)).toBe(-5);
+    expect(stepOffset(-5, 1, ramp, 200, planned)).toBe(0);
+  });
+
+  it('takes a harder step back in an interval at 0 W, but goes no lower', () => {
+    const rest = { ...shape, from: 0, to: 0 };
+
+    expect(stepOffset(0, 1, rest, 200, planned)).toBe(5);
+    expect(stepOffset(5, -1, rest, 200, planned)).toBe(0);
+    expect(stepOffset(0, -1, rest, 200, planned)).toBe(0);
+  });
+
+  it('does nothing in a free ride', () => {
+    expect(stepOffset(0, 1, { ...shape, free: true }, 200, planned)).toBe(0);
   });
 });

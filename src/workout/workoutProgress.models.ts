@@ -13,7 +13,7 @@ export type IntensityKind = Intensity['kind'];
 /** `WorkoutProgressDto` in src-tauri/src/ipc/workout.rs */
 export interface WorkoutProgress {
   phase: WorkoutPhase;
-  /** Workout time, frozen while paused */
+  /** Where in the workout: the time ridden plus what was skipped. Frozen while paused */
   elapsedMs: number;
   totalMs: number;
   /** W. Null while the trainer rides freely: a free ride, a pause, or the workout ended */
@@ -26,6 +26,8 @@ export interface WorkoutProgress {
   ftp: number;
   /** Applied to each power target, `targetPower` included */
   intensity: Intensity;
+  /** W added to the current interval's targets, `targetPower` included; 0 again from the next on */
+  stepOffset: number;
   /** Paused until the rider pedals, not by them: before the start, or after they stopped */
   waitsForPedalling: boolean;
   /** Paused until the rider pedals for the first time: the workout hasn't started */

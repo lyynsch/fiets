@@ -33,6 +33,16 @@ pub struct CueSpan {
 }
 
 /**
+ * What the rider knows as an interval: a steady block, a ramp with all its segments, one on or
+ * off part. Offsets from the start of the workout, `start < end`.
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Step {
+    pub start: Duration,
+    pub end: Duration,
+}
+
+/**
  * What the trainer should do when, on one clock. Segments are contiguous from zero and never
  * empty. Back-to-back segments with the same target stay separate; the writer coalesces them.
  * The cues are shown on the same clock, one at a time, in order.
@@ -40,6 +50,8 @@ pub struct CueSpan {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WorkoutPlan {
     segments: Vec<Segment>,
+    // Where each step starts, in order; it ends where the next one starts.
+    step_starts: Vec<Duration>,
     ftp: u16,
     cues: Vec<CueSpan>,
 }
@@ -52,6 +64,7 @@ impl WorkoutPlan {
     pub fn new(blocks: &[Block], ftp: u16) -> WorkoutPlan {
         let mut plan = WorkoutPlan {
             segments: vec![],
+            step_starts: vec![],
             ftp,
             cues: vec![],
         };
@@ -114,6 +127,18 @@ impl WorkoutPlan {
             .map(|s| (index, s))
     }
 
+    /** The step with `start <= elapsed < end`. None at or after the end. */
+    pub fn step_at(&self, elapsed: Duration) -> Option<Step> {
+        let next = self.step_starts.partition_point(|start| *start <= elapsed);
+        let start = *self.step_starts.get(next.checked_sub(1)?)?;
+        let end = self
+            .step_starts
+            .get(next)
+            .copied()
+            .unwrap_or_else(|| self.total());
+        (elapsed < end).then_some(Step { start, end })
+    }
+
     fn push_blocks(&mut self, blocks: &[Block]) {
         let ftp = self.ftp;
         for block in blocks {
@@ -123,7 +148,7 @@ impl WorkoutPlan {
                     power,
                     cadence,
                 } => {
-                    self.push(*duration_ms, Target::Power(watts(ftp, *power)), *cadence);
+                    self.push_step(*duration_ms, Target::Power(watts(ftp, *power)), *cadence);
                 }
                 Block::Ramp {
                     duration_ms,
@@ -150,14 +175,14 @@ impl WorkoutPlan {
                     let on = Target::Power(watts(ftp, *on_power));
                     let off = Target::Power(watts(ftp, *off_power));
                     for _ in 0..*repeat {
-                        self.push(*on_duration_ms, on, *on_cadence);
-                        self.push(*off_duration_ms, off, *off_cadence);
+                        self.push_step(*on_duration_ms, on, *on_cadence);
+                        self.push_step(*off_duration_ms, off, *off_cadence);
                     }
                 }
                 Block::FreeRide {
                     duration_ms,
                     cadence,
-                } => self.push(*duration_ms, Target::Free, *cadence),
+                } => self.push_step(*duration_ms, Target::Free, *cadence),
                 Block::Repeat { repeat, blocks } => {
                     for _ in 0..*repeat {
                         self.push_blocks(blocks);
@@ -179,6 +204,9 @@ impl WorkoutPlan {
             (u128::from(duration_ms) * u128::from(k) / u128::from(step_count)) as u64
         };
 
+        if duration_ms > 0 {
+            self.step_starts.push(self.total());
+        }
         let mut power = low;
         for k in 0..step_count {
             self.push(offset(k + 1) - offset(k), Target::Power(power), cadence);
@@ -188,6 +216,14 @@ impl WorkoutPlan {
                 power.saturating_sub(POWER_STEP_WIDTH)
             };
         }
+    }
+
+    /** A step of one segment */
+    fn push_step(&mut self, duration_ms: u64, target: Target, cadence: Option<u16>) {
+        if duration_ms > 0 {
+            self.step_starts.push(self.total());
+        }
+        self.push(duration_ms, target, cadence);
     }
 
     fn push(&mut self, duration_ms: u64, target: Target, cadence: Option<u16>) {
@@ -308,6 +344,47 @@ mod tests {
 
     use super::*;
     use crate::workout_parser::WorkoutParser;
+
+    #[test]
+    fn each_interval_part_and_each_whole_ramp_is_a_step() {
+        let blocks = [
+            Block::Ramp {
+                duration_ms: 10_000,
+                power_low: 0.5,
+                power_high: 1.0,
+                cadence: None,
+            },
+            Block::FreeRide {
+                duration_ms: 0,
+                cadence: None,
+            },
+            Block::Repeat {
+                repeat: 2,
+                blocks: vec![Block::Interval {
+                    repeat: 1,
+                    on_power: 1.0,
+                    on_duration_ms: 3_000,
+                    on_cadence: None,
+                    off_power: 0.5,
+                    off_duration_ms: 2_000,
+                    off_cadence: None,
+                }],
+            },
+        ];
+        let plan = WorkoutPlan::new(&blocks, 200);
+        let step_at = |ms| {
+            plan.step_at(Duration::from_millis(ms))
+                .map(|step| (step.start.as_millis(), step.end.as_millis()))
+        };
+
+        assert_eq!(step_at(0), Some((0, 10_000)));
+        assert_eq!(step_at(9_999), Some((0, 10_000)));
+        assert_eq!(step_at(10_000), Some((10_000, 13_000)));
+        assert_eq!(step_at(13_000), Some((13_000, 15_000)));
+        assert_eq!(step_at(19_999), Some((18_000, 20_000)));
+        assert_eq!(step_at(20_000), None);
+        assert_eq!(WorkoutPlan::new(&[], 200).step_at(Duration::ZERO), None);
+    }
 
     #[test]
     fn cues_are_timed_from_their_blocks_start_and_shown_until_the_next() {

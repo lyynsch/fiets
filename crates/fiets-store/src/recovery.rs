@@ -310,7 +310,7 @@ mod tests {
         }
         connection(&dir)
             .execute(
-                "UPDATE recording_journal SET format_version = 2 WHERE seq = 1",
+                "UPDATE recording_journal SET format_version = 3 WHERE seq = 1",
                 [],
             )
             .unwrap();
@@ -424,7 +424,7 @@ mod tests {
         let file = fallback_files(&dir).remove(0);
         let mut newer: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        newer["format_version"] = serde_json::json!(2);
+        newer["format_version"] = serde_json::json!(3);
         std::fs::write(&file, newer.to_string()).unwrap();
 
         let later = Store::open(dir.path().join("fiets.db"), Arc::new(|_| {}));
@@ -455,7 +455,7 @@ mod tests {
         let file = fallback_files(&dir).remove(0);
         let readable = std::fs::read_to_string(&file).unwrap();
         let mut newer: serde_json::Value = serde_json::from_str(&readable).unwrap();
-        newer["format_version"] = serde_json::json!(2);
+        newer["format_version"] = serde_json::json!(3);
         std::fs::write(&file, newer.to_string()).unwrap();
         let id = {
             let next = Store::open(dir.path().join("fiets.db"), Arc::new(|_| {}));

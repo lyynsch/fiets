@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createIntensitySender, IntensitySenderOptions } from './intensitySender';
+import { createLatestSender, LatestSenderOptions } from './latestSender';
 
 /** A backend whose answers the test gives, one request at a time */
 const backend = () => {
@@ -13,10 +13,10 @@ const backend = () => {
   return { sent, answers, send };
 };
 
-const sender = (send: IntensitySenderOptions['send']) => {
+const sender = (send: LatestSenderOptions<number>['send']) => {
   const errors: unknown[] = [];
   const pending: boolean[] = [];
-  const instance = createIntensitySender({
+  const instance = createLatestSender({
     send,
     onError: (e) => errors.push(e),
     onPendingChange: (p) => pending.push(p),
@@ -24,7 +24,7 @@ const sender = (send: IntensitySenderOptions['send']) => {
   return { instance, errors, pending };
 };
 
-describe('createIntensitySender', () => {
+describe('createLatestSender', () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });

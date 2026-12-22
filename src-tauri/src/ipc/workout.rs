@@ -15,7 +15,7 @@ use crate::ride::workout::WorkoutProgress;
 #[serde(rename_all = "camelCase")]
 pub struct WorkoutProgressDto {
     pub phase: PhaseDto,
-    /** Workout time, frozen while paused */
+    /** Where in the workout: the time ridden plus what was skipped. Frozen while paused */
     pub elapsed_ms: u64,
     pub total_ms: u64,
     /** W. None while the trainer rides freely: a free ride, a pause, or the workout ended */
@@ -28,6 +28,8 @@ pub struct WorkoutProgressDto {
     pub ftp: u16,
     /** Applied to each power target, `target_power` included */
     pub intensity: IntensityDto,
+    /** W added to the current step's targets, `target_power` included; 0 from the next step on */
+    pub step_offset: i16,
     /** Paused until the rider pedals, not by them */
     pub waits_for_pedalling: bool,
     /** Paused until the rider pedals for the first time: the workout hasn't started */
@@ -141,6 +143,7 @@ impl From<&WorkoutProgress> for WorkoutProgressDto {
             cue: progress.cue.clone(),
             ftp: progress.ftp,
             intensity: progress.intensity.into(),
+            step_offset: progress.step_offset,
             waits_for_pedalling: progress.waits_for_pedalling,
             waits_to_start: progress.waits_to_start,
         }
@@ -301,6 +304,7 @@ mod tests {
             cue: Some("Stay seated".into()),
             ftp: 250,
             intensity: Intensity::Offset(-10),
+            step_offset: 5,
             waits_for_pedalling: true,
             waits_to_start: false,
         };
@@ -316,6 +320,7 @@ mod tests {
                 "cue": "Stay seated",
                 "ftp": 250,
                 "intensity": { "kind": "offset", "value": -10 },
+                "stepOffset": 5,
                 "waitsForPedalling": true,
                 "waitsToStart": false,
             })

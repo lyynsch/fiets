@@ -1,13 +1,13 @@
 /**
- * Sends the latest intensity a rider taps to the backend without sending each tap: a value goes
+ * Sends the latest value a rider taps (the intensity, an interval's offset) to the backend without sending each tap: a value goes
  * once there was no tap for `quietMs`, and at least every `maxWaitMs` while the taps go on.
  * One request at a time; a value set meanwhile is sent after it, only the latest. Tested with
- * fake timers (intensitySender.test.ts); `useIntensity` uses it from React.
+ * fake timers (latestSender.test.ts); `useTappedValue` uses it from React.
  */
 
-export interface IntensitySenderOptions {
+export interface LatestSenderOptions<T> {
   /** Sends a value; the promise settles when the backend has answered */
-  send: (percent: number) => Promise<void>;
+  send: (value: T) => Promise<void>;
   /** Called when a send fails, after which the backend's value counts again */
   onError: (error: unknown) => void;
   /** Called with `true` while a value waits or is sent, `false` once everything is sent */
@@ -16,9 +16,9 @@ export interface IntensitySenderOptions {
   maxWaitMs?: number;
 }
 
-export interface IntensitySender {
+export interface LatestSender<T> {
   /** The value to send next; replaces one still waiting */
-  set: (percent: number) => void;
+  set: (value: T) => void;
   /** Drops what waits and stops the timers; a request in flight still finishes */
   dispose: () => void;
 }
@@ -26,14 +26,14 @@ export interface IntensitySender {
 export const QUIET_MS = 400;
 export const MAX_WAIT_MS = 1_000;
 
-export const createIntensitySender = ({
+export const createLatestSender = <T>({
   send,
   onError,
   onPendingChange,
   quietMs = QUIET_MS,
   maxWaitMs = MAX_WAIT_MS,
-}: IntensitySenderOptions): IntensitySender => {
-  let waiting: number | null = null;
+}: LatestSenderOptions<T>): LatestSender<T> => {
+  let waiting: { value: T } | null = null;
   let inFlight = false;
   let quietTimer: ReturnType<typeof setTimeout> | null = null;
   let maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
@@ -59,7 +59,7 @@ export const createIntensitySender = ({
     if (inFlight || waiting === null || disposed) {
       return;
     }
-    const value = waiting;
+    const { value } = waiting;
     waiting = null;
     inFlight = true;
     send(value)
@@ -79,9 +79,9 @@ export const createIntensitySender = ({
   };
 
   return {
-    set: (percent) => {
+    set: (value) => {
       if (disposed) return;
-      waiting = percent;
+      waiting = { value };
       setPending(true);
       if (quietTimer !== null) clearTimeout(quietTimer);
       quietTimer = setTimeout(flush, quietMs);
