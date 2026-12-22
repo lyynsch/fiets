@@ -3,6 +3,8 @@ use std::str::FromStr;
 use roxmltree::{Document, Node};
 use thiserror::Error;
 
+use crate::validation::MAX_CUE_CHARS;
+
 static LOGGER_TARGET: &str = "WorkoutParser";
 
 #[derive(Debug, Error)]
@@ -134,7 +136,8 @@ pub fn block_starts_ms(blocks: &[Block]) -> Vec<u64> {
 }
 
 /**
- * The cues that fit `blocks`: each in a block there is and before its end, in time order.
+ * The cues that fit `blocks`: each in a block there is and before its end, in time order, a
+ * message over `MAX_CUE_CHARS` cut short, so an imported workout can be saved in the editor.
  * What a file or the editor gives is put through this.
  */
 pub fn fitting_cues(blocks: &[Block], mut cues: Vec<Cue>) -> Vec<Cue> {
@@ -143,6 +146,12 @@ pub fn fitting_cues(blocks: &[Block], mut cues: Vec<Cue>) -> Vec<Cue> {
             .get(cue.block)
             .is_some_and(|block| cue.offset_ms < block.duration_ms())
     });
+    for cue in &mut cues {
+        if cue.message.chars().count() > MAX_CUE_CHARS {
+            cue.message = cue.message.chars().take(MAX_CUE_CHARS - 1).collect();
+            cue.message.push('…');
+        }
+    }
     // Stable: cues at the same time keep their order.
     cues.sort_by_key(|cue| (cue.block, cue.offset_ms));
     cues
@@ -960,6 +969,25 @@ mod tests {
         );
 
         assert_eq!(workout.cues, vec![cue(0, 59_000, "Kept", None)]);
+    }
+
+    #[test]
+    fn a_long_message_is_cut_to_what_the_editor_can_save() {
+        let import = |message: &str| {
+            parse_workout(&format!(
+                r#"<SteadyState Duration="60" Power="0.5">
+                     <textevent timeoffset="0" message="{message}"/>
+                   </SteadyState>"#
+            ))
+            .cues
+        };
+
+        let cut = import(&"é".repeat(600));
+        assert_eq!(cut[0].message, format!("{}…", "é".repeat(499)));
+        assert_eq!(crate::validation::validate_cues(&cut), Ok(()));
+
+        let longest = "é".repeat(500);
+        assert_eq!(import(&longest)[0].message, longest);
     }
 
     #[test]

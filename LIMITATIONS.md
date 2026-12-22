@@ -53,6 +53,7 @@ change lifts a limitation, remove its entry in the same commit.
 - **Cues can't be edited.** A workout's text events are shown in the library and on the ride
   screen, and the editor keeps them with their block (a cue past a shortened block's end goes
   when saved), but can't add, change or remove one. A ride's record doesn't keep them either.
+- **A cue's message is cut to 500 characters** when a workout is imported.
 - **Cues are timed to the whole second in the .zwo sent to intervals.icu.** A cue in a repeat
   group goes in the run it falls in.
 - **No export.** The library and the rides can't be exported yet, other than a ride's upload

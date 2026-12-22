@@ -1491,6 +1491,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_imported_workout_with_a_long_message_can_be_saved_in_the_editor() {
+        let (_dir, library) = library();
+        let mut workout = sweet_spot();
+        workout.cues = vec![cue(0, 0, &"x".repeat(600))];
+        let entry = library.import(SOURCE, &workout).await.unwrap();
+        let imported = library.get(entry.id).await.unwrap();
+
+        library
+            .update(entry.id, &imported.workout(), &WorkoutLabels::default())
+            .await
+            .unwrap();
+
+        assert_eq!(library.get(entry.id).await.unwrap().cues, imported.cues);
+    }
+
+    #[tokio::test]
     async fn a_file_imported_before_cues_were_kept_takes_them_when_imported_again() {
         let (_dir, library) = library();
         let entry = library.import(SOURCE, &sweet_spot()).await.unwrap();
