@@ -280,6 +280,8 @@ struct FakeState {
     // One per `notifications()` call. Dropping a sender ends its stream.
     streams: Vec<UnboundedSender<ValueNotification>>,
     responds_to_control_point: bool,
+    // Op codes answered with another result code than success.
+    control_point_results: Vec<(u8, u8)>,
 }
 
 impl FakePeripheral {
@@ -305,6 +307,14 @@ impl FakePeripheral {
     pub fn with_control_point_responder(self) -> FakePeripheral {
         self.state().responds_to_control_point = true;
         self
+    }
+
+    /**
+     * Answers later writes of `op_code` with `result`, a result code of the spec (0x04:
+     * operation failed), instead of success.
+     */
+    pub fn answer_control_point_with(&self, op_code: u8, result: u8) {
+        self.state().control_point_results.push((op_code, result));
     }
 
     /**
@@ -489,10 +499,13 @@ impl GattPeripheral for FakePeripheral {
         let state = self.call_on_link(Call::Write(characteristic.uuid, data.to_vec()))?;
         let respond =
             state.responds_to_control_point && characteristic.uuid == FMC_CONTROL_POINT_UUID;
+        let results = state.control_point_results.clone();
         drop(state);
 
         if let (true, Some(&op_code)) = (respond, data.first()) {
-            self.notify(FMC_CONTROL_POINT_UUID, &[0x80, op_code, 0x01]);
+            let result = results.iter().rev().find(|(op, _)| *op == op_code);
+            let result = result.map_or(0x01, |(_, result)| *result);
+            self.notify(FMC_CONTROL_POINT_UUID, &[0x80, op_code, result]);
         }
         Ok(())
     }

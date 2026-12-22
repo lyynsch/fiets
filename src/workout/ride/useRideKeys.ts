@@ -7,6 +7,8 @@ interface RideKeys {
   onStepInterval: (steps: number) => void;
   /** N */
   onSkip: () => void;
+  /** E */
+  onToggleErg: () => void;
   /** Space */
   onTogglePause: () => void;
 }
@@ -24,7 +26,8 @@ const isDialogOpen = (): boolean =>
 
 /**
  * The ride screen's keys, while it is shown: the intensity with ↑/↓ (or +/−) and only the
- * current interval with Shift and ↑/↓, held down repeating, the next interval with N and pause or resume with Space, once per press. Not while a dialog is open or
+ * current interval with Shift and ↑/↓, held down repeating, the next interval with N, ERG off
+ * and on with E and pause or resume with Space, once per press. Not while a dialog is open or
  * while typing in a field, and Space not on a focused button, which presses that button instead.
  */
 export const useRideKeys = (keys: RideKeys) => {
@@ -64,6 +67,12 @@ export const useRideKeys = (keys: RideKeys) => {
           if (forAField || event.repeat) return;
           event.preventDefault();
           handlers.current.onSkip();
+          break;
+        case 'e':
+        case 'E':
+          if (forAField || event.repeat) return;
+          event.preventDefault();
+          handlers.current.onToggleErg();
           break;
         case ' ':
           if (forAnElement || event.repeat) return;

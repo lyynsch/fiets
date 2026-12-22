@@ -37,17 +37,18 @@ in ERG mode, records every ride and keeps your plans in step with
 | 🚴 **Trainer control** | Over the standard Bluetooth **Fitness Machine Service (FTMS)**: power, cadence and speed from the trainer, target power sent to it, kept and re-applied when the connection drops and comes back. Pausing or resuming on the trainer pauses the workout. |
 | ❤️ **Heart rate** | From any monitor that uses the standard Bluetooth **Heart Rate Service**, connected independently of the trainer. |
 | 🔁 **Reconnects at startup** | To the trainer and heart rate monitor you used last time. |
-| 📚 **Workout library** | Import `.zwo`, `.mrc`, `.erg` or FIT workout files or build workouts in the editor (steady blocks, ramps, intervals, free ride, repeat groups, cadence targets, power in % of FTP). Each has a category, tags and a power profile. Search, filter and group the library. |
+| 📚 **Workout library** | Import `.zwo`, `.mrc`, `.erg` or FIT workout files or build workouts in the editor (steady blocks, ramps, intervals, free ride, a fixed resistance with ERG off for sprints by feel, repeat groups, cadence targets, power in % of FTP). Each has a category, tags and a power profile. Search, filter and group the library. |
 | 🧩 **Built-in workouts** | Two or three workouts for every zone, recovery to sprint, each made for the length you pick (in 15-minute steps): the warm-up and cool-down grow within limits, the main set adds reps and sets, and past what the zone sensibly takes the rest is endurance riding. No AI: each length always makes the same workout. Saved or planned, its length stays changeable until you edit its blocks. |
 | 📅 **Calendar** | Plan workouts for a day, see planned workouts (with their power profile) and completed rides together by month or as a list, drag plans to another day, add notes, see what's done or missed. |
-| ⏱️ **Riding** | Power against target, interval and total time remaining, heart rate and cadence, a live chart, pause and resume, and an intensity bar that scales the whole workout up or down in 1 % steps (also with the arrow keys; Space pauses). Only the interval you're in can be made harder or easier by 5 W steps (Shift and the arrow keys) or skipped (N). |
+| ⏱️ **Riding** | Power against target, interval and total time remaining, heart rate and cadence, a live chart, pause and resume, and an intensity bar that scales the whole workout up or down in 1 % steps (also with the arrow keys; Space pauses). Only the interval you're in can be made harder or easier by 5 W (or 5 % resistance) steps (Shift and the arrow keys) or skipped (N), or ridden with ERG off (E): the trainer holds the resistance you last used and the planned power stays on screen. |
 | 💾 **Rides aren't lost** | The ride is written to disk every second, and a ride interrupted by a crash or power cut is recovered the next time Fiets starts. |
 | 📈 **Ride history and stats** | Distance, average, maximum and normalized power, intensity factor, TSS, work in kJ, heart rate and cadence, with a chart of the ride. After each ride you say how hard it felt (easy, moderate, hard, very hard). |
 | ☁️ **intervals.icu** (optional) | Uploads your rides as FIT activities (with how hard they felt as their RPE) and syncs planned workouts with your intervals.icu calendar in both directions. |
 | 🔄 **Sync between devices** (optional) | Your library, plans and profile the same on all your devices, through your own Google Drive, or a folder that iCloud Drive or Syncthing keeps in step. No Fiets server; edits made offline on two devices merge. Not in a release yet, and Google Drive isn't tried yet (see [`LIMITATIONS.md`](LIMITATIONS.md)). |
 | 🌗 **Light and dark mode** | Follows the system, or switch it in the sidebar (on a computer). |
 
-Control is **ERG mode only**: the trainer must accept power targets. Between targets (free
+Control is **ERG mode**: the trainer must accept power targets. Blocks, or any interval with ERG
+turned off while riding, can also hold a resistance instead, if the trainer supports it. Between targets (free
 ride, pause) it is set to a flat road, or to its lowest resistance if it can't simulate one.
 There is no slope simulation, resistance-level workout or virtual shifting yet. What else
 Fiets doesn't do yet is in [`LIMITATIONS.md`](LIMITATIONS.md).

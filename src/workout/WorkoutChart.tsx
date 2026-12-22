@@ -43,7 +43,7 @@ const MAX_TIME_TICKS = 8;
 
 /**
  * The workout's target power over time in watts (or % of FTP), with axes: each stretch colored
- * by its zone, a free ride drawn grey, FTP as a dashed line. Hovering a stretch tells its power and cadence.
+ * by its zone, a free ride or a resistance drawn grey, FTP as a dashed line. Hovering a stretch tells its power and cadence.
  * With `ride`, the blocks are drawn with its intensity, the ridden part dimmed up to a cursor,
  * with the power and the heart rate over them.
  */
@@ -172,7 +172,9 @@ export const WorkoutChart = ({
               />
               {heartRate && (
                 <Line
-                  d={linePath(ride.heartRate, ride.skips, totalMs, (bpm) => y(heartRate.toUnit(bpm) * top))}
+                  d={linePath(ride.heartRate, ride.skips, totalMs, (bpm) =>
+                    y(heartRate.toUnit(bpm) * top)
+                  )}
                   color={SERIES_COLORS.heartRate[mode]}
                 />
               )}
@@ -265,7 +267,9 @@ const Shape = ({
     ? 'var(--chakra-colors-gray-muted)'
     : tokenVar(zoneColor((shape.from + shape.to) / 2));
   const power = shape.free
-    ? 'free ride'
+    ? shape.resistance === null
+      ? 'free ride'
+      : `resistance ${shape.resistance} %`
     : from === to
       ? `${from} ${unit}`
       : `${from} → ${to} ${unit}`;

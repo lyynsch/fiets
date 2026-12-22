@@ -141,6 +141,28 @@ test.describe('library', () => {
     expect(await backend.invoke<WorkoutSummary[]>('list_workouts')).toEqual([]);
   });
 
+  test('a block can hold a resistance instead of a power', async ({ page, backend }) => {
+    const { id } = await backend.invoke<WorkoutSummary>('import_workout', {
+      file: workoutFile('sweet-spot.zwo'),
+    });
+    await page.goto(`/library/${id}/edit`);
+
+    await page.getByLabel('Type of block 2').selectOption('Resistance');
+    const resistance = page.getByLabel('Resistance', { exact: true });
+    await resistance.fill('60');
+    await resistance.blur();
+    await page.getByRole('button', { name: 'Save' }).click();
+
+    await expect(page.getByRole('dialog').getByText('30:00 at 60 %, ERG off')).toBeVisible();
+    const { blocks } = await backend.invoke<WorkoutDetail>('get_workout', { id });
+    expect(blocks[1]).toEqual({
+      type: 'resistance',
+      duration_ms: 1_800_000,
+      percent: 60,
+      cadence: null,
+    });
+  });
+
   test('a workout made in the editor is saved with its blocks, category and tags', async ({
     page,
     backend,

@@ -43,7 +43,13 @@ import { formatDuration } from '@/calendar/calendar.models';
 import { WorkoutStepType, blockDuration } from '@/workout/workoutBlocks.models';
 import { zoneColor } from '@/workout/workoutProfile.models';
 import { CueLines } from '@/workout/CueLines';
-import { CadenceInput, DurationInput, PowerInput, RepeatInput } from './EditorInputs';
+import {
+  CadenceInput,
+  DurationInput,
+  PowerInput,
+  RepeatInput,
+  ResistanceInput,
+} from './EditorInputs';
 import {
   DraftBlock,
   DraftCue,
@@ -312,7 +318,7 @@ const MoveAndDelete = ({
   </HStack>
 );
 
-/** The left edge of a card, in the color of its zone; a free ride's grey as in the chart */
+/** The left edge of a card, in the color of its zone; grey without a power target, as in the chart */
 const accent = (step: DraftStep): string => {
   switch (step.type) {
     case 'steadyState':
@@ -322,6 +328,7 @@ const accent = (step: DraftStep): string => {
     case 'interval':
       return zoneColor(step.onPower);
     case 'freeRide':
+    case 'resistance':
       return 'gray.muted';
   }
 };
@@ -504,6 +511,29 @@ const StepFields = ({
           />
           <Text textStyle="xs" color="fg.muted" paddingBottom={2}>
             No power target: ride as you like.
+          </Text>
+        </Flex>
+      );
+    case 'resistance':
+      return (
+        <Flex gap={3} wrap="wrap" alignItems="end">
+          <DurationInput
+            label="Duration"
+            value={step.duration}
+            onChange={(duration) => onChange({ ...step, duration })}
+          />
+          <ResistanceInput
+            label="Resistance"
+            value={step.percent}
+            onChange={(percent) => onChange({ ...step, percent })}
+          />
+          <CadenceInput
+            label="Cadence"
+            value={step.cadence}
+            onChange={(cadence) => onChange({ ...step, cadence })}
+          />
+          <Text textStyle="xs" color="fg.muted" paddingBottom={2}>
+            ERG off: your legs and gears make the power. In % of what your trainer can do.
           </Text>
         </Flex>
       );

@@ -253,7 +253,8 @@ the `Trainer` (`RideDataProvider`, `RideController`, `TargetWriter`) and the `He
 - Feature, Supported Power Range and Supported Resistance Level Range: parsed in
   `feature.rs`, read by `RideController` on `initialize` (`TargetLimits`), which clamps power
   targets to the power range and picks how to release a target (flat road, lowest
-  resistance level or minimum power, in that order).
+  resistance level or minimum power, in that order). A workout's resistance is a share of the
+  settable range (`SupportedResistanceRange::level_at`), never sent without a range.
 - Heart Rate Service: `heart_rate.rs` (measurement parser) and `heart_rate_service.rs`
   (`HeartRateService`: subscribes on every link and publishes measurements). The app's
   `HeartRateMonitor` (`src-tauri/src/ride/`) uses it.

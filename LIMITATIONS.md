@@ -6,13 +6,25 @@ change lifts a limitation, remove its entry in the same commit.
 
 ## Riding
 
-- **ERG mode only.** The trainer must accept power targets (FTMS Set Target Power). Between
+- **ERG mode, with resistance blocks.** The trainer must accept power targets (FTMS Set Target
+  Power). A **Resistance** block turns ERG off and holds a level instead, and so does
+  the ride screen's **ERG** button, for the current interval only: ERG is on again with the next
+  one, and it can't be turned off for a whole ride at once. Between
   targets (free ride, a pause) it is released to a flat road in simulation mode, or else to its
-  lowest resistance level, or else to its minimum power. There is no slope simulation, no
-  resistance-level workout and no virtual shifting.
+  lowest resistance level, or else to its minimum power. There is no slope simulation and no
+  virtual shifting.
 - **Sprints in the built-in workouts are power targets.** A trainer in ERG mode takes a few
-  seconds to reach 200 % of FTP, so a 10 to 20 s sprint is mostly that climb. There is no
-  free-sprint block (resistance released, ridden all out) yet.
+  seconds to reach 200 % of FTP, so a 10 to 20 s sprint is mostly that climb. To ride
+  them by feel, turn ERG off in the sprint, or save the workout and make the sprints **Resistance** blocks in the editor. How
+  hard a level is differs per trainer, so Fiets doesn't pick one.
+- **A resistance is a share of the trainer's own range**, so 60 % on one trainer isn't 60 % on
+  another. FTMS sets levels only up to 25.5; on a trainer whose range goes further, 100 % is 25.5.
+  A trainer that reports no range, or can't hold a resistance, rides freely then,
+  and says so once. The intensity doesn't change a resistance; **This interval** does.
+- **A resistance is only a free ride outside Fiets.** The .zwo sent to intervals.icu can't say it,
+  and a FIT step with a resistance target isn't imported (its unit isn't given). A ride's record
+  has a block's resistance in its workout, but not one held with the **ERG** button; its chart
+  shows no target in either.
 - **Cadence targets are only shown.** The rider sees them; the trainer never gets them.
 - **The auto start and pause can't be switched off or tuned.** A workout waits for pedalling
   (10 rpm, or 10 W without a cadence; it runs for the first 2 s, while a trainer's cadence

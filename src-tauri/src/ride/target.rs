@@ -101,6 +101,9 @@ async fn write_targets(
         let backing_off = retry_at.is_some_and(|at| Instant::now() < at);
         let pending = wanted.filter(|t| applied != Some(*t) && rejected != Some(*t));
         if let Some(target) = pending.filter(|_| !backing_off) {
+            // Whatever comes of it, the trainer may not hold the last one any more: a
+            // resistance it can't take releases it, and a write that timed out may have arrived.
+            applied = None;
             let result = tokio::select! {
                 _ = token.cancelled() => break,
                 result = timeout(WRITE_TIMEOUT, control.apply(target)) => {
@@ -155,7 +158,7 @@ async fn write_targets(
                 if changed.is_err() { break }
                 // Free may be applied with a command that revokes control itself. Applying it
                 // again would loop on a trainer that reports that as a status.
-                if matches!(applied, Some(Target::Power(_))) {
+                if matches!(applied, Some(Target::Power(_) | Target::Resistance(_))) {
                     applied = None;
                 }
             }
@@ -286,6 +289,34 @@ mod tests {
                 ]
             );
             assert_eq!(harness.errors().len(), 2);
+        })
+        .await;
+    }
+
+    /** The trainer may have been released for the one it couldn't take. */
+    #[tokio::test(start_paused = true)]
+    async fn the_target_before_one_that_failed_is_written_again() {
+        guard(async {
+            let harness = Harness::start(FakeControl::new());
+            let (power, resistance) = (Target::Power(200), Target::Resistance(40));
+            harness.writer.set(power);
+            settle().await;
+
+            harness.control.reject_next();
+            harness.writer.set(resistance);
+            settle().await;
+            harness.writer.set(power);
+            settle().await;
+            harness.control.fail_next(1);
+            harness.writer.set(resistance);
+            settle().await;
+            harness.writer.set(power);
+            settle().await;
+
+            assert_eq!(
+                harness.control.targets(),
+                vec![power, resistance, power, resistance, power]
+            );
         })
         .await;
     }

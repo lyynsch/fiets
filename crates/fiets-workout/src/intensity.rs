@@ -1,7 +1,8 @@
 use crate::target::Target;
 
 /**
- * Makes a workout harder or easier by adjusting each power target. Free rides stay free.
+ * Makes a workout harder or easier by adjusting each power target. A resistance stays as
+ * planned, a free ride free.
  */
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intensity {
@@ -21,7 +22,7 @@ impl Intensity {
     pub fn adjust(self, target: Target) -> Target {
         match target {
             Target::Power(watts) => Target::Power(self.apply(watts)),
-            Target::Free => Target::Free,
+            Target::Resistance(_) | Target::Free => target,
         }
     }
 
@@ -75,6 +76,14 @@ mod tests {
     #[test]
     fn a_free_ride_stays_free() {
         assert_eq!(Intensity::Offset(20).adjust(Target::Free), Target::Free);
+    }
+
+    #[test]
+    fn a_resistance_stays_as_planned() {
+        let target = Target::Resistance(40);
+
+        assert_eq!(Intensity::Offset(20).adjust(target), target);
+        assert_eq!(Intensity::Percent(120).adjust(target), target);
         assert_eq!(
             Intensity::Offset(20).adjust(Target::Power(200)),
             Target::Power(220)

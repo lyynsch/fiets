@@ -53,6 +53,16 @@ pub enum Block {
         duration_ms: u64,
         cadence: Option<u16>,
     },
+    /**
+     * ERG off: the trainer holds a resistance, `percent` of its range (0 to 100), and the power
+     * is up to the rider, as for a sprint by feel. No workout file has it; it is made in the
+     * editor.
+     */
+    Resistance {
+        duration_ms: u64,
+        percent: u8,
+        cadence: Option<u16>,
+    },
     /** `blocks` back to back, `repeat` times: a repeat group, made in the editor */
     Repeat { repeat: u8, blocks: Vec<Block> },
 }
@@ -90,7 +100,8 @@ impl Block {
         match self {
             Block::SteadyState { duration_ms, .. }
             | Block::Ramp { duration_ms, .. }
-            | Block::FreeRide { duration_ms, .. } => *duration_ms,
+            | Block::FreeRide { duration_ms, .. }
+            | Block::Resistance { duration_ms, .. } => *duration_ms,
             Block::Interval {
                 repeat,
                 on_duration_ms,
@@ -102,6 +113,18 @@ impl Block {
             Block::Repeat { repeat, blocks } => {
                 total_duration_ms(blocks).saturating_mul(u64::from(*repeat))
             }
+        }
+    }
+
+    /** Whether it is, or a repeat group holds, a `Resistance` block */
+    pub fn has_resistance(&self) -> bool {
+        match self {
+            Block::Resistance { .. } => true,
+            Block::Repeat { blocks, .. } => blocks.iter().any(Block::has_resistance),
+            Block::SteadyState { .. }
+            | Block::Ramp { .. }
+            | Block::Interval { .. }
+            | Block::FreeRide { .. } => false,
         }
     }
 }

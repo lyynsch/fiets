@@ -1,5 +1,5 @@
 import { Points } from '../liveRecording.models';
-import { Intensity } from '../workoutProgress.models';
+import { ErgOff, Intensity } from '../workoutProgress.models';
 import { ProfileShape } from '../workoutProfile.models';
 
 /**
@@ -60,7 +60,8 @@ export const applyIntensity = (watts: number, intensity: Intensity): number =>
     : Math.round((watts * intensity.value) / 100);
 
 /**
- * W, what an interval targets at its start with `ftp` and `intensity`, null for a free ride.
+ * W, what an interval targets at its start with `ftp` and `intensity`, null for a free ride or a
+ * resistance.
  * The backend rounds the planned watts down first (`watts` in plan.rs), then applies the
  * intensity.
  */
@@ -146,30 +147,50 @@ export const sinceTargetChange = (
   return changedAt === undefined || now === undefined ? null : Math.max(0, now - changedAt);
 };
 
-/** W, one step of the current interval's offset */
-export const OFFSET_STEP_W = 5;
-/** W, the furthest the current interval's offset goes, up or down */
-export const MAX_OFFSET_W = 100;
+/** %, what the trainer holds the first time ERG is turned off: hard enough to push against */
+export const DEFAULT_ERG_OFF_RESISTANCE = 40;
+
+/** Whether a stored value is a resistance: a whole % from 0 to 100 */
+export const isResistance = (value: string): value is string =>
+  /^\d{1,3}$/.test(value) && Number(value) <= 100;
+
+/** The interval as it is ridden: a resistance instead of its power while ERG is off */
+export const riddenShape = (shape: ProfileShape, ergOff: ErgOff | null): ProfileShape =>
+  ergOff === null || shape.free ? shape : { ...shape, free: true, resistance: ergOff.resistance };
+
+/** One step of the current interval's offset: W, or percentage points of a resistance */
+export const OFFSET_STEP = 5;
+/** The furthest the current interval's offset goes, up or down, in the same unit */
+export const MAX_OFFSET = 100;
+
+/** What the current interval's offset is in */
+export const offsetUnit = (shape: ProfileShape | null): 'W' | '%' =>
+  shape !== null && shape.resistance !== null ? '%' : 'W';
 
 /**
- * The current interval's offset after `steps` more steps from `offsetW`. Unchanged at
- * `MAX_OFFSET_W`, when easing below the plan would leave the interval's lowest target no
- * power, and for an interval without a target.
+ * The current interval's offset after `steps` more steps from `offset`. Unchanged at
+ * `MAX_OFFSET`, when easing below the plan would leave the interval's lowest target no
+ * power, when a resistance is at 0 or 100 % already, and for a free ride.
  */
 export const stepOffset = (
-  offsetW: number,
+  offset: number,
   steps: number,
   shape: ProfileShape,
   ftp: number,
   intensity: Intensity
 ): number => {
+  const next = offset + steps * OFFSET_STEP;
+  if (shape.resistance !== null) {
+    // The backend stops at 0 and 100 %, so the last step there may be a part of one.
+    const now = shape.resistance + offset;
+    return (steps > 0 ? now < 100 : now > 0) ? next : offset;
+  }
   if (shape.free) {
-    return offsetW;
+    return offset;
   }
   const lowest = applyIntensity(Math.floor(Math.min(shape.from, shape.to) * ftp), intensity);
-  const next = offsetW + steps * OFFSET_STEP_W;
-  const allowed = Math.abs(next) <= MAX_OFFSET_W && (steps > 0 || next >= 0 || lowest + next > 0);
-  return allowed ? next : offsetW;
+  const allowed = Math.abs(next) <= MAX_OFFSET && (steps > 0 || next >= 0 || lowest + next > 0);
+  return allowed ? next : offset;
 };
 
 /** The intensity the ride screen sets: a percentage of each target, 1 % a step */

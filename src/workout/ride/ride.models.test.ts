@@ -7,8 +7,11 @@ import {
   currentInterval,
   formatCountdown,
   intervalWatts,
+  isResistance,
+  offsetUnit,
   powerDeviation,
   remainingMs,
+  riddenShape,
   rollingAverage,
   sinceTargetChange,
   stepOffset,
@@ -21,6 +24,7 @@ const shape = (startMs: number, durationMs: number, power: number, free = false)
   from: power,
   to: power,
   free,
+  resistance: null,
   block: 0,
   cadence: null,
 });
@@ -161,6 +165,30 @@ describe('stepPercent', () => {
   });
 });
 
+describe('riddenShape', () => {
+  const ergOff = { resistance: 40, plannedPower: 250 };
+
+  it('is a resistance while ERG is off, so its offset is in %', () => {
+    const ridden = riddenShape(shape(0, 60_000, 1), ergOff);
+    expect(offsetUnit(ridden)).toBe('%');
+    expect(stepOffset(0, 1, ridden, 250, { kind: 'percent', value: 100 })).toBe(5);
+  });
+
+  it('is the interval itself with ERG on, and for a free ride', () => {
+    const steady = shape(0, 60_000, 1);
+    const free = shape(0, 60_000, 0, true);
+    expect(riddenShape(steady, null)).toBe(steady);
+    expect(riddenShape(free, ergOff)).toBe(free);
+  });
+});
+
+describe('isResistance', () => {
+  it('takes a whole % from 0 to 100', () => {
+    expect(['0', '40', '100'].every(isResistance)).toBe(true);
+    expect(['', '-5', '101', '4.5', 'NaN'].some(isResistance)).toBe(false);
+  });
+});
+
 describe('stepOffset', () => {
   const shape = {
     startMs: 0,
@@ -168,6 +196,7 @@ describe('stepOffset', () => {
     from: 0.5,
     to: 0.5,
     free: false,
+    resistance: null,
     block: 0,
     cadence: null,
   };
@@ -193,6 +222,18 @@ describe('stepOffset', () => {
     expect(stepOffset(0, 1, rest, 200, planned)).toBe(5);
     expect(stepOffset(5, -1, rest, 200, planned)).toBe(0);
     expect(stepOffset(0, -1, rest, 200, planned)).toBe(0);
+  });
+
+  it('changes a resistance in steps of 5 %, down to 0 and up to 100', () => {
+    const sprint = { ...shape, free: true, resistance: 92 };
+
+    expect(offsetUnit(sprint)).toBe('%');
+    expect(offsetUnit(shape)).toBe('W');
+    expect(stepOffset(0, 1, sprint, 200, planned)).toBe(5);
+    expect(stepOffset(5, 1, sprint, 200, planned)).toBe(10);
+    expect(stepOffset(10, 1, sprint, 200, planned)).toBe(10);
+    expect(stepOffset(0, -1, { ...sprint, resistance: 3 }, 200, planned)).toBe(-5);
+    expect(stepOffset(-5, -1, { ...sprint, resistance: 3 }, 200, planned)).toBe(-5);
   });
 
   it('does nothing in a free ride', () => {

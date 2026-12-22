@@ -110,7 +110,8 @@ paths:
 - A stored format is a frozen `mod vN` storage DTO in `codec/`, separate from the domain type:
   every field and variant has an explicit `rename` (not the Rust name, not camelCase), and
   structs use `deny_unknown_fields`. A released `vN` is never edited: the `v1`s and their
-  golden files are released. A change is a new version
+  golden files are released. Blocks are stored in the lowest version that can hold them
+  (`StoredBlocks::of`), so older devices in a sync read what they can. A change is a new version
   that the previous one converts into on read; rows aren't rewritten in bulk. Each version has
   a golden file in `tests/fixtures/` that must keep decoding.
 - The database lives in the app data folder, which the bundle identifier (`dev.fiets` in

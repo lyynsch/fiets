@@ -37,5 +37,18 @@
   { "t_ms": 130000, "event": { "type": "target_changed", "power_w": null } },
   { "t_ms": 140000, "event": { "type": "ended", "phase": "finished" } },
   { "t_ms": 140000, "event": { "type": "ended", "phase": "stopped" } },
-  { "t_ms": 150000, "event": { "type": "skipped", "to_ms": 300000 } }
+  { "t_ms": 150000, "event": { "type": "skipped", "to_ms": 300000 } },
+  { "t_ms": 160000, "event": { "type": "resistance_target", "percent": 60 } },
+  {
+    "t_ms": 170000,
+    "event": {
+      "type": "started",
+      "workout": {
+        "name": "Sprints",
+        "blocks": [{ "type": "resistance", "duration_ms": 15000, "percent": 60 }]
+      },
+      "ftp_w": 250,
+      "started_at": 1761475200000
+    }
+  }
 ]

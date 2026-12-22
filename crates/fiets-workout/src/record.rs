@@ -382,7 +382,7 @@ impl RecordBuilder {
             WorkoutEvent::TargetChanged(target) => {
                 let watts = match target {
                     Target::Power(watts) => Some(watts),
-                    Target::Free => None,
+                    Target::Resistance(_) | Target::Free => None,
                 };
                 self.recording.series.target_power_w.push(t_ms, watts);
             }

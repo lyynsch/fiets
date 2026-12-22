@@ -180,6 +180,11 @@ impl WorkoutPlan {
                     duration_ms,
                     cadence,
                 } => self.push_step(*duration_ms, Target::Free, *cadence),
+                Block::Resistance {
+                    duration_ms,
+                    percent,
+                    cadence,
+                } => self.push_step(*duration_ms, Target::Resistance(*percent), *cadence),
                 Block::Repeat { repeat, blocks } => {
                     for _ in 0..*repeat {
                         self.push_blocks(blocks);
@@ -292,7 +297,8 @@ fn cue_spans(blocks: &[Block], cues: &[Cue], total: Duration) -> Vec<CueSpan> {
 /**
  * Whether two workouts set the same targets for the same times, however their blocks write it:
  * an interval block or its steps one by one, a warm-up or a ramp, powers that differ by a
- * rounding (0.2 % of FTP at most).
+ * rounding (0.2 % of FTP at most). A resistance counts as a free ride, which is all a .zwo can
+ * say of it: a workout that went through one is still the same.
  */
 pub fn same_targets(a: &[Block], b: &[Block]) -> bool {
     /** An FTP that makes 0.1 % of it 1 W */
@@ -306,17 +312,22 @@ pub fn same_targets(a: &[Block], b: &[Block]) -> bool {
         && a.iter().zip(&b).all(|(a, b)| {
             let same_target = match (a.target, b.target) {
                 (Target::Power(x), Target::Power(y)) => x.abs_diff(y) <= TOLERANCE_W,
-                (Target::Free, Target::Free) => true,
-                _ => false,
+                (a, b) => a == b,
             };
             same_target && a.start == b.start && a.end == b.end && a.cadence == b.cadence
         })
 }
 
-/** The plan's segments, back-to-back ones with the same target and cadence as one */
+/**
+ * The plan's segments, a resistance as a free ride, back-to-back ones with the same target and
+ * cadence as one
+ */
 fn coalesced(plan: WorkoutPlan) -> Vec<Segment> {
     let mut segments: Vec<Segment> = Vec::with_capacity(plan.segments.len());
-    for segment in plan.segments {
+    for mut segment in plan.segments {
+        if let Target::Resistance(_) = segment.target {
+            segment.target = Target::Free;
+        }
         match segments.last_mut() {
             Some(last) if last.target == segment.target && last.cadence == segment.cadence => {
                 last.end = segment.end;
@@ -464,6 +475,31 @@ mod tests {
         assert!(!same_targets(std::slice::from_ref(&interval), &steps[..4]));
         assert!(!same_targets(&[interval], &[steady(240, 0.8)]));
         assert!(!same_targets(&[steady(60, 0.8)], &[steady(60, 0.81)]));
+    }
+
+    #[test]
+    fn a_resistance_is_a_target_of_its_own_but_the_same_as_a_free_ride_elsewhere() {
+        let resistance = |percent| Block::Resistance {
+            duration_ms: 10_000,
+            percent,
+            cadence: None,
+        };
+        let free = |seconds: u64| Block::FreeRide {
+            duration_ms: seconds * 1_000,
+            cadence: None,
+        };
+        let blocks = [resistance(40), resistance(60), free(10)];
+
+        assert_eq!(
+            spans(&WorkoutPlan::new(&blocks, 200)),
+            vec![
+                (0, 10, Target::Resistance(40)),
+                (10, 20, Target::Resistance(60)),
+                (20, 30, Target::Free),
+            ]
+        );
+        assert!(same_targets(&blocks, &[free(30)]));
+        assert!(!same_targets(&blocks, &[free(20)]));
     }
 
     #[test]
@@ -880,7 +916,7 @@ mod tests {
             .iter()
             .filter_map(|s| match s.target {
                 Target::Power(w) => Some(w),
-                Target::Free => None,
+                Target::Resistance(_) | Target::Free => None,
             })
             .collect()
     }

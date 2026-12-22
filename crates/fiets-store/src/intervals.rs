@@ -5,7 +5,7 @@ use fiets_workout::record::WorkoutRecord;
 use fiets_workout::workout_parser::{fitting_cues, Block, Cue, Workout};
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 
-use crate::codec::block::BlocksCodec;
+use crate::codec::block::{BlocksCodec, StoredBlocks};
 use crate::codec::completed_workout::CompletedWorkoutCodec;
 use crate::codec::Codec;
 use crate::completed_workouts::recorded_here;
@@ -322,7 +322,7 @@ impl IntervalsLinks {
             PulledWorkout::Keep => None,
             PulledWorkout::Replace(workout) => Some(PlanOwnWorkout {
                 name: workout.name.clone(),
-                blocks: BlocksCodec::encode(&workout.blocks)?,
+                blocks: StoredBlocks::of(&workout.blocks)?,
                 duration_ms: i64::try_from(workout.duration_ms()).unwrap_or(i64::MAX),
                 cues: encode_cues(&fitting_cues(&workout.blocks, workout.cues.clone()))?,
             }),
@@ -676,7 +676,7 @@ fn account(tx: &Transaction<'_>) -> Result<Option<IntervalsAccount>, StoreError>
 /** A pulled event's workout, encoded for its row */
 struct PlanOwnWorkout {
     name: String,
-    blocks: String,
+    blocks: StoredBlocks,
     duration_ms: i64,
     /** `cues_format_version` and `cues` */
     cues: (Option<u32>, Option<String>),
@@ -700,8 +700,8 @@ fn plan_workout(
         params![
             own.name,
             key,
-            BlocksCodec::CURRENT,
-            own.blocks,
+            own.blocks.version,
+            own.blocks.json,
             own.duration_ms,
             now,
             own.cues.0,

@@ -3,7 +3,8 @@ import { WorkoutBlock, totalDuration } from './workoutBlocks.models';
 
 /**
  * One stretch of the profile: `from` to `to` (fractions of FTP) over `durationMs`, from
- * `startMs`. A free ride has no target and is drawn at `FREE_RIDE_LEVEL`. `block` is the index
+ * `startMs`. A free ride or a resistance has no power target (`free`) and is drawn at
+ * `FREE_RIDE_LEVEL`; `resistance` is its % of the trainer's range (null: not one). `block` is the index
  * of the top-level block it belongs to, `cadence` its target in rpm (null: none).
  */
 export interface ProfileShape {
@@ -12,6 +13,7 @@ export interface ProfileShape {
   from: number;
   to: number;
   free: boolean;
+  resistance: number | null;
   block: number;
   cadence: number | null;
 }
@@ -32,10 +34,11 @@ export const profileShapes = (blocks: WorkoutBlock[]): ProfileShape[] => {
     from: number,
     to: number,
     cadence: number | null,
-    free = false
+    free = false,
+    resistance: number | null = null
   ) => {
     if (durationMs > 0) {
-      shapes.push({ startMs, durationMs, from, to, free, block: index, cadence });
+      shapes.push({ startMs, durationMs, from, to, free, resistance, block: index, cadence });
       startMs += durationMs;
     }
   };
@@ -55,6 +58,9 @@ export const profileShapes = (blocks: WorkoutBlock[]): ProfileShape[] => {
         break;
       case 'freeRide':
         push(block.duration, FREE_RIDE_LEVEL, FREE_RIDE_LEVEL, block.cadence, true);
+        break;
+      case 'resistance':
+        push(block.duration, FREE_RIDE_LEVEL, FREE_RIDE_LEVEL, block.cadence, true, block.percent);
         break;
       case 'repeat':
         for (let i = 0; i < block.repeat; i++) {
@@ -113,6 +119,8 @@ export const blockKind = (block: WorkoutBlock): string => {
       return 'Steady';
     case 'freeRide':
       return 'Free ride';
+    case 'resistance':
+      return 'Resistance';
     case 'repeat':
       return 'Repeat';
   }
@@ -155,6 +163,14 @@ export const describeBlock = (block: WorkoutBlock): { kind: string; detail: stri
       };
     case 'freeRide':
       return { kind, detail: withCadence(formatDuration(block.duration), block.cadence) };
+    case 'resistance':
+      return {
+        kind,
+        detail: withCadence(
+          `${formatDuration(block.duration)} at ${block.percent} %, ERG off`,
+          block.cadence
+        ),
+      };
     case 'repeat':
       return {
         kind,

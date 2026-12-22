@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use async_trait::async_trait;
 use thiserror::Error;
 use tokio::sync::RwLock;
@@ -33,6 +35,9 @@ pub enum RideControllerError {
     PowerOutOfRange(u16),
     #[error("The trainer does not support target power (ERG mode).")]
     PowerTargetUnsupported,
+    /** The trainer was released instead; reported once per trainer */
+    #[error("The trainer can't hold a resistance, so with ERG off you ride freely.")]
+    ResistanceUnsupported,
     #[error("The trainer did not respond in time.")]
     Timeout,
     #[error(transparent)]
@@ -46,11 +51,12 @@ pub struct RideController<P: GattPeripheral = BlePeripheral> {
     fitness_machine_service: FitnessMachineService<P>,
     is_initialized: RwLock<bool>,
     limits: RwLock<TargetLimits>,
+    // The rider has been told that the trainer can't hold a resistance.
+    resistance_refusal_told: AtomicBool,
 }
 
 /**
- * What the trainer reported about the targets Fiets sets: power, and the resistance level it
- * releases to. A field is None if it couldn't be read (or doesn't apply), and targets are sent
+ * What the trainer reported about the targets Fiets sets: power, and resistance levels. A field is None if it couldn't be read (or doesn't apply), and targets are sent
  * unchecked then. The trainer rejects them if they don't fit.
  */
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -70,6 +76,7 @@ impl RideControllerError {
             self,
             RideControllerError::PowerOutOfRange(_)
                 | RideControllerError::PowerTargetUnsupported
+                | RideControllerError::ResistanceUnsupported
                 | RideControllerError::ControlPoint(
                     ControlPointError::OpCodeNotSupported(_)
                         | ControlPointError::InvalidParameter(_)
@@ -84,6 +91,7 @@ impl<P: GattPeripheral> RideController<P> {
             fitness_machine_service: fms,
             is_initialized: RwLock::new(false),
             limits: RwLock::new(TargetLimits::default()),
+            resistance_refusal_told: AtomicBool::new(false),
         }
     }
 
@@ -115,6 +123,49 @@ impl<P: GattPeripheral> RideController<P> {
             .await
     }
 
+    /**
+     * Holds a resistance, `percent` of the trainer's range. A trainer that has none, or refuses
+     * or fails to set the level, is released instead: it would hold the last power through the block. That is
+     * `ResistanceUnsupported` the first time, then Ok, so a workout with many sprints tells the
+     * rider once.
+     */
+    async fn set_resistance(&self, percent: u8) -> Result<(), RideControllerError> {
+        let level = self.limits.read().await.resistance_level(percent);
+        if let Some(level) = level {
+            log::debug!(target: &LOGGER_TARGET, "Resistance {percent} % is level {level} (0.1)");
+            match self
+                .send_command(ControlPointCommand::SetTargetResistance(level))
+                .await
+            {
+                // Failed counts too: retried, the trainer would hold the last power meanwhile.
+                Err(
+                    e @ RideControllerError::ControlPoint(
+                        ControlPointError::OpCodeNotSupported(_)
+                        | ControlPointError::InvalidParameter(_)
+                        | ControlPointError::OperationFailed(_),
+                    ),
+                ) => {
+                    log::warn!(target: &LOGGER_TARGET, "The trainer refused resistance level {level}: {e}");
+                }
+                result => return result,
+            }
+        }
+        self.release().await?;
+        if self.resistance_refusal_told.swap(true, Ordering::Relaxed) {
+            return Ok(());
+        }
+        Err(RideControllerError::ResistanceUnsupported)
+    }
+
+    /**
+     * Takes the trainer out of ERG without giving up control (see `release_command`).
+     */
+    async fn release(&self) -> Result<(), RideControllerError> {
+        let command = release_command(&*self.limits.read().await);
+        log::debug!(target: &LOGGER_TARGET, "Releasing the target with {command:?}");
+        self.send_command(command).await
+    }
+
     async fn is_initialized(&self) -> bool {
         let is_initialized = self.is_initialized.read().await;
         *is_initialized
@@ -136,19 +187,15 @@ impl<P: GattPeripheral> RideController<P> {
 }
 
 /**
- * Sets targets for the target writer. `Free` takes the trainer out of ERG without giving up
- * control (see `release_command`).
+ * Sets targets for the target writer.
  */
 #[async_trait]
 impl<P: GattPeripheral> TrainerControl for RideController<P> {
     async fn apply(&self, target: Target) -> Result<(), RideControllerError> {
         match target {
             Target::Power(watts) => self.set_target_power(watts).await,
-            Target::Free => {
-                let command = release_command(&*self.limits.read().await);
-                log::debug!(target: &LOGGER_TARGET, "Releasing the power target with {command:?}");
-                self.send_command(command).await
-            }
+            Target::Resistance(percent) => self.set_resistance(percent).await,
+            Target::Free => self.release().await,
         }
     }
 }
@@ -196,6 +243,16 @@ impl TargetLimits {
             None => i16::try_from(watts).map_err(|_| RideControllerError::PowerOutOfRange(watts)),
         }
     }
+
+    /**
+     * The level to send for `percent` of the resistance range. None without the feature or a
+     * range that could be read: what a level means can't be told then.
+     */
+    fn resistance_level(&self, percent: u8) -> Option<u8> {
+        self.features
+            .filter(FitnessMachineFeatures::supports_resistance_target)?;
+        self.resistance_range?.level_at(percent)
+    }
 }
 
 /**
@@ -230,7 +287,7 @@ async fn read_target_limits<P: GattPeripheral>(fms: &FitnessMachineService<P>) -
         None
     };
 
-    // Only needed to release to the lowest resistance (`release_command`).
+    // For the workout's resistances, and to release to the lowest one (`release_command`).
     let resistance_range = if features.is_some_and(|f| f.supports_resistance_target()) {
         match fms.read_supported_resistance_range().await {
             Ok(range) => {
@@ -267,17 +324,8 @@ mod tests {
     async fn releases_a_resistance_trainer_to_the_lowest_level_it_reported() {
         let peripheral = FakePeripheral::new().with_control_point_responder();
         // Resistance and power targets, no simulation.
-        peripheral.set_value(FMC_FEATURES_UUID, &[0, 0, 0, 0, 0x0C, 0, 0, 0]);
-        peripheral.set_value(FMC_SUPPORTED_POWER_RANGE_UUID, &[0, 0, 0xE8, 0x03, 1, 0]);
-        // -2.5 to 20.0, in steps of 1.0
-        peripheral.set_value(
-            FMC_SUPPORTED_RESISTANCE_RANGE_UUID,
-            &[0xE7, 0xFF, 0xC8, 0, 10, 0],
-        );
-        let fms =
-            FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
-        let controller = RideController::new(fms);
-        controller.initialize().await.unwrap();
+        // The range is -2.5 to 20.0, in steps of 1.0.
+        let controller = initialized(&peripheral, 0x0C, &[0xE7, 0xFF, 0xC8, 0, 10, 0]).await;
 
         controller.apply(Target::Free).await.unwrap();
 
@@ -287,6 +335,85 @@ mod tests {
             "{:?}",
             peripheral.calls()
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn holds_a_resistance_as_a_share_of_the_trainer_s_range() {
+        let peripheral = FakePeripheral::new().with_control_point_responder();
+        // A Thinkrider's range: 1 to 200.
+        let controller = initialized(&peripheral, 0x0C, &[1, 200, 1]).await;
+
+        controller.apply(Target::Resistance(50)).await.unwrap();
+
+        assert_eq!(
+            peripheral.count(&Call::Write(FMC_CONTROL_POINT_UUID, vec![0x04, 101])),
+            1,
+            "{:?}",
+            peripheral.calls()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_trainer_without_resistance_is_released_and_the_rider_told_once() {
+        let peripheral = FakePeripheral::new().with_control_point_responder();
+        // Power targets only: released to the lowest power.
+        let controller = initialized(&peripheral, 0x08, &[]).await;
+
+        let first = controller.apply(Target::Resistance(50)).await;
+        let second = controller.apply(Target::Resistance(60)).await;
+
+        assert!(
+            matches!(first, Err(RideControllerError::ResistanceUnsupported)),
+            "{first:?}"
+        );
+        assert!(second.is_ok(), "{second:?}");
+        assert_eq!(
+            peripheral.count(&Call::Write(FMC_CONTROL_POINT_UUID, vec![0x05, 0, 0])),
+            2,
+            "{:?}",
+            peripheral.calls()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_trainer_that_fails_to_hold_a_resistance_is_released() {
+        let peripheral = FakePeripheral::new().with_control_point_responder();
+        // Simulation, power and resistance targets; the last answered with "operation failed".
+        let controller = initialized(&peripheral, 0x0C, &[1, 200, 1]).await;
+        controller.limits.write().await.features = Some(features(SIMULATION | RESISTANCE | POWER));
+        peripheral.answer_control_point_with(0x04, 0x04);
+
+        let result = controller.apply(Target::Resistance(50)).await;
+
+        assert!(
+            matches!(result, Err(RideControllerError::ResistanceUnsupported)),
+            "{result:?}"
+        );
+        let released = peripheral
+            .calls()
+            .iter()
+            .any(|call| matches!(call, Call::Write(_, data) if data.first() == Some(&0x11)));
+        assert!(released, "{:?}", peripheral.calls());
+    }
+
+    #[test]
+    fn a_resistance_needs_the_feature_and_a_range() {
+        let range = SupportedResistanceRange {
+            min: 0,
+            max: 200,
+            increment: 1,
+        };
+        let limits = |features, resistance_range| TargetLimits {
+            features,
+            power_range: None,
+            resistance_range,
+        };
+
+        let level = |limits: TargetLimits| limits.resistance_level(50);
+        assert_eq!(level(limits(Some(features(RESISTANCE)), Some(range))), Some(100));
+        assert_eq!(level(limits(Some(features(RESISTANCE)), None)), None);
+        assert_eq!(level(limits(Some(features(POWER)), Some(range))), None);
+        assert_eq!(level(limits(None, Some(range))), None);
     }
 
     const POWER_TARGET: FitnessMachineFeatures = FitnessMachineFeatures {
@@ -454,6 +581,7 @@ mod tests {
         for error in [
             RideControllerError::PowerOutOfRange(40_000),
             RideControllerError::PowerTargetUnsupported,
+            RideControllerError::ResistanceUnsupported,
             RideControllerError::ControlPoint(ControlPointError::OpCodeNotSupported(TargetPower)),
             RideControllerError::ControlPoint(ControlPointError::InvalidParameter(TargetPower)),
         ] {
@@ -478,6 +606,22 @@ mod tests {
         };
 
         assert_eq!(limits.target(1500).unwrap(), 1000);
+    }
+
+    /** A controller of a trainer with these target setting features, and power from 0 to 1000 W */
+    async fn initialized(
+        peripheral: &FakePeripheral,
+        target_features: u8,
+        resistance_range: &[u8],
+    ) -> RideController<FakePeripheral> {
+        peripheral.set_value(FMC_FEATURES_UUID, &[0, 0, 0, 0, target_features, 0, 0, 0]);
+        peripheral.set_value(FMC_SUPPORTED_POWER_RANGE_UUID, &[0, 0, 0xE8, 0x03, 1, 0]);
+        peripheral.set_value(FMC_SUPPORTED_RESISTANCE_RANGE_UUID, resistance_range);
+        let fms =
+            FitnessMachineService::new(peripheral.clone(), fitness_machine_service()).unwrap();
+        let controller = RideController::new(fms);
+        controller.initialize().await.unwrap();
+        controller
     }
 
     fn features(target_setting_features: u32) -> FitnessMachineFeatures {

@@ -33,11 +33,17 @@ const DEVIATION_LABEL: Record<DeviationLevel, string> = {
 export const PowerTile = ({
   powerW,
   targetW,
+  targetResistance,
+  plannedW,
   deviation,
   paused,
 }: {
   powerW: number | null;
   targetW: number | null;
+  /** %, where the trainer holds a resistance instead */
+  targetResistance: number | null;
+  /** W, the interval's power while ERG is off, to aim at */
+  plannedW: number | null;
   deviation: Deviation;
   paused: boolean;
 }) => (
@@ -62,11 +68,25 @@ export const PowerTile = ({
       )
     }>
     <BigValue value={powerW ?? '–'} unit="W" />
-    <SubValue>
-      {paused ? 'Paused' : targetW === null ? 'Free ride' : `Target ${targetW} W`}
-    </SubValue>
+    <SubValue>{paused ? 'Paused' : describeTarget(targetW, targetResistance, plannedW)}</SubValue>
   </RideTile>
 );
+
+const describeTarget = (
+  targetW: number | null,
+  resistance: number | null,
+  plannedW: number | null
+): string => {
+  if (targetW !== null) {
+    return `Target ${targetW} W`;
+  }
+  if (resistance === null) {
+    return 'Free ride';
+  }
+  return plannedW === null
+    ? `Resistance ${resistance} %`
+    : `Resistance ${resistance} % · plan ${plannedW} W`;
+};
 
 /** The time left in the interval being ridden, counting down to 0, and the one after it */
 export const IntervalTile = ({
@@ -94,10 +114,13 @@ export const IntervalTile = ({
   </RideTile>
 );
 
-/** "2:00 at 150 W", "1:00 free ride" */
+/** "2:00 at 150 W", "0:15 at resistance 60 %", "1:00 free ride" */
 const describe = (shape: ProfileShape, ftp: number, intensity: Intensity): string => {
   const watts = intervalWatts(shape, ftp, intensity);
   const duration = formatDuration(shape.durationMs);
+  if (shape.resistance !== null) {
+    return `${duration} at resistance ${shape.resistance} %`;
+  }
   return watts === null ? `${duration} free ride` : `${duration} at ${watts} W`;
 };
 

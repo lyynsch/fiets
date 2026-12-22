@@ -35,6 +35,15 @@ export type FreeRide = {
   cadence: number | null;
 };
 
+/** ERG off: the trainer holds a resistance, and the power is up to the rider */
+export type Resistance = {
+  type: 'resistance';
+  duration: number;
+  /** % of the trainer's resistance range, whole, 0 to 100 */
+  percent: number;
+  cadence: number | null;
+};
+
 /** `blocks` back to back, `repeat` times. Fiets doesn't put one group inside another. */
 export type RepeatGroup = {
   type: 'repeat';
@@ -43,7 +52,7 @@ export type RepeatGroup = {
 };
 
 /** A block that isn't a repeat group: what a group holds */
-export type WorkoutStep = SteadyState | Ramp | Interval | FreeRide;
+export type WorkoutStep = SteadyState | Ramp | Interval | FreeRide | Resistance;
 
 export type WorkoutBlock = WorkoutStep | RepeatGroup;
 
@@ -85,6 +94,13 @@ export function asWorkoutBlock(data: Record<string, unknown>): WorkoutBlock {
       return {
         type: 'freeRide',
         duration: data['duration_ms'] as number,
+        cadence: cadenceOf(data['cadence']),
+      };
+    case 'resistance':
+      return {
+        type: 'resistance',
+        duration: data['duration_ms'] as number,
+        percent: data['percent'] as number,
         cadence: cadenceOf(data['cadence']),
       };
     case 'repeat':
@@ -131,6 +147,13 @@ export function toBlockDto(block: WorkoutBlock): Record<string, unknown> {
       };
     case 'freeRide':
       return { type: 'freeRide', duration_ms: block.duration, cadence: block.cadence };
+    case 'resistance':
+      return {
+        type: 'resistance',
+        duration_ms: block.duration,
+        percent: block.percent,
+        cadence: block.cadence,
+      };
     case 'repeat':
       return { type: 'repeat', repeat: block.repeat, blocks: block.blocks.map(toBlockDto) };
   }

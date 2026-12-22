@@ -6,6 +6,8 @@ use crate::workout_parser::{Block, Cue};
 
 /** The highest power a block may ask for, as a fraction of FTP */
 pub const MAX_POWER: f64 = 10.0;
+/** % of the trainer's range, the highest resistance a block may ask for */
+pub const MAX_RESISTANCE: u8 = 100;
 /** rpm, the range a cadence target must be in */
 pub const CADENCE_RANGE: std::ops::RangeInclusive<u16> = 20..=200;
 /** ms, how long a whole workout may last: a day */
@@ -27,6 +29,8 @@ pub enum WorkoutValidationError {
     NoRepeats(BlockPosition),
     #[error("Block {0} has a power below 0 or above 1000 % of FTP.")]
     InvalidPower(BlockPosition),
+    #[error("Block {0} has a resistance above {max} %.", max = MAX_RESISTANCE)]
+    InvalidResistance(BlockPosition),
     #[error(
         "Block {position} has a cadence target outside {min} to {max} rpm.",
         min = CADENCE_RANGE.start(),
@@ -61,7 +65,8 @@ impl fmt::Display for BlockPosition {
 
 /**
  * Checks that every block can be ridden as the editor means it: a duration, at least one
- * repeat, powers from 0 to `MAX_POWER`, cadences in `CADENCE_RANGE`, repeat groups with blocks
+ * repeat, powers from 0 to `MAX_POWER`, a resistance up to
+ * `MAX_RESISTANCE`, cadences in `CADENCE_RANGE`, repeat groups with blocks
  * and none inside another, and no more than `MAX_DURATION_MS` in all. The first problem found
  * is returned.
  */
@@ -149,6 +154,16 @@ fn check_block(block: &Block, position: BlockPosition) -> Result<(), WorkoutVali
             duration_ms,
             cadence,
         } => (vec![*duration_ms], vec![], vec![*cadence]),
+        Block::Resistance {
+            duration_ms,
+            percent,
+            cadence,
+        } => {
+            if *percent > MAX_RESISTANCE {
+                return Err(E::InvalidResistance(position));
+            }
+            (vec![*duration_ms], vec![], vec![*cadence])
+        }
         Block::Repeat { repeat, blocks } => {
             if position.0.len() > 1 {
                 return Err(E::NestedGroup(position));
@@ -179,6 +194,19 @@ fn check_block(block: &Block, position: BlockPosition) -> Result<(), WorkoutVali
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resistance_is_at_most_100_percent() {
+        let resistance = |percent| Block::Resistance {
+            duration_ms: 1_000,
+            percent,
+            cadence: None,
+        };
+
+        assert_eq!(validate_blocks(&[resistance(0), resistance(100)]), Ok(()));
+        let error = validate_blocks(&[resistance(0), resistance(101)]).unwrap_err();
+        assert_eq!(error.to_string(), "Block 2 has a resistance above 100 %.");
+    }
 
     #[test]
     fn a_cue_needs_a_message_of_at_most_500_characters() {

@@ -95,6 +95,20 @@ impl SupportedResistanceRange {
         }
         u8::try_from(lowest).ok()
     }
+
+    /**
+     * The level `percent` (at most 100) of the way from `lowest_settable` to the highest level
+     * the parameter can express (25.5) that the range supports, on the range's steps. None if
+     * there is no settable level.
+     */
+    pub fn level_at(&self, percent: u8) -> Option<u8> {
+        let lowest = i32::from(self.lowest_settable()?);
+        let increment = i32::from(self.increment.max(1));
+        let highest = i32::from(self.max).min(i32::from(u8::MAX));
+        let steps = (highest - lowest) / increment;
+        let step = (steps * i32::from(percent.min(100)) + 50) / 100;
+        u8::try_from(lowest + step * increment).ok()
+    }
 }
 
 /**
@@ -123,14 +137,23 @@ pub fn parse_supported_power_range(data: &[u8]) -> Option<SupportedPowerRange> {
 
 /**
  * Parses the Supported Resistance Level Range. Returns None if it's too short or min is above
- * max.
+ * max. A Thinkrider trainer sends 3 bytes, min, max and increment as a u8 each (1, 200, 1):
+ * they are taken in the unit of the Set Target Resistance Level parameter, a u8 too.
  */
 pub fn parse_supported_resistance_range(data: &[u8]) -> Option<SupportedResistanceRange> {
-    let mut reader = ByteReader::new(data);
-    let range = SupportedResistanceRange {
-        min: reader.i16()?,
-        max: reader.i16()?,
-        increment: reader.u16()?,
+    let range = if let [min, max, increment] = *data {
+        SupportedResistanceRange {
+            min: min.into(),
+            max: max.into(),
+            increment: increment.into(),
+        }
+    } else {
+        let mut reader = ByteReader::new(data);
+        SupportedResistanceRange {
+            min: reader.i16()?,
+            max: reader.i16()?,
+            increment: reader.u16()?,
+        }
     };
     (range.min <= range.max).then_some(range)
 }
@@ -154,12 +177,49 @@ mod tests {
                 increment: 5
             })
         );
-        assert_eq!(parse_supported_resistance_range(&[0x00, 0x00, 0x01]), None);
+        assert_eq!(parse_supported_resistance_range(&[0x00, 0x00]), None);
+        assert_eq!(
+            parse_supported_resistance_range(&[0x00, 0x00, 0x01, 0x00]),
+            None
+        );
         assert_eq!(
             parse_supported_resistance_range(&[0x0A, 0x00, 0x05, 0x00, 0x01, 0x00]),
             None,
             "min above max"
         );
+    }
+
+    #[test]
+    fn parses_the_one_byte_values_of_a_thinkrider() {
+        assert_eq!(
+            parse_supported_resistance_range(&[0x01, 0xC8, 0x01]),
+            Some(SupportedResistanceRange {
+                min: 1,
+                max: 200,
+                increment: 1
+            })
+        );
+        assert_eq!(parse_supported_resistance_range(&[5, 4, 1]), None);
+    }
+
+    #[test]
+    fn a_resistance_level_is_a_share_of_the_settable_range() {
+        let range = |min, max, increment| SupportedResistanceRange {
+            min,
+            max,
+            increment,
+        };
+
+        let thinkrider = range(1, 200, 1);
+        assert_eq!(thinkrider.level_at(0), Some(1));
+        assert_eq!(thinkrider.level_at(50), Some(101));
+        assert_eq!(thinkrider.level_at(100), Some(200));
+        assert_eq!(thinkrider.level_at(255), Some(200));
+        assert_eq!(range(-25, 200, 10).level_at(0), Some(5));
+        assert_eq!(range(-25, 200, 10).level_at(100), Some(195));
+        assert_eq!(range(0, 1_000, 10).level_at(100), Some(250), "up to 25.5");
+        assert_eq!(range(50, 50, 0).level_at(70), Some(50));
+        assert_eq!(range(300, 400, 1).level_at(50), None);
     }
 
     #[test]

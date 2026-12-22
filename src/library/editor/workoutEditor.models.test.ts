@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DraftBlock,
+  DraftStep,
   MAX_TAG_LENGTH,
   WorkoutDraft,
   canAddTag,
+  changeType,
   displayPower,
+  draftProblems,
+  hasProblems,
   move,
   newStep,
   powerFromPercent,
@@ -109,5 +114,30 @@ describe('cues in the editor', () => {
     expect(toCues(changed)).toEqual([cue(0, 0, 'Easy')]);
     expect(sameDraft(draft, changed)).toBe(false);
     expect(sameDraft(draft, { ...draft, blocks: [...blocks, newStep('freeRide')] })).toBe(false);
+  });
+});
+
+describe('a resistance block', () => {
+  const problemsWith = (percent: number) => {
+    const block = { ...newStep('resistance'), percent } as DraftBlock;
+    return draftProblems({ name: 'A', category: null, tags: [], blocks: [block], cues: [] });
+  };
+
+  it('takes a whole percentage from 0 to 100', () => {
+    expect(hasProblems(problemsWith(0))).toBe(false);
+    expect(hasProblems(problemsWith(100))).toBe(false);
+    expect(hasProblems(problemsWith(101))).toBe(true);
+    expect(hasProblems(problemsWith(NaN))).toBe(true);
+  });
+
+  it('keeps the duration and cadence of the block it was made from', () => {
+    const steady = { ...newStep('steadyState'), duration: 15_000, cadence: 110 } as DraftStep;
+
+    expect(changeType(steady, 'resistance')).toMatchObject({
+      key: steady.key,
+      type: 'resistance',
+      duration: 15_000,
+      cadence: 110,
+    });
   });
 });
