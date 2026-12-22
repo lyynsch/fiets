@@ -76,15 +76,13 @@ Checks (`LIMITATIONS.md`): *A trainer that also advertises the Heart Rate Servic
 
 ## 3. Trainer
 
-Checks: *A Thinkrider trainer's Supported Resistance Level Range is 3 bytes*.
-
 1. [x] Click **Connect** beside the trainer. It shows as **Connected**. The log shows each step
        of the setup: control requested, the features, `Supported power range: ...`. Note the
        range.
-2. [x] Note what the log says about the resistance range: `Supported resistance range: ...`
+2. [ ] Note what the log says about the resistance range: `Supported resistance range: ...`
        or `Could not read the supported resistance range: ...`. For the latter, find the read
-       of `0x2AD6` in the btmon capture and note its bytes (a Thinkrider sends
-       `01 C8 01`, see the entry).
+       of `0x2AD6` in the btmon capture and note its bytes. A Thinkrider sends `01 C8 01`,
+       which is now read as 1 to 200 in steps of 1.
 3. [ ] Pedal. Power, cadence and speed update about once a second. Compare them with the
        trainer's own app or a head unit. Write down any that are off by more than a few
        percent.
@@ -134,15 +132,27 @@ Checks: *A Thinkrider trainer's Supported Resistance Level Range is 3 bytes*.
        overlay; resume from the trainer if it can, else from Fiets.
        - does not apply
 8. [x] A free ride block releases the target: flat road, or the lowest resistance level.
-9. [x] Leave the mouse and keyboard alone for longer than the screen's blank timeout (lower
+9. [ ] Ride a workout with **Resistance** blocks at 20, 40 and 60 % between steady ones. The
+       trainer leaves ERG: the power follows your legs and gears, and each level is clearly
+       harder than the last. The log says `Resistance 40 % is level ...`. **This interval**
+       changes it by 5 % a tap. The next steady block is back in ERG at its target. Note which
+       percentage suits a sprint, and whether 100 % is still rideable. A trainer that can't
+       hold a resistance says so once and rides the blocks freely.
+10. [ ] In a steady block, press **ERG on** (or E). It says **ERG off**, the trainer holds the
+       resistance shown and the power follows your legs and gears; the planned power stays on
+       the power tile. Change the level with **This interval**. Press it again: ERG is back at
+       the target within a few seconds, without a jolt. Turn it off once more and ride into
+       the next interval: ERG is on again by itself. Turning it off there starts at the level
+       you last used.
+11. [x] Leave the mouse and keyboard alone for longer than the screen's blank timeout (lower
        it in the system settings first if it's long). The screen stays on while the workout
        runs and while it's paused. After the workout it goes off as usual again.
-10. [ ] Note whether the numbers are readable from the saddle. Make the window lower and
+12. [ ] Note whether the numbers are readable from the saddle. Make the window lower and
        narrower: the ride screen shrinks to fit and never needs scrolling (a phone-narrow
        window may).
-11. [x] Let it finish. The summary shows the ride. Power, cadence, speed, distance and heart rate
+13. [x] Let it finish. The summary shows the ride. Power, cadence, speed, distance and heart rate
        all have values for the whole ride, with no unexpected gaps. It is in the **Calendar**.
-12. [ ] Ride a short one from each imported format (section 10: a `.mrc`, an `.erg` and a FIT
+14. [ ] Ride a short one from each imported format (section 10: a `.mrc`, an `.erg` and a FIT
         file, a few minutes of each is enough; **Ready** shows the targets in watts). The
         trainer holds the watts the file means: an `.erg`'s watts as written (or scaled by
         your FTP over the file's FTP, if it has one), a `.mrc`'s and FIT's percent of your FTP.

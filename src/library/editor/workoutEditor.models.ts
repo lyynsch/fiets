@@ -29,6 +29,8 @@ export interface WorkoutDraft {
 
 /** What the backend accepts (`fiets_workout::validation`), so a save that passes here goes through */
 export const MAX_POWER = 10;
+/** % of the trainer's range */
+export const MAX_RESISTANCE = 100;
 export const CADENCE_MIN = 20;
 export const CADENCE_MAX = 200;
 export const MAX_REPEAT = 255;
@@ -38,6 +40,8 @@ export const MAX_TAGS = 20;
 export const MAX_TAG_LENGTH = 30;
 
 const MINUTE = 60_000;
+/** % where a resistance starts out in the editor; how hard that is depends on the trainer */
+const DEFAULT_RESISTANCE = 40;
 
 let nextKey = 0;
 const newKey = () => `block-${nextKey++}`;
@@ -47,6 +51,7 @@ export const STEP_TYPES: { type: WorkoutStepType; label: string }[] = [
   { type: 'ramp', label: 'Ramp' },
   { type: 'interval', label: 'Intervals' },
   { type: 'freeRide', label: 'Free ride' },
+  { type: 'resistance', label: 'Resistance' },
 ];
 
 /** A new block of the type, as a starting point */
@@ -71,6 +76,8 @@ export const newStep = (type: WorkoutStepType): DraftStep => {
       };
     case 'freeRide':
       return { key, type, duration: 5 * MINUTE, cadence: null };
+    case 'resistance':
+      return { key, type, duration: MINUTE / 2, percent: DEFAULT_RESISTANCE, cadence: null };
   }
 };
 
@@ -132,6 +139,14 @@ export const changeType = (step: DraftStep, type: WorkoutStepType): DraftStep =>
       };
     case 'freeRide':
       return { key, type, duration: base.duration, cadence: base.cadence };
+    case 'resistance':
+      return {
+        key,
+        type,
+        duration: base.duration,
+        percent: DEFAULT_RESISTANCE,
+        cadence: base.cadence,
+      };
   }
 };
 
@@ -247,6 +262,12 @@ const stepProblem = (step: DraftStep): string | undefined => {
   }
   if (!powers.every(isPower)) {
     return `A power is from 0 to ${MAX_POWER * 100} % of FTP.`;
+  }
+  if (
+    step.type === 'resistance' &&
+    !(Number.isInteger(step.percent) && step.percent >= 0 && step.percent <= MAX_RESISTANCE)
+  ) {
+    return `A resistance is from 0 to ${MAX_RESISTANCE} %.`;
   }
   if (!cadences.every(isCadence)) {
     return `A cadence target is from ${CADENCE_MIN} to ${CADENCE_MAX} rpm.`;

@@ -306,7 +306,10 @@ the time ridden; the recording keeps each skip, from which the live chart places
 skip and an offset name the step they mean, so one sent late doesn't hit the next one. Another
 skip within a second is ignored, as the second tap of a double tap may already name the next
 step, and the last step can't be skipped, as that would end the workout. An offset leaves a
-target that has power at least 1 W, also when the intensity goes down after it. The runner also reports the cue shown: from its
+target that has power at least 1 W, also when the intensity goes down after it. The rider can
+also turn ERG off for a step that has a power target: the trainer then holds a resistance, and
+the status keeps telling the power planned. The power and the resistance each have their own
+offset, and an offset says which it is for, so one sent late never turns watts into percent. The runner also reports the cue shown: from its
 time for its duration, or 10 s, until the next. Pauses and
 resumes pressed on the trainer reach the runner the same way, and so do the automatic ones:
 the workout waits for the rider to pedal and pauses a few seconds after they stop, from the

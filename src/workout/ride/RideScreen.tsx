@@ -23,6 +23,7 @@ import { CueBanner } from './CueBanner';
 import { PauseOverlay } from './PauseOverlay';
 import { RideControls } from './RideControls';
 import { IntervalTile, MetricTile, PowerTile, TotalTile } from './RideTiles';
+import { useErgToggle } from './useErgToggle';
 import { useIntensity } from './useIntensity';
 import { useIntervalOffset } from './useIntervalOffset';
 import { useRideKeys } from './useRideKeys';
@@ -46,7 +47,7 @@ interface RideScreenProps {
  * What the rider sees while riding: the workout's messages (for one that has any), the power
  * against the target, the time left in the interval and in the workout, heart rate and
  * cadence, big enough to read from the bike, the workout with the ride over it, and at the
- * bottom the interval's offset, skipping it, and the intensity. Pause sits at the top; Stop shows only on the overlay while paused,
+ * bottom the interval's offset, ERG on or off, skipping it, and the intensity. Pause sits at the top; Stop shows only on the overlay while paused,
  * so a workout can't be ended by a slip.
  *
  * From `md` on it fills the window's height without scrolling: the values scale with it and
@@ -64,6 +65,7 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
   const interval = currentInterval(shapes, progress.elapsedMs);
 
   const offset = useIntervalOffset(progress, interval);
+  const erg = useErgToggle(progress, interval);
   // The last interval isn't skipped: that would end the workout, which only Stop does.
   const intervalStartMs = interval?.next ? interval.shape.startMs : null;
   const skip = useCallback(() => {
@@ -77,6 +79,7 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
     onStep: intensity.step,
     onStepInterval: offset.step,
     onSkip: skip,
+    onToggleErg: () => erg.toggle?.(),
     onTogglePause: togglePause,
   });
 
@@ -126,6 +129,8 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
             <PowerTile
               powerW={rideData?.power ?? null}
               targetW={progress.targetPower}
+              targetResistance={progress.targetResistance}
+              plannedW={progress.ergOff?.plannedPower ?? null}
               deviation={deviation}
               paused={paused}
             />
@@ -176,6 +181,7 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
 
       <RideControls
         offset={offset}
+        erg={erg}
         onSkip={intervalStartMs !== null ? skip : null}
         intensity={intensity}
       />

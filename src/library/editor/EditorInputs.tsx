@@ -6,6 +6,7 @@ import {
   CADENCE_MAX,
   CADENCE_MIN,
   MAX_REPEAT,
+  MAX_RESISTANCE,
   MAX_TAGS,
   MAX_TAG_LENGTH,
   canAddTag,
@@ -128,6 +129,19 @@ export const PowerInput = ({ label, value, onChange }: FieldProps<number>) => (
     onChange={(percent) => percent !== null && onChange(powerFromPercent(percent))}
     unit="%"
     min={0}
+  />
+);
+
+/** A resistance in whole % of the trainer's range */
+export const ResistanceInput = ({ label, value, onChange }: FieldProps<number>) => (
+  <NumberField
+    label={label}
+    value={value}
+    onChange={(percent) => percent !== null && onChange(Math.round(percent))}
+    unit="%"
+    min={0}
+    max={MAX_RESISTANCE}
+    step={5}
   />
 );
 

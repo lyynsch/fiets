@@ -224,11 +224,13 @@ mod tests {
             elapsed_ms: 0,
             total_ms: 60_000,
             target_power: None,
+            target_resistance: None,
             target_cadence: None,
             cue: None,
             ftp: 250,
             intensity: Intensity::default(),
             step_offset: 0,
+            erg_off: None,
             waits_for_pedalling: false,
             waits_to_start: false,
         }));

@@ -254,7 +254,7 @@ impl From<RecordingEvent> for RecordingUpdateEvent {
                 WorkoutEvent::TargetChanged(target) => RecordingUpdateEvent::TargetChanged {
                     power: match target {
                         Target::Power(watts) => Some(watts),
-                        Target::Free => None,
+                        Target::Resistance(_) | Target::Free => None,
                     },
                 },
                 WorkoutEvent::Ended(phase) => RecordingUpdateEvent::Ended {

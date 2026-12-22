@@ -170,7 +170,7 @@ src-tauri/src/
                    get_discovered_devices: the list DEVICES_UPDATED last sent,
                    get_reconnect_status, stop_reconnecting), trainer.rs (POC set_target_power), workout.rs
                    (start/stop/pause/resume, set_workout_intensity, skip_workout_step,
-                   set_workout_step_offset, get_workout_status,
+                   set_workout_step_offset, set_workout_erg_off (one interval), get_workout_status,
                    get_selected_workout (also the one being ridden), get_live_recording)
   ipc/             every wire type (serde lives only here and in AppError), each with explicit
                    conversions from the domain type (or back, for an argument): built_in.rs
@@ -218,7 +218,7 @@ src-tauri/src/
                    IndoorBikeData and heart rate -> Measurement, a value the trainer didn't
                    send is None, not 0), RideDataProvider (publishes each Indoor Bike Data
                    record as a Measurement),
-                   RideController (sets target power through the FMS control point),
+                   RideController (sets target power, or a resistance level, through the FMS control point),
                    TargetWriter (target.rs: desired Target, applied, retried and re-applied
                    after reconnects by one task per trainer),
                    Trainer (FMS + provider + target writer, set up and replaced together;
@@ -269,7 +269,8 @@ crates/
                    token handed back), error.rs (CloudError, is_transient); testing.rs
                    MemoryFolder (feature `testing`)
   fiets-workout/  target.rs (Target, TargetSink), WorkoutParser (a file's text -> Workout
-                   { name, blocks, cues }; a Block has optional cadence targets, Repeat is a repeat
+                   { name, blocks, cues }; a Block has optional cadence targets, Resistance is ERG off at a % of the trainer's range
+                   (made in the editor only), Repeat is a repeat
                    group; rejects powers that aren't finite numbers; a Cue: a text event's
                    message at an offset into its top-level block, fitting_cues/cue_at),
                    workout_file.rs (read_workout_file: any format, told apart by content,
@@ -296,7 +297,7 @@ crates/
                    power, IF, TSS, kJ, heart rate, cadence; per second of workout time, a value
                    held 3 s, a gap up to 30 s bridged with a line, None for what wasn't sent),
                    runner.rs (WorkoutHandle: runner task that sets each segment's Target,
-                   adjusted by the Intensity and the step's offset (SetStepOffset, gone with the
+                   adjusted by the Intensity (power only) and the step's offset (W, or % of a resistance; SetStepOffset, gone with the
                    step), on a TargetSink, the trainer's TargetWriter
                    in the app, and reports the cue shown; SkipStep jumps to
                    the next step; both name the step meant; start_observed also sends each WorkoutEvent once: paused,
@@ -351,7 +352,7 @@ crates/
                    offline and merging),
                    retry.rs (RetryPolicy: Interactive, Background), error.rs (StoreError,
                    is_transient, CodecError; ErrorSink for files set aside), codec/ (Codec
-                   trait; block.rs: BlocksCodec with the frozen `mod v1`, golden file in
+                   trait; block.rs: BlocksCodec, v1 and v2 (v2: resistance; written only for blocks that need it: StoredBlocks), golden files in
                    tests/fixtures/; cues.rs: CuesCodec, the same), workout_library.rs (WorkoutLibrary: import by
                    source_hash (SHA-256 of the file; a file imported before cues were kept takes
                    them when imported again), create (by a created_key UUID) and update
@@ -388,7 +389,7 @@ crates/
                    atomically, read, removed), codec/ also has
                    journal.rs (one journal event), completed_workout.rs (WorkoutRecord)
                    and unsaved_record.rs (a fallback file, its version inside), v1 and v2
-                   (v2: the skips), each with a golden file; tests/kill.rs: SIGKILL a recording child,
+                   (v2: the skips and resistances), each with a golden file; tests/kill.rs: SIGKILL a recording child,
                    recover, at most ~1 s lost
 src/
   routing.tsx      routes: /calendar (also what / redirects to), /library (+ /new, /:id/edit),
@@ -416,7 +417,7 @@ src/
                    duration and tags, group by category, library.models.ts; new, import; ?workout=<id> opens one); WorkoutDrawer: a workout's
                    blocks and their cues (ride, plan, edit, rename, delete; one from a built-in workout: its length); editor/: WorkoutEditorPage
                    (/library/new, /library/:id/edit: name, category, tags, blocks and repeat
-                   groups with duration, power in whole % of FTP and cadence, retype, delete at once,
+                   groups with duration, power in whole % of FTP (or resistance in %) and cadence, retype, delete at once,
                    reorder by drag and drop (@dnd-kit, a handle per block) or arrows; the cues
                    shown and kept with their block, not edited yet;
                    WorkoutChart preview; asks before leaving unsaved), workoutEditor.models.ts
@@ -437,10 +438,10 @@ src/
                    tiles for power against target (tinted by powerDeviation), the interval and
                    the total counting down, heart rate and cadence, fitting the window's
                    height from md on, PauseOverlay over them
-                   (Resume, Stop; Ready / Pedal to go on while it waits for pedalling), RideControls at the bottom: this interval's offset in 5 W steps
+                   (Resume, Stop; Ready / Pedal to go on while it waits for pedalling), RideControls at the bottom: this interval's offset in steps of 5 W or 5 % resistance
                    (useIntervalOffset) and Skip, the intensity in 1 % steps (useIntensity), both
                    over useTappedValue and latestSender: sent after a pause in the taps, one
-                   request at a time; ↑/↓, with Shift, N and Space (useRideKeys); ride.models.ts, tested
+                   request at a time; ↑/↓, with Shift, N, E (ERG off/on for this interval: useErgToggle, the resistance remembered) and Space (useRideKeys); ride.models.ts, tested
                    with Vitest), RideSummary (the ride once saved, how hard it felt asked, until Done),
                    QuitWhileRiding (App.tsx: asks on QUIT_REQUESTED (quit_request_shown),
                    then quit_app). The workout

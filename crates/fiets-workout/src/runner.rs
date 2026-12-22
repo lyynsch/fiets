@@ -7,6 +7,7 @@ use tokio::time::{sleep_until, timeout, Instant};
 
 use crate::intensity::Intensity;
 use crate::target::{Target, TargetSink};
+use crate::validation::MAX_RESISTANCE;
 
 use super::plan::WorkoutPlan;
 
@@ -58,14 +59,36 @@ pub enum Command {
         from: Duration,
     },
     /**
-     * W added to the power targets of the step that starts at `step`, after the intensity;
-     * gone with the next step. Leaves a target that has power at least 1 W. Ignored when
-     * another step is being ridden.
+     * Added to the target of the step that starts at `step`, after the intensity. Gone with
+     * the next step. Leaves a target that has power at least 1 W, and a resistance within 0 to
+     * 100 %. Ignored when another step is being ridden.
      */
     SetStepOffset {
         step: Duration,
-        watts: i16,
+        offset: StepOffset,
     },
+    /**
+     * Turns ERG off for the step that starts at `step`: the trainer holds `resistance` (% of
+     * its range) instead of the step's power. None turns it on again, with the power's offset
+     * as it was. On again by itself with the next step. Ignored when another step is being
+     * ridden, and for a step without a power target.
+     */
+    SetErgOff {
+        step: Duration,
+        resistance: Option<u8>,
+    },
+}
+
+/**
+ * A step's offset. It says what it is for, so one tapped just before ERG went off or on doesn't
+ * change the other: a step keeps one of each.
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepOffset {
+    /** W */
+    Power(i16),
+    /** Percentage points */
+    Resistance(i16),
 }
 
 /**
@@ -111,8 +134,35 @@ pub struct WorkoutStatus {
     /** W, the FTP the plan was made for */
     pub ftp: u16,
     pub intensity: Intensity,
-    /** W added to the current step's power targets, 0 again from the next step on */
+    /**
+     * Added to the current step's target, W or percentage points of resistance; 0 again from
+     * the next step on
+     */
     pub step_offset: i16,
+    /** Some while the rider has ERG off in a step with a power target */
+    pub erg_off: Option<ErgOff>,
+}
+
+/** A step ridden with ERG off, though it has a power target */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErgOff {
+    /** %, held instead of the power, before the step's offset */
+    pub resistance: u8,
+    /** W, what ERG would hold now, for the rider to aim at */
+    pub planned_power: u16,
+}
+
+/** What the rider changed for one step only. Another step starts without any. */
+#[derive(Debug, Default, Clone, Copy)]
+struct StepChanges {
+    /** The step's start */
+    step: Duration,
+    /** W */
+    power_offset: i16,
+    /** Percentage points */
+    resistance_offset: i16,
+    /** %, held instead of a power target */
+    erg_off: Option<u8>,
 }
 
 /**
@@ -178,6 +228,7 @@ impl WorkoutHandle {
             ftp: plan.ftp(),
             intensity: Intensity::default(),
             step_offset: 0,
+            erg_off: None,
         });
         let task = tokio::spawn(run(plan, Arc::clone(&sink), commands_rx, status_tx, events));
         WorkoutHandle {
@@ -253,9 +304,7 @@ async fn run(
     let ftp = plan.ftp();
     let mut intensity = Intensity::default();
     let mut clock = Clock::started();
-    // The start of the step `step_offset` is for, and the offset.
-    let mut offset_step = Duration::ZERO;
-    let mut step_offset = 0;
+    let mut changes = StepChanges::default();
     let mut skipped_at: Option<Instant> = None;
     let mut last_target = None;
     let end = loop {
@@ -265,16 +314,19 @@ async fn run(
         else {
             break Phase::Finished;
         };
-        if step.start != offset_step {
-            offset_step = step.start;
-            step_offset = 0;
+        if step.start != changes.step {
+            changes = StepChanges {
+                step: step.start,
+                ..StepChanges::default()
+            };
         }
+        let (step_target, step_offset, erg_off) = changes.apply(intensity.adjust(segment.target));
         let (phase, target, cadence, cue) = if clock.is_paused() {
             (Phase::Paused, PAUSE_TARGET, None, None)
         } else {
             (
                 Phase::Running,
-                offset_target(intensity.adjust(segment.target), step_offset),
+                step_target,
                 segment.cadence,
                 plan.cue_at(elapsed).map(str::to_owned),
             )
@@ -296,6 +348,7 @@ async fn run(
             ftp,
             intensity,
             step_offset,
+            erg_off,
         });
 
         // A cue appears and goes on time, like a target, not at the next progress.
@@ -335,10 +388,20 @@ async fn run(
                         emit(WorkoutEvent::Skipped { to_ms });
                     }
                 }
-                Some(Command::SetStepOffset { step: at, watts }) => {
+                Some(Command::SetStepOffset { step: at, offset }) => {
                     if at == step.start {
-                        log::info!(target: LOGGER_TARGET, "Step offset {watts} W");
-                        step_offset = watts;
+                        log::info!(target: LOGGER_TARGET, "Step offset {offset:?}");
+                        match offset {
+                            StepOffset::Power(watts) => changes.power_offset = watts,
+                            StepOffset::Resistance(points) => changes.resistance_offset = points,
+                        }
+                    }
+                }
+                Some(Command::SetErgOff { step: at, resistance }) => {
+                    if at == step.start && matches!(segment.target, Target::Power(_)) {
+                        log::info!(target: LOGGER_TARGET, "ERG off: {resistance:?} %");
+                        changes.erg_off = resistance.map(|percent| percent.min(MAX_RESISTANCE));
+                        changes.resistance_offset = 0;
                     }
                 }
                 Some(Command::Stop) | None => break Phase::Stopped,
@@ -363,19 +426,59 @@ async fn run(
         ftp,
         intensity,
         step_offset: 0,
+        erg_off: None,
     });
 }
 
+impl StepChanges {
+    /**
+     * What the trainer does for `target` (adjusted by the intensity already), with the offset
+     * in it and, when ERG is off, what that replaces.
+     */
+    fn apply(&self, target: Target) -> (Target, i16, Option<ErgOff>) {
+        match (target, self.erg_off) {
+            (Target::Power(_), Some(resistance)) => {
+                let planned_power = match offset_target(target, self.power_offset) {
+                    Target::Power(watts) => watts,
+                    Target::Resistance(_) | Target::Free => 0,
+                };
+                let held = offset_target(Target::Resistance(resistance), self.resistance_offset);
+                let erg_off = ErgOff {
+                    resistance,
+                    planned_power,
+                };
+                (held, self.resistance_offset, Some(erg_off))
+            }
+            (Target::Resistance(_), _) => (
+                offset_target(target, self.resistance_offset),
+                self.resistance_offset,
+                None,
+            ),
+            (Target::Power(_), None) => (
+                offset_target(target, self.power_offset),
+                self.power_offset,
+                None,
+            ),
+            (Target::Free, _) => (Target::Free, 0, None),
+        }
+    }
+}
+
 /**
- * `target` with a step's offset of `watts`. A target that has power keeps at least 1 W: the
+ * `target` with a step's `offset`. A target that has power keeps at least 1 W: the
  * intensity may go down after the offset was set, and 0 W would leave nothing to ride.
  */
-fn offset_target(target: Target, watts: i16) -> Target {
+fn offset_target(target: Target, offset: i16) -> Target {
     match target {
         Target::Power(power) if power > 0 => {
-            Target::Power(Intensity::Offset(watts).apply(power).max(1))
+            Target::Power(Intensity::Offset(offset).apply(power).max(1))
         }
-        other => Intensity::Offset(watts).adjust(other),
+        Target::Resistance(percent) => {
+            let percent = i16::from(percent).saturating_add(offset);
+            // Clamped to what a u8 holds, so the cast is lossless.
+            Target::Resistance(percent.clamp(0, i16::from(MAX_RESISTANCE)) as u8)
+        }
+        Target::Power(_) | Target::Free => Intensity::Offset(offset).adjust(target),
     }
 }
 
@@ -973,6 +1076,139 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_resistance_step_takes_the_offset_but_not_the_intensity() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let sprint = Block::Resistance {
+                duration_ms: 30_000,
+                percent: 60,
+                cadence: None,
+            };
+            let plan = WorkoutPlan::new(&[sprint, steady(30, 0.5)], 200);
+            let handle = WorkoutHandle::start(plan, sink.clone());
+
+            set_intensity(&handle, Intensity::Percent(110));
+            sleep(secs(5)).await;
+            offset_resistance(&handle, 0, 5);
+            sleep(secs(5)).await;
+            offset_resistance(&handle, 0, 100);
+            wait_for_end(&handle).await;
+
+            assert_eq!(
+                sink.targets(),
+                vec![
+                    (secs(0), Target::Resistance(60)),
+                    (secs(5), Target::Resistance(65)),
+                    (secs(10), Target::Resistance(100)),
+                    (secs(30), Target::Power(110)),
+                    (secs(60), Target::Free),
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn erg_goes_off_and_on_within_a_step_and_each_keeps_its_offset() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let handle =
+                WorkoutHandle::start(WorkoutPlan::new(&[steady(60, 1.0)], 200), sink.clone());
+
+            sleep(secs(5)).await;
+            offset_step(&handle, 0, 10);
+            sleep(secs(5)).await;
+            erg_off(&handle, 0, Some(40));
+            // Tapped before ERG went off, but sent after it: not the resistance's.
+            offset_step(&handle, 0, 20);
+            sleep(secs(5)).await;
+            offset_resistance(&handle, 0, 5);
+            settle().await;
+            let status = handle.status().borrow().clone();
+            assert_eq!(status.step_offset, 5);
+            assert_eq!(
+                status.erg_off,
+                Some(ErgOff {
+                    resistance: 40,
+                    planned_power: 220
+                })
+            );
+            // `settle` took 1 ms.
+            sleep(Duration::from_millis(4_999)).await;
+            erg_off(&handle, 0, None);
+            settle().await;
+            assert_eq!(handle.status().borrow().step_offset, 20);
+            assert_eq!(handle.status().borrow().erg_off, None);
+            wait_for_end(&handle).await;
+
+            assert_eq!(
+                sink.targets(),
+                vec![
+                    (secs(0), Target::Power(200)),
+                    (secs(5), Target::Power(210)),
+                    (secs(10), Target::Resistance(40)),
+                    (secs(15), Target::Resistance(45)),
+                    (secs(20), Target::Power(220)),
+                    (secs(60), Target::Free),
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn erg_is_on_again_with_the_next_step_and_off_through_a_pause() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let plan = WorkoutPlan::new(&[steady(30, 1.0), steady(30, 0.5)], 200);
+            let handle = WorkoutHandle::start(plan, sink.clone());
+
+            sleep(secs(10)).await;
+            erg_off(&handle, 0, Some(200));
+            sleep(secs(10)).await;
+            send(&handle, Command::Pause);
+            sleep(secs(10)).await;
+            send(&handle, Command::Resume);
+            sleep(secs(15)).await;
+            // Meant for the first step, but it has ended.
+            erg_off(&handle, 0, Some(40));
+            wait_for_end(&handle).await;
+
+            assert_eq!(
+                sink.targets(),
+                vec![
+                    (secs(0), Target::Power(200)),
+                    (secs(10), Target::Resistance(100)),
+                    (secs(20), PAUSE_TARGET),
+                    (secs(30), Target::Resistance(100)),
+                    (secs(40), Target::Power(100)),
+                    (secs(70), Target::Free),
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_free_ride_has_no_erg_to_turn_off() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let free = Block::FreeRide {
+                duration_ms: 30_000,
+                cadence: None,
+            };
+            let handle = WorkoutHandle::start(WorkoutPlan::new(&[free], 200), sink.clone());
+
+            erg_off(&handle, 0, Some(40));
+            settle().await;
+
+            assert_eq!(handle.status().borrow().erg_off, None);
+            assert_eq!(sink.targets(), vec![(secs(0), Target::Free)]);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_step_offset_comes_after_the_intensity_and_goes_with_the_step() {
         guard(async {
             let sink = RecordingSink::new();
@@ -1078,12 +1314,32 @@ mod tests {
         );
     }
 
-    fn offset_step(handle: &WorkoutHandle, step_secs: u64, watts: i16) {
+    fn offset_step(handle: &WorkoutHandle, step_secs: u64, offset: i16) {
         send(
             handle,
             Command::SetStepOffset {
                 step: secs(step_secs),
-                watts,
+                offset: StepOffset::Power(offset),
+            },
+        );
+    }
+
+    fn offset_resistance(handle: &WorkoutHandle, step_secs: u64, offset: i16) {
+        send(
+            handle,
+            Command::SetStepOffset {
+                step: secs(step_secs),
+                offset: StepOffset::Resistance(offset),
+            },
+        );
+    }
+
+    fn erg_off(handle: &WorkoutHandle, step_secs: u64, resistance: Option<u8>) {
+        send(
+            handle,
+            Command::SetErgOff {
+                step: secs(step_secs),
+                resistance,
             },
         );
     }

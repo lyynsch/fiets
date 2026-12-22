@@ -11,12 +11,12 @@ pub(crate) struct BlocksCodec;
 
 impl Codec for BlocksCodec {
     type Model = Vec<Block>;
-    const CURRENT: u32 = 1;
+    const CURRENT: u32 = 2;
 
     fn encode(blocks: &Vec<Block>) -> Result<String, CodecError> {
         let stored = blocks
             .iter()
-            .map(v1::Block::try_from)
+            .map(v2::Block::try_from)
             .collect::<Result<Vec<_>, _>>()?;
         Ok(serde_json::to_string(&stored)?)
     }
@@ -27,8 +27,37 @@ impl Codec for BlocksCodec {
                 let stored: Vec<v1::Block> = serde_json::from_str(json)?;
                 Ok(stored.into_iter().map(Block::from).collect())
             }
+            2 => {
+                let stored: Vec<v2::Block> = serde_json::from_str(json)?;
+                Ok(stored.into_iter().map(Block::from).collect())
+            }
             unknown => Err(CodecError::UnknownVersion(unknown)),
         }
+    }
+}
+
+/**
+ * Blocks as a row holds them: `format_version` and `blocks`.
+ */
+#[derive(Debug, Clone)]
+pub(crate) struct StoredBlocks {
+    pub(crate) version: u32,
+    pub(crate) json: String,
+}
+
+impl StoredBlocks {
+    /**
+     * In the lowest version that can hold them: v2 writes blocks v1 knows exactly as v1 does,
+     * so only a workout with a resistance needs v2. A device that syncs with an older Fiets
+     * keeps its other workouts readable there, and blocks saved again unchanged stay the same
+     * row.
+     */
+    pub(crate) fn of(blocks: &Vec<Block>) -> Result<StoredBlocks, CodecError> {
+        let needs_v2 = blocks.iter().any(Block::has_resistance);
+        Ok(StoredBlocks {
+            version: if needs_v2 { BlocksCodec::CURRENT } else { 1 },
+            json: BlocksCodec::encode(blocks)?,
+        })
     }
 }
 
@@ -109,6 +138,97 @@ pub(crate) mod v1 {
     }
 }
 
+/**
+ * v1's blocks and the ones added since. Frozen, like v1, with `tests/fixtures/blocks.v2.json`.
+ * A change is a `v3`.
+ */
+pub(crate) mod v2 {
+    use serde::{Deserialize, Serialize};
+
+    use super::v1;
+
+    /** Told apart by their `type`, which v1's and the added ones don't share */
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(untagged)]
+    pub(crate) enum Block {
+        V1(v1::Block),
+        Added(Added),
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(tag = "type", deny_unknown_fields)]
+    pub(crate) enum Added {
+        #[serde(rename = "resistance")]
+        Resistance {
+            #[serde(rename = "duration_ms")]
+            duration_ms: u64,
+            /** Of the trainer's range */
+            #[serde(rename = "percent")]
+            percent: u8,
+            #[serde(rename = "cadence", default, skip_serializing_if = "Option::is_none")]
+            cadence: Option<u16>,
+        },
+        /** A repeat group with a resistance in it; any other is v1's */
+        #[serde(rename = "repeat_v2")]
+        Repeat {
+            #[serde(rename = "repeat")]
+            repeat: u8,
+            #[serde(rename = "blocks")]
+            blocks: Vec<Block>,
+        },
+    }
+}
+
+impl TryFrom<&Block> for v2::Block {
+    type Error = CodecError;
+
+    fn try_from(block: &Block) -> Result<v2::Block, CodecError> {
+        Ok(match block {
+            Block::Resistance {
+                duration_ms,
+                percent,
+                cadence,
+            } => v2::Block::Added(v2::Added::Resistance {
+                duration_ms: *duration_ms,
+                percent: *percent,
+                cadence: *cadence,
+            }),
+            Block::Repeat { repeat, blocks } if block.has_resistance() => {
+                v2::Block::Added(v2::Added::Repeat {
+                    repeat: *repeat,
+                    blocks: blocks
+                        .iter()
+                        .map(v2::Block::try_from)
+                        .collect::<Result<_, _>>()?,
+                })
+            }
+            block => v2::Block::V1(v1::Block::try_from(block)?),
+        })
+    }
+}
+
+impl From<v2::Block> for Block {
+    fn from(block: v2::Block) -> Block {
+        match block {
+            v2::Block::V1(block) => block.into(),
+            v2::Block::Added(v2::Added::Resistance {
+                duration_ms,
+                percent,
+                cadence,
+            }) => Block::Resistance {
+                duration_ms,
+                percent,
+                cadence,
+            },
+            v2::Block::Added(v2::Added::Repeat { repeat, blocks }) => Block::Repeat {
+                repeat,
+                blocks: blocks.into_iter().map(Block::from).collect(),
+            },
+        }
+    }
+}
+
+/** Fails for a resistance, which v1 can't hold: only v2 writes it, and gives v1 the others */
 impl TryFrom<&Block> for v1::Block {
     type Error = CodecError;
 
@@ -158,6 +278,7 @@ impl TryFrom<&Block> for v1::Block {
                 duration_ms: *duration_ms,
                 cadence: *cadence,
             },
+            Block::Resistance { .. } => return Err(CodecError::Inconsistent("workout block")),
             Block::Repeat { repeat, blocks } => v1::Block::Repeat {
                 repeat: *repeat,
                 blocks: blocks
@@ -240,6 +361,7 @@ mod tests {
     use super::*;
 
     const GOLDEN_V1: &str = include_str!("../../tests/fixtures/blocks.v1.json");
+    const GOLDEN_V2: &str = include_str!("../../tests/fixtures/blocks.v2.json");
 
     #[test]
     fn the_v1_golden_file_decodes() {
@@ -247,22 +369,40 @@ mod tests {
     }
 
     #[test]
+    fn the_v2_golden_file_decodes() {
+        assert_eq!(
+            BlocksCodec::decode(2, GOLDEN_V2).unwrap(),
+            golden_blocks_v2()
+        );
+    }
+
+    #[test]
     fn encodes_as_the_golden_file() {
-        let encoded = BlocksCodec::encode(&golden_blocks()).unwrap();
+        let encoded = BlocksCodec::encode(&golden_blocks_v2()).unwrap();
 
         assert_eq!(
             BlocksCodec::CURRENT,
-            1,
+            2,
             "compare with the current version's golden file"
         );
-        assert_eq!(json(&encoded), json(GOLDEN_V1));
+        assert_eq!(json(&encoded), json(GOLDEN_V2));
+    }
+
+    #[test]
+    fn only_blocks_with_a_resistance_are_stored_as_v2() {
+        let v1 = StoredBlocks::of(&golden_blocks()).unwrap();
+        let in_a_group = StoredBlocks::of(&golden_blocks_v2()[1..].to_vec()).unwrap();
+
+        assert_eq!((v1.version, json(&v1.json)), (1, json(GOLDEN_V1)));
+        assert_eq!(in_a_group.version, 2);
+        assert!(BlocksCodec::decode(1, &in_a_group.json).is_err());
     }
 
     #[test]
     fn an_unknown_version_is_refused() {
-        let error = BlocksCodec::decode(2, GOLDEN_V1).unwrap_err();
+        let error = BlocksCodec::decode(3, GOLDEN_V1).unwrap_err();
 
-        assert!(matches!(error, CodecError::UnknownVersion(2)), "{error}");
+        assert!(matches!(error, CodecError::UnknownVersion(3)), "{error}");
     }
 
     #[test]
@@ -277,8 +417,22 @@ mod tests {
             r#"[{ "type": "steady_state", "duration_ms": -1, "power": 1 }]"#,
             r#"{ "type": "free_ride", "duration_ms": 1 }"#,
         ] {
+            for version in [1, 2] {
+                assert!(
+                    matches!(
+                        BlocksCodec::decode(version, stored),
+                        Err(CodecError::Json(_))
+                    ),
+                    "{stored}"
+                );
+            }
+        }
+        for stored in [
+            r#"[{ "type": "resistance", "duration_ms": 1 }]"#,
+            r#"[{ "type": "resistance", "duration_ms": 1, "percent": 5, "level": 1 }]"#,
+        ] {
             assert!(
-                matches!(BlocksCodec::decode(1, stored), Err(CodecError::Json(_))),
+                matches!(BlocksCodec::decode(2, stored), Err(CodecError::Json(_))),
                 "{stored}"
             );
         }
@@ -338,7 +492,7 @@ mod tests {
         }
 
         #[test]
-        fn decoding_arbitrary_text_never_panics(json in ".*", version in 0..3u32) {
+        fn decoding_arbitrary_text_never_panics(json in ".*", version in 0..4u32) {
             let _ = BlocksCodec::decode(version, &json);
         }
     }
@@ -411,6 +565,41 @@ mod tests {
                     cadence,
                 }
             }),
+            (any::<u64>(), any::<u8>(), any::<Option<u16>>()).prop_map(
+                |(duration_ms, percent, cadence)| Block::Resistance {
+                    duration_ms,
+                    percent,
+                    cadence,
+                }
+            ),
+        ]
+    }
+
+    fn golden_blocks_v2() -> Vec<Block> {
+        let sprint = Block::Resistance {
+            duration_ms: 15_000,
+            percent: 60,
+            cadence: Some(110),
+        };
+        let easy = Block::SteadyState {
+            duration_ms: 240_000,
+            power: 0.5,
+            cadence: None,
+        };
+        vec![
+            Block::Resistance {
+                duration_ms: 30_000,
+                percent: 0,
+                cadence: None,
+            },
+            Block::Repeat {
+                repeat: 6,
+                blocks: vec![sprint, easy.clone()],
+            },
+            Block::Repeat {
+                repeat: 2,
+                blocks: vec![easy],
+            },
         ]
     }
 

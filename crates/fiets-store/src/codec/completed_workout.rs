@@ -1,6 +1,7 @@
 use fiets_workout::record::{
     IntensityChange, Pause, RecordEnd, Recording, Series, Skip, TimeSeries, WorkoutRecord,
 };
+use fiets_workout::workout_parser::Workout;
 
 use crate::error::CodecError;
 
@@ -39,12 +40,12 @@ pub(crate) mod v1 {
 
     use super::{intensity, workout};
 
-    /** All times are ms since the start, pauses included. */
+    /** All times are ms since the start, pauses included. `W` is the workout's own version. */
     #[derive(Debug, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
-    pub(crate) struct CompletedWorkout {
+    pub(crate) struct CompletedWorkout<W = workout::v1::Workout> {
         #[serde(rename = "workout")]
-        pub workout: workout::v1::Workout,
+        pub workout: W,
         #[serde(rename = "ftp_w")]
         pub ftp_w: u16,
         #[serde(rename = "started_at")]
@@ -126,19 +127,19 @@ pub(crate) mod v1 {
 }
 
 /**
- * v1's ride and what was skipped of the workout, which v1 didn't know. Frozen, like v1, with
+ * v1's ride, its workout in v2 (with resistances), and what was skipped of it. Frozen, like v1, with
  * `tests/fixtures/completed_workout.v2.json`. A change is a `v3`.
  */
 pub(crate) mod v2 {
     use serde::{Deserialize, Serialize};
 
-    use super::v1;
+    use super::{v1, workout};
 
     #[derive(Debug, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct CompletedWorkout {
         #[serde(rename = "ride")]
-        pub ride: v1::CompletedWorkout,
+        pub ride: v1::CompletedWorkout<workout::v2::Workout>,
         #[serde(rename = "skips")]
         pub skips: Vec<Skip>,
     }
@@ -192,14 +193,14 @@ impl TryFrom<v2::CompletedWorkout> for WorkoutRecord {
 }
 
 /** Without the skips, which v1 can't hold: only v2 writes it, and adds them */
-impl TryFrom<&WorkoutRecord> for v1::CompletedWorkout {
+impl TryFrom<&WorkoutRecord> for v1::CompletedWorkout<workout::v2::Workout> {
     type Error = CodecError;
 
-    fn try_from(record: &WorkoutRecord) -> Result<v1::CompletedWorkout, CodecError> {
+    fn try_from(record: &WorkoutRecord) -> Result<Self, CodecError> {
         let recording = &record.recording;
         let series = &recording.series;
         Ok(v1::CompletedWorkout {
-            workout: workout::v1::Workout::try_from(&recording.workout)?,
+            workout: workout::v2::Workout::try_from(&recording.workout)?,
             ftp_w: recording.ftp_w,
             started_at: recording.started_at,
             ended_at: record.ended_at,
@@ -236,10 +237,10 @@ impl TryFrom<&WorkoutRecord> for v1::CompletedWorkout {
     }
 }
 
-impl TryFrom<v1::CompletedWorkout> for WorkoutRecord {
+impl<W: Into<Workout>> TryFrom<v1::CompletedWorkout<W>> for WorkoutRecord {
     type Error = CodecError;
 
-    fn try_from(stored: v1::CompletedWorkout) -> Result<WorkoutRecord, CodecError> {
+    fn try_from(stored: v1::CompletedWorkout<W>) -> Result<WorkoutRecord, CodecError> {
         let series = stored.series;
         Ok(WorkoutRecord {
             recording: Recording {
@@ -323,10 +324,7 @@ fn domain<T>(what: &'static str, series: v1::TimeSeries<T>) -> Result<TimeSeries
 
 #[cfg(test)]
 mod tests {
-    use fiets_workout::{
-        intensity::Intensity,
-        workout_parser::{Block, Workout},
-    };
+    use fiets_workout::{intensity::Intensity, workout_parser::Block};
 
     use super::*;
 
@@ -345,13 +343,13 @@ mod tests {
     fn the_v2_golden_file_decodes() {
         assert_eq!(
             CompletedWorkoutCodec::decode(2, GOLDEN_V2).unwrap(),
-            golden_record_with_a_skip()
+            golden_record_v2()
         );
     }
 
     #[test]
     fn encodes_as_the_golden_file() {
-        let encoded = CompletedWorkoutCodec::encode(&golden_record_with_a_skip()).unwrap();
+        let encoded = CompletedWorkoutCodec::encode(&golden_record_v2()).unwrap();
 
         assert_eq!(
             CompletedWorkoutCodec::CURRENT,
@@ -393,8 +391,13 @@ mod tests {
         ));
     }
 
-    fn golden_record_with_a_skip() -> WorkoutRecord {
+    fn golden_record_v2() -> WorkoutRecord {
         let mut record = golden_record();
+        record.recording.workout.blocks.push(Block::Resistance {
+            duration_ms: 15_000,
+            percent: 60,
+            cadence: None,
+        });
         record.recording.skips = vec![Skip {
             at_ms: 200_000,
             to_ms: 240_000,

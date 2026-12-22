@@ -10,7 +10,7 @@ use fiets_intervals::sync::{reconcile, LocalPlan, RemoteEvent, SyncAction};
 use fiets_store::intervals::{IntervalsLinks, PulledWorkout, SyncPlan, SyncedState};
 use fiets_store::planned_workouts::PlannedWorkoutId;
 use fiets_workout::plan::same_targets;
-use fiets_workout::workout_parser::{Workout, WorkoutParser};
+use fiets_workout::workout_parser::{Block, Workout, WorkoutParser};
 use fiets_workout::zwo::to_zwo;
 
 use super::SyncError;
@@ -182,8 +182,16 @@ async fn run<Tz: TimeZone>(
                         (PulledWorkout::Keep, Some(ours.clone()))
                     } else if renamed_there(theirs, ours, last_synced) {
                         // A rename alone changes the workout too: the plan's name is its
-                        // workout's.
-                        (PulledWorkout::Replace(theirs.clone()), Some(theirs.clone()))
+                        // workout's. Resistances aren't in their copy, so ours stay.
+                        let renamed = if ours.blocks.iter().any(Block::has_resistance) {
+                            Workout {
+                                name: theirs.name.clone(),
+                                ..ours.clone()
+                            }
+                        } else {
+                            theirs.clone()
+                        };
+                        (PulledWorkout::Replace(renamed.clone()), Some(renamed))
                     } else {
                         // Renamed here only: the plan keeps its library workout, and its name
                         // goes to intervals.icu in the next round.
@@ -368,6 +376,7 @@ impl Remote {
 mod tests {
     use chrono::{FixedOffset, Utc};
     use fiets_intervals::testing::FakeIntervals;
+    use fiets_store::workout_library::WorkoutLabels;
     use fiets_store::Store;
     use fiets_workout::workout_parser::Block;
 
@@ -541,6 +550,35 @@ mod tests {
         let again = sync(&fake, &store).await.unwrap();
         assert_eq!(again, PlanSyncReport::default(), "in step after the rename");
         assert_eq!(fake.events()[0].name, "Sweet spot, shorter rests");
+    }
+
+    #[tokio::test]
+    async fn a_resistance_survives_an_event_moved_and_renamed_on_intervals() {
+        let (_dir, store, fake) = setup();
+        let blocks = vec![Block::Resistance {
+            duration_ms: 15_000,
+            percent: 60,
+            cadence: None,
+        }];
+        let sprint = Workout::new("Sprint", blocks.clone());
+        let labels = WorkoutLabels::default();
+        let workout = store.library.create(&sprint, &labels).await.unwrap().id;
+        let plan = store.plans.plan(workout, 2 * DAY, None).await.unwrap();
+        sync(&fake, &store).await.unwrap();
+        let event = fake.events()[0].id;
+
+        fake.edit_event(event, |event| event.date = day(3));
+        sync(&fake, &store).await.unwrap();
+        fake.edit_event(event, |event| event.name = "Sprint by feel".into());
+        sync(&fake, &store).await.unwrap();
+
+        let stored = store.plans.get(plan.id).await.unwrap();
+        assert_eq!(stored.workout_name.as_deref(), Some("Sprint by feel"));
+        assert_eq!(stored.planned_for, 3 * DAY);
+        let own = stored.workout_id.unwrap();
+        assert_eq!(store.library.get(own).await.unwrap().blocks, blocks);
+        let again = sync(&fake, &store).await.unwrap();
+        assert_eq!(again, PlanSyncReport::default());
     }
 
     #[tokio::test]

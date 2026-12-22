@@ -13,7 +13,7 @@ use fiets_workout::{
     plan::WorkoutPlan,
     record::Measurement,
     recorder::RecordingJournal,
-    runner::{Command, Phase, WorkoutHandle, WorkoutStatus},
+    runner::{Command, ErgOff, Phase, WorkoutHandle, WorkoutStatus},
     target::{Target, TargetSink},
     workout_parser::Workout,
 };
@@ -89,8 +89,10 @@ pub struct WorkoutProgress {
     /** Where in the workout: the time ridden plus what was skipped. Frozen while paused */
     pub elapsed_ms: u64,
     pub total_ms: u64,
-    /** W. None while the trainer rides freely: a free ride, a pause, or the workout ended */
+    /** W. None without a power target: a resistance, a free ride, a pause, or the workout ended */
     pub target_power: Option<u16>,
+    /** % of the trainer's range, where it holds a resistance; None otherwise */
+    pub target_resistance: Option<u8>,
     /** rpm, the rider's cadence target. None for none, while paused, or once ended */
     pub target_cadence: Option<u16>,
     /** The cue shown now. None for none, while paused, or once ended */
@@ -99,8 +101,13 @@ pub struct WorkoutProgress {
     pub ftp: u16,
     /** Applied to each power target, `target_power` included */
     pub intensity: Intensity,
-    /** W added to the current step's targets, `target_power` included; 0 from the next step on */
+    /**
+     * Added to the current step's target, which includes it: W, or percentage points of
+     * `target_resistance`; 0 from the next step on
+     */
     pub step_offset: i16,
+    /** Some while the rider has ERG off in a step with a power target */
+    pub erg_off: Option<ErgOff>,
     /** Paused until the rider pedals (`AutoPause`), not by them */
     pub waits_for_pedalling: bool,
     /** Paused until the rider pedals for the first time: the workout hasn't really started */
@@ -365,13 +372,18 @@ impl From<&WorkoutStatus> for WorkoutProgress {
             total_ms: millis(status.total),
             target_power: match status.target {
                 Some(Target::Power(watts)) => Some(watts),
-                Some(Target::Free) | None => None,
+                Some(Target::Resistance(_) | Target::Free) | None => None,
+            },
+            target_resistance: match status.target {
+                Some(Target::Resistance(percent)) => Some(percent),
+                Some(Target::Power(_) | Target::Free) | None => None,
             },
             target_cadence: status.cadence,
             cue: status.cue.clone(),
             ftp: status.ftp,
             intensity: status.intensity,
             step_offset: status.step_offset,
+            erg_off: status.erg_off,
             waits_for_pedalling: false,
             waits_to_start: false,
         }
@@ -444,6 +456,7 @@ async fn follow_workout(
                 let mut stopped = WorkoutProgress::from(&*status.borrow());
                 stopped.phase = Phase::Stopped;
                 stopped.target_power = None;
+                stopped.target_resistance = None;
                 stopped.target_cadence = None;
                 stopped.cue = None;
                 progress.publish(workout, stopped);
@@ -1104,11 +1117,13 @@ mod tests {
             elapsed_ms: 0,
             total_ms: 1_000,
             target_power: None,
+            target_resistance: None,
             target_cadence: None,
             cue: None,
             ftp: 200,
             intensity: Intensity::Offset(10),
             step_offset: 0,
+            erg_off: None,
             waits_for_pedalling: false,
             waits_to_start: false,
         }

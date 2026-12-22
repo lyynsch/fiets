@@ -155,7 +155,7 @@ async fn write_targets(
                 if changed.is_err() { break }
                 // Free may be applied with a command that revokes control itself. Applying it
                 // again would loop on a trainer that reports that as a status.
-                if matches!(applied, Some(Target::Power(_))) {
+                if matches!(applied, Some(Target::Power(_) | Target::Resistance(_))) {
                     applied = None;
                 }
             }

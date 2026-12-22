@@ -2,6 +2,7 @@ use fiets_workout::{
     record::{Measurement, RecordingEvent, RecordingStart, TrainerMeasurement},
     runner::{Phase, WorkoutEvent},
     target::Target,
+    workout_parser::Workout,
 };
 
 use crate::error::CodecError;
@@ -62,14 +63,14 @@ pub(crate) mod v1 {
         pub event: Event,
     }
 
-    /** A missing value is written as null. */
+    /** A missing value is written as null. `W` is the workout's own version. */
     #[derive(Debug, Serialize, Deserialize)]
     #[serde(tag = "type", deny_unknown_fields)]
-    pub(crate) enum Event {
+    pub(crate) enum Event<W = workout::v1::Workout> {
         #[serde(rename = "started")]
         Started {
             #[serde(rename = "workout")]
-            workout: workout::v1::Workout,
+            workout: W,
             #[serde(rename = "ftp_w")]
             ftp_w: u16,
             #[serde(rename = "started_at")]
@@ -129,13 +130,13 @@ pub(crate) mod v1 {
 }
 
 /**
- * v1's events and the ones added since. Frozen, like v1, with `tests/fixtures/journal.v2.json`.
+ * v1's events, the workout in v2 (with resistances), and the ones added since. Frozen, like v1, with `tests/fixtures/journal.v2.json`.
  * A change is a `v3`.
  */
 pub(crate) mod v2 {
     use serde::{Deserialize, Serialize};
 
-    use super::v1;
+    use super::{v1, workout};
 
     #[derive(Debug, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -150,7 +151,7 @@ pub(crate) mod v2 {
     #[derive(Debug, Serialize, Deserialize)]
     #[serde(untagged)]
     pub(crate) enum Event {
-        V1(v1::Event),
+        V1(v1::Event<workout::v2::Workout>),
         Added(Added),
     }
 
@@ -163,6 +164,12 @@ pub(crate) mod v2 {
             #[serde(rename = "to_ms")]
             to_ms: u64,
         },
+        /** The target became a resistance, % of the trainer's range */
+        #[serde(rename = "resistance_target")]
+        ResistanceTarget {
+            #[serde(rename = "percent")]
+            percent: u8,
+        },
     }
 }
 
@@ -172,7 +179,7 @@ impl TryFrom<&RecordingEvent> for v2::Event {
     fn try_from(event: &RecordingEvent) -> Result<v2::Event, CodecError> {
         let event = match event {
             RecordingEvent::Started(start) => v1::Event::Started {
-                workout: workout::v1::Workout::try_from(&start.workout)?,
+                workout: workout::v2::Workout::try_from(&start.workout)?,
                 ftp_w: start.ftp_w,
                 started_at: start.started_at,
             },
@@ -194,12 +201,15 @@ impl TryFrom<&RecordingEvent> for v2::Event {
                 WorkoutEvent::Skipped { to_ms } => {
                     return Ok(v2::Event::Added(v2::Added::Skipped { to_ms }))
                 }
-                WorkoutEvent::TargetChanged(target) => v1::Event::TargetChanged {
-                    power_w: match target {
-                        Target::Power(watts) => Some(watts),
-                        Target::Free => None,
-                    },
+                WorkoutEvent::TargetChanged(Target::Resistance(percent)) => {
+                    return Ok(v2::Event::Added(v2::Added::ResistanceTarget { percent }))
+                }
+                WorkoutEvent::TargetChanged(Target::Power(watts)) => v1::Event::TargetChanged {
+                    power_w: Some(watts),
                 },
+                WorkoutEvent::TargetChanged(Target::Free) => {
+                    v1::Event::TargetChanged { power_w: None }
+                }
                 WorkoutEvent::Ended(phase) => v1::Event::Ended {
                     phase: phase.into(),
                 },
@@ -216,12 +226,15 @@ impl From<v2::Event> for RecordingEvent {
             v2::Event::Added(v2::Added::Skipped { to_ms }) => {
                 RecordingEvent::Workout(WorkoutEvent::Skipped { to_ms })
             }
+            v2::Event::Added(v2::Added::ResistanceTarget { percent }) => {
+                RecordingEvent::Workout(WorkoutEvent::TargetChanged(Target::Resistance(percent)))
+            }
         }
     }
 }
 
-impl From<v1::Event> for RecordingEvent {
-    fn from(event: v1::Event) -> RecordingEvent {
+impl<W: Into<Workout>> From<v1::Event<W>> for RecordingEvent {
+    fn from(event: v1::Event<W>) -> RecordingEvent {
         match event {
             v1::Event::Started {
                 workout,
@@ -295,7 +308,7 @@ pub(crate) fn finite(what: &'static str, value: Option<f32>) -> Result<Option<f3
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
-    use fiets_workout::{intensity::Intensity, workout_parser::Block, workout_parser::Workout};
+    use fiets_workout::{intensity::Intensity, workout_parser::Block};
 
     use super::*;
 
@@ -412,6 +425,23 @@ mod tests {
         let mut events = golden_events();
         let skipped = WorkoutEvent::Skipped { to_ms: 300_000 };
         events.push((150_000, RecordingEvent::Workout(skipped)));
+        let resistance = WorkoutEvent::TargetChanged(Target::Resistance(60));
+        events.push((160_000, RecordingEvent::Workout(resistance)));
+        events.push((
+            170_000,
+            RecordingEvent::Started(RecordingStart {
+                workout: Workout::new(
+                    "Sprints",
+                    vec![Block::Resistance {
+                        duration_ms: 15_000,
+                        percent: 60,
+                        cadence: None,
+                    }],
+                ),
+                ftp_w: 250,
+                started_at: 1_761_475_200_000,
+            }),
+        ));
         events
     }
 

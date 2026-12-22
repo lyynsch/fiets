@@ -8,7 +8,8 @@ use crate::workout_parser::{Block, Cue, Workout};
 /**
  * The workout as .zwo text. A repeat group has no element of its own, so its blocks are
  * written out `repeat` times; everything else maps to one element, and reading the text back
- * gives the same blocks. Durations are written in whole seconds, rounded. A cue is a
+ * gives the same blocks, but for a resistance: the format has none, so it is written as a free
+ * ride. Durations are written in whole seconds, rounded. A cue is a
  * `<textevent>` in the element it falls in, timed from its start in whole seconds, cut down so
  * it stays inside.
  */
@@ -95,6 +96,11 @@ fn write_block(xml: &mut String, block: &Block, cues: &[(u64, &Cue)]) {
         ),
         Block::FreeRide {
             duration_ms,
+            cadence,
+        }
+        | Block::Resistance {
+            duration_ms,
+            percent: _,
             cadence,
         } => (
             "FreeRide",
@@ -220,6 +226,25 @@ mod tests {
 "#
         );
         assert_eq!(WorkoutParser::new().parse(&xml, "").unwrap(), workout);
+    }
+
+    #[test]
+    fn a_resistance_is_written_as_a_free_ride() {
+        let sprint = Block::Resistance {
+            duration_ms: 15_000,
+            percent: 60,
+            cadence: Some(110),
+        };
+
+        let xml = to_zwo(&Workout::new("Sprint", vec![sprint]));
+
+        assert_eq!(
+            WorkoutParser::new().parse(&xml, "").unwrap().blocks,
+            [Block::FreeRide {
+                duration_ms: 15_000,
+                cadence: Some(110),
+            }]
+        );
     }
 
     #[test]

@@ -1,0 +1,16 @@
+[
+  { "type": "resistance", "duration_ms": 30000, "percent": 0 },
+  {
+    "type": "repeat_v2",
+    "repeat": 6,
+    "blocks": [
+      { "type": "resistance", "duration_ms": 15000, "percent": 60, "cadence": 110 },
+      { "type": "steady_state", "duration_ms": 240000, "power": 0.5 }
+    ]
+  },
+  {
+    "type": "repeat",
+    "repeat": 2,
+    "blocks": [{ "type": "steady_state", "duration_ms": 240000, "power": 0.5 }]
+  }
+]

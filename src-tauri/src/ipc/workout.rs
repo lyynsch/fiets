@@ -1,6 +1,6 @@
 use fiets_workout::{
     intensity::Intensity,
-    runner::Phase,
+    runner::{ErgOff, Phase, StepOffset},
     workout_parser::{Block, Cue},
 };
 use serde::{Deserialize, Serialize};
@@ -18,8 +18,10 @@ pub struct WorkoutProgressDto {
     /** Where in the workout: the time ridden plus what was skipped. Frozen while paused */
     pub elapsed_ms: u64,
     pub total_ms: u64,
-    /** W. None while the trainer rides freely: a free ride, a pause, or the workout ended */
+    /** W. None without a power target: a resistance, a free ride, a pause, or the workout ended */
     pub target_power: Option<u16>,
+    /** % of the trainer's range, where it holds a resistance; None otherwise */
+    pub target_resistance: Option<u8>,
     /** rpm, the rider's cadence target. None for none, while paused, or once ended */
     pub target_cadence: Option<u16>,
     /** The cue shown now. None for none, while paused, or once ended */
@@ -28,8 +30,13 @@ pub struct WorkoutProgressDto {
     pub ftp: u16,
     /** Applied to each power target, `target_power` included */
     pub intensity: IntensityDto,
-    /** W added to the current step's targets, `target_power` included; 0 from the next step on */
+    /**
+     * Added to the current step's target, which includes it: W, or percentage points of
+     * `target_resistance`; 0 from the next step on
+     */
     pub step_offset: i16,
+    /** Set while the rider has ERG off in a step with a power target */
+    pub erg_off: Option<ErgOffDto>,
     /** Paused until the rider pedals, not by them */
     pub waits_for_pedalling: bool,
     /** Paused until the rider pedals for the first time: the workout hasn't started */
@@ -96,6 +103,26 @@ pub enum IntensityDto {
     Percent(u16),
 }
 
+/** `ErgOff` */
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ErgOffDto {
+    /** %, held instead of the power, before the step's offset */
+    pub resistance: u8,
+    /** W, what ERG would hold now */
+    pub planned_power: u16,
+}
+
+/** `StepOffset`, as `set_workout_step_offset` takes it: `{ kind: "power" | "resistance", value }` */
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind", content = "value")]
+pub enum StepOffsetDto {
+    /** W */
+    Power(i16),
+    /** Percentage points */
+    Resistance(i16),
+}
+
 /**
  * A workout block, tagged by `type`, both ways (`create_workout` and `update_workout` take
  * them). The fields keep their snake_case names. Powers are fractions of FTP; a cadence is rpm,
@@ -128,6 +155,12 @@ pub enum BlockDto {
         duration_ms: u64,
         cadence: Option<u16>,
     },
+    /** ERG off, the trainer at `percent` of its resistance range */
+    Resistance {
+        duration_ms: u64,
+        percent: u8,
+        cadence: Option<u16>,
+    },
     /** A repeat group: `blocks` back to back, `repeat` times */
     Repeat { repeat: u8, blocks: Vec<BlockDto> },
 }
@@ -139,11 +172,13 @@ impl From<&WorkoutProgress> for WorkoutProgressDto {
             elapsed_ms: progress.elapsed_ms,
             total_ms: progress.total_ms,
             target_power: progress.target_power,
+            target_resistance: progress.target_resistance,
             target_cadence: progress.target_cadence,
             cue: progress.cue.clone(),
             ftp: progress.ftp,
             intensity: progress.intensity.into(),
             step_offset: progress.step_offset,
+            erg_off: progress.erg_off.map(ErgOffDto::from),
             waits_for_pedalling: progress.waits_for_pedalling,
             waits_to_start: progress.waits_to_start,
         }
@@ -157,6 +192,24 @@ impl From<Phase> for PhaseDto {
             Phase::Paused => PhaseDto::Paused,
             Phase::Finished => PhaseDto::Finished,
             Phase::Stopped => PhaseDto::Stopped,
+        }
+    }
+}
+
+impl From<ErgOff> for ErgOffDto {
+    fn from(erg_off: ErgOff) -> ErgOffDto {
+        ErgOffDto {
+            resistance: erg_off.resistance,
+            planned_power: erg_off.planned_power,
+        }
+    }
+}
+
+impl From<StepOffsetDto> for StepOffset {
+    fn from(offset: StepOffsetDto) -> StepOffset {
+        match offset {
+            StepOffsetDto::Power(watts) => StepOffset::Power(watts),
+            StepOffsetDto::Resistance(points) => StepOffset::Resistance(points),
         }
     }
 }
@@ -226,6 +279,15 @@ impl From<&Block> for BlockDto {
                 duration_ms: *duration_ms,
                 cadence: *cadence,
             },
+            Block::Resistance {
+                duration_ms,
+                percent,
+                cadence,
+            } => BlockDto::Resistance {
+                duration_ms: *duration_ms,
+                percent: *percent,
+                cadence: *cadence,
+            },
             Block::Repeat { repeat, blocks } => BlockDto::Repeat {
                 repeat: *repeat,
                 blocks: blocks.iter().map(BlockDto::from).collect(),
@@ -281,6 +343,15 @@ impl From<BlockDto> for Block {
                 duration_ms,
                 cadence,
             },
+            BlockDto::Resistance {
+                duration_ms,
+                percent,
+                cadence,
+            } => Block::Resistance {
+                duration_ms,
+                percent,
+                cadence,
+            },
             BlockDto::Repeat { repeat, blocks } => Block::Repeat {
                 repeat,
                 blocks: blocks.into_iter().map(Block::from).collect(),
@@ -300,11 +371,16 @@ mod tests {
             elapsed_ms: 1_000,
             total_ms: 60_000,
             target_power: None,
+            target_resistance: Some(60),
             target_cadence: Some(90),
             cue: Some("Stay seated".into()),
             ftp: 250,
             intensity: Intensity::Offset(-10),
             step_offset: 5,
+            erg_off: Some(ErgOff {
+                resistance: 55,
+                planned_power: 240,
+            }),
             waits_for_pedalling: true,
             waits_to_start: false,
         };
@@ -316,11 +392,13 @@ mod tests {
                 "elapsedMs": 1_000,
                 "totalMs": 60_000,
                 "targetPower": null,
+                "targetResistance": 60,
                 "targetCadence": 90,
                 "cue": "Stay seated",
                 "ftp": 250,
                 "intensity": { "kind": "offset", "value": -10 },
                 "stepOffset": 5,
+                "ergOff": { "resistance": 55, "plannedPower": 240 },
                 "waitsForPedalling": true,
                 "waitsToStart": false,
             })
@@ -334,6 +412,15 @@ mod tests {
         let intensity: IntensityDto = serde_json::from_value(json).unwrap();
 
         assert_eq!(Intensity::from(intensity), Intensity::Percent(105));
+    }
+
+    #[test]
+    fn a_step_offset_comes_from_the_frontend_tagged_by_what_it_is_for() {
+        let json = serde_json::json!({ "kind": "resistance", "value": -5 });
+
+        let offset: StepOffsetDto = serde_json::from_value(json).unwrap();
+
+        assert_eq!(StepOffset::from(offset), StepOffset::Resistance(-5));
     }
 
     #[test]
@@ -355,6 +442,26 @@ mod tests {
                 "cadence": null,
             })
         );
+    }
+
+    #[test]
+    fn a_resistance_block_goes_both_ways() {
+        let json = serde_json::json!({
+            "type": "resistance", "duration_ms": 15_000, "percent": 60, "cadence": null
+        });
+
+        let dto: BlockDto = serde_json::from_value(json.clone()).unwrap();
+        let block = Block::from(dto);
+
+        assert_eq!(
+            block,
+            Block::Resistance {
+                duration_ms: 15_000,
+                percent: 60,
+                cadence: None
+            }
+        );
+        assert_eq!(serde_json::to_value(BlockDto::from(&block)).unwrap(), json);
     }
 
     #[test]

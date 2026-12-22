@@ -2,7 +2,10 @@
   "ride": {
     "workout": {
       "name": "Sweet spot",
-      "blocks": [{ "type": "steady_state", "duration_ms": 300000, "power": 0.605 }]
+      "blocks": [
+        { "type": "steady_state", "duration_ms": 300000, "power": 0.605 },
+        { "type": "resistance", "duration_ms": 15000, "percent": 60 }
+      ]
     },
     "ftp_w": 250,
     "started_at": 1761475200000,

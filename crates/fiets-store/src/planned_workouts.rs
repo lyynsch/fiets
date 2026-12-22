@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 use uuid::Uuid;
 
-use crate::codec::{block::BlocksCodec, Codec};
 use crate::database::{unix_ms_now, Database};
 use crate::error::StoreError;
 use crate::retry::RetryPolicy;
@@ -198,8 +197,8 @@ impl PlannedWorkouts {
                         params![
                             workout_id,
                             copy_key,
-                            BlocksCodec::CURRENT,
-                            blocks,
+                            blocks.version,
+                            blocks.json,
                             duration_ms,
                             unix_ms_now(),
                             link.minutes

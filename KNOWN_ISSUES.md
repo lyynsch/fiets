@@ -14,10 +14,6 @@ broken.
 Spec references (§x.y) point to `docs/FTMS_v1.0.pdf`. Background is in
 `.claude/rules/bluetooth.md`.
 
-- **A Thinkrider trainer's Supported Resistance Level Range is 3 bytes.** It sends
-  `[01, C8, 01]` (min 1, max 200, increment 1, a byte each) instead of three 16-bit values, so
-  reading the range fails with a warning and a resistance trainer isn't released to its lowest
-  level. ERG mode doesn't need it. Accepting the short form means guessing its units.
 - **A connect that `shutdown` cancels may still complete in the OS.** `Trainer::shutdown`
   cancels the link supervisor, which drops a running `connect`. Dropping btleplug's connect
   future doesn't cancel the OS connect on every platform, and `disconnect()` returns early

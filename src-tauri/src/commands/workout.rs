@@ -9,7 +9,7 @@ use crate::{
     ipc::{
         library::SelectedWorkout,
         recording::LiveRecording,
-        workout::{IntensityDto, WorkoutProgressDto},
+        workout::{IntensityDto, StepOffsetDto, WorkoutProgressDto},
     },
     ride::{recordings::Recordings, trainer::Trainer, workout::WorkoutState},
 };
@@ -79,18 +79,40 @@ pub async fn skip_workout_step(
 }
 
 /**
- * Makes only the interval that starts at `step_start_ms` harder or easier, by `watts` on top
- * of the intensity. Does nothing when that interval isn't the one being ridden.
+ * Makes only the interval that starts at `step_start_ms` harder or easier: `offset` is W on top
+ * of the intensity, or percentage points of a resistance. Does nothing when that interval isn't
+ * the one being ridden.
  */
 #[tauri::command(async)]
 pub async fn set_workout_step_offset(
     step_start_ms: u64,
-    watts: i16,
+    offset: StepOffsetDto,
     workout_state: State<'_, WorkoutState>,
 ) -> AppResult<()> {
     let step = Duration::from_millis(step_start_ms);
     workout_state
-        .send_command(Command::SetStepOffset { step, watts })
+        .send_command(Command::SetStepOffset {
+            step,
+            offset: offset.into(),
+        })
+        .await?;
+    Ok(())
+}
+
+/**
+ * Turns ERG off for the interval that starts at `step_start_ms`: the trainer holds `resistance`
+ * (% of its range) instead of the power. Null turns ERG on again, as the next interval does.
+ * Does nothing when that interval isn't the one being ridden, or has no power target.
+ */
+#[tauri::command(async)]
+pub async fn set_workout_erg_off(
+    step_start_ms: u64,
+    resistance: Option<u8>,
+    workout_state: State<'_, WorkoutState>,
+) -> AppResult<()> {
+    let step = Duration::from_millis(step_start_ms);
+    workout_state
+        .send_command(Command::SetErgOff { step, resistance })
         .await?;
     Ok(())
 }

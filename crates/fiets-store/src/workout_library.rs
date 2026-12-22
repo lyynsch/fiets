@@ -6,7 +6,8 @@ use uuid::Uuid;
 use fiets_workout::validation::{validate_blocks, validate_cues};
 use fiets_workout::workout_parser::{fitting_cues, Block, Cue, Workout};
 
-use crate::codec::{block::BlocksCodec, cues::CuesCodec, Codec};
+use crate::codec::block::{BlocksCodec, StoredBlocks};
+use crate::codec::{cues::CuesCodec, Codec};
 use crate::database::{unix_ms_now, Database};
 use crate::error::StoreError;
 use crate::retry::RetryPolicy;
@@ -181,7 +182,7 @@ impl WorkoutLibrary {
         workout: &Workout,
     ) -> Result<LibraryEntry, StoreError> {
         let source_hash = source_hash(source);
-        let blocks = BlocksCodec::encode(&workout.blocks)?;
+        let blocks = StoredBlocks::of(&workout.blocks)?;
         let (cues_format_version, cues) =
             encode_cues(&fitting_cues(&workout.blocks, workout.cues.clone()))?;
         let name = workout.name.clone();
@@ -205,8 +206,8 @@ impl WorkoutLibrary {
                     params![
                         name,
                         source_hash,
-                        BlocksCodec::CURRENT,
-                        blocks,
+                        blocks.version,
+                        blocks.json,
                         duration_ms,
                         imported_at,
                         cues_format_version,
@@ -256,8 +257,8 @@ impl WorkoutLibrary {
                     params![
                         name,
                         created_key,
-                        BlocksCodec::CURRENT,
-                        blocks,
+                        blocks.version,
+                        blocks.json,
                         duration_ms,
                         imported_at,
                         category,
@@ -433,8 +434,8 @@ impl WorkoutLibrary {
                         ),
                         params![
                             name,
-                            BlocksCodec::CURRENT,
-                            blocks,
+                            blocks.version,
+                            blocks.json,
                             duration_ms,
                             category,
                             created_key,
@@ -561,7 +562,7 @@ impl WorkoutLibrary {
  */
 struct Edited {
     name: String,
-    blocks: String,
+    blocks: StoredBlocks,
     duration_ms: i64,
     cues_format_version: Option<u32>,
     cues: Option<String>,
@@ -586,7 +587,7 @@ impl Edited {
             encode_cues(&fitting_cues(&workout.blocks, workout.cues.clone()))?;
         Ok(Edited {
             name,
-            blocks: BlocksCodec::encode(&workout.blocks)?,
+            blocks: StoredBlocks::of(&workout.blocks)?,
             // At most a day: validate_blocks checked it.
             duration_ms: i64::try_from(workout.duration_ms()).unwrap_or(i64::MAX),
             cues_format_version,
@@ -694,7 +695,7 @@ fn find_entry(tx: &Transaction<'_>, id: WorkoutId) -> Result<LibraryEntry, Store
 pub(crate) fn remake_in(
     tx: &Transaction<'_>,
     id: WorkoutId,
-    blocks: &str,
+    blocks: &StoredBlocks,
     duration_ms: i64,
     link: &RecipeLink,
 ) -> Result<(), StoreError> {
@@ -715,7 +716,7 @@ pub(crate) fn remake_in(
     tx.execute(
         "UPDATE workouts SET format_version = ?1, blocks = ?2, duration_ms = ?3, recipe_minutes = ?4
          WHERE id = ?5",
-        params![BlocksCodec::CURRENT, blocks, duration_ms, link.minutes, id.0],
+        params![blocks.version, blocks.json, duration_ms, link.minutes, id.0],
     )?;
     Ok(())
 }
@@ -749,8 +750,8 @@ pub(crate) fn insert_from_recipe(
         params![
             made.name,
             made.created_key,
-            BlocksCodec::CURRENT,
-            made.blocks,
+            made.blocks.version,
+            made.blocks.json,
             made.duration_ms,
             made.imported_at,
             made.category,
@@ -774,7 +775,7 @@ pub(crate) fn insert_from_recipe(
 pub(crate) struct FromRecipe {
     pub(crate) name: String,
     pub(crate) created_key: String,
-    pub(crate) blocks: String,
+    pub(crate) blocks: StoredBlocks,
     pub(crate) duration_ms: i64,
     pub(crate) imported_at: i64,
     pub(crate) category: Option<&'static str>,
@@ -802,11 +803,11 @@ impl FromRecipe {
 }
 
 /** Blocks checked by `validate_blocks` and encoded, with their duration */
-pub(crate) fn encode_valid(blocks: &[Block]) -> Result<(String, i64), StoreError> {
+pub(crate) fn encode_valid(blocks: &[Block]) -> Result<(StoredBlocks, i64), StoreError> {
     validate_blocks(blocks)?;
     let duration_ms =
         i64::try_from(blocks.iter().map(Block::duration_ms).sum::<u64>()).unwrap_or(i64::MAX);
-    Ok((BlocksCodec::encode(&blocks.to_vec())?, duration_ms))
+    Ok((StoredBlocks::of(&blocks.to_vec())?, duration_ms))
 }
 
 #[cfg(test)]
@@ -1005,11 +1006,11 @@ mod tests {
     async fn a_workout_in_a_newer_format_is_listed_but_not_read_and_kept() {
         let (dir, library) = library();
         let entry = library.import(SOURCE, &sweet_spot()).await.unwrap();
-        set_format_version(&dir, entry.id, 2);
+        set_format_version(&dir, entry.id, 3);
 
         let error = library.get(entry.id).await.unwrap_err();
 
-        assert!(error.to_string().contains("format version 2"), "{error}");
+        assert!(error.to_string().contains("format version 3"), "{error}");
         assert_eq!(library.list().await.unwrap(), vec![entry]);
     }
 
