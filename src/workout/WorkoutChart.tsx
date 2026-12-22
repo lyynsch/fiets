@@ -2,7 +2,7 @@ import { Box, BoxProps, Center, Grid, Text } from '@chakra-ui/react';
 import { useMemo } from 'react';
 import { formatDuration } from '@/calendar/calendar.models';
 import { useColorModeValue } from '@/components/ui/color-mode';
-import { Points } from './liveRecording.models';
+import { placesInWorkout, Points, Skip } from './liveRecording.models';
 import { applyIntensity } from './ride/ride.models';
 import { SERIES_COLORS } from './seriesColors';
 import { WorkoutBlock } from './workoutBlocks.models';
@@ -11,10 +11,12 @@ import { Intensity } from './workoutProgress.models';
 
 /** What the ride screen draws over the workout: the ride so far and where it is now */
 export interface RideOverlay {
-  /** Workout time ridden; what lies before it is dimmed */
+  /** Where the ride is in the workout; what lies before it is dimmed */
   elapsedMs: number;
   /** Applied to every block's power, as the trainer gets it */
   intensity: Intensity;
+  /** Where the ride jumped ahead; its lines break there */
+  skips: Skip[];
   /** W over workout time */
   power: Points<number>;
   /** bpm over workout time, on its own scale at the right; null: no skin contact */
@@ -170,12 +172,12 @@ export const WorkoutChart = ({
               />
               {heartRate && (
                 <Line
-                  d={linePath(ride.heartRate, totalMs, (bpm) => y(heartRate.toUnit(bpm) * top))}
+                  d={linePath(ride.heartRate, ride.skips, totalMs, (bpm) => y(heartRate.toUnit(bpm) * top))}
                   color={SERIES_COLORS.heartRate[mode]}
                 />
               )}
               <Line
-                d={linePath(ride.power, totalMs, (w) => y(w))}
+                d={linePath(ride.power, ride.skips, totalMs, (w) => y(w))}
                 color={SERIES_COLORS.power[mode]}
               />
               <line
@@ -308,18 +310,22 @@ const Line = ({ d, color }: { d: string; color: string }) => (
 );
 
 /**
- * An SVG path through `points` over workout time up to `totalMs`, `toY` placing a value. A
- * null value (no skin contact) leaves a gap.
+ * An SVG path through `points` at their places in the workout up to `totalMs`, `toY` placing a
+ * value. A null value (no skin contact) and a skip leave a gap.
  */
 const linePath = <T extends number | null>(
   points: Points<T>,
+  skips: Skip[],
   totalMs: number,
   toY: (value: number) => number
 ): string => {
   let path = '';
   let drawing = false;
-  points.workoutMs.forEach((x, i) => {
+  placesInWorkout(points, skips).forEach(({ ms: x, afterSkip }, i) => {
     const value = points.values[i];
+    if (afterSkip) {
+      drawing = false;
+    }
     if (value === null || x > totalMs) {
       drawing = false;
       return;

@@ -146,6 +146,32 @@ export const sinceTargetChange = (
   return changedAt === undefined || now === undefined ? null : Math.max(0, now - changedAt);
 };
 
+/** W, one step of the current interval's offset */
+export const OFFSET_STEP_W = 5;
+/** W, the furthest the current interval's offset goes, up or down */
+export const MAX_OFFSET_W = 100;
+
+/**
+ * The current interval's offset after `steps` more steps from `offsetW`. Unchanged at
+ * `MAX_OFFSET_W`, when easing below the plan would leave the interval's lowest target no
+ * power, and for an interval without a target.
+ */
+export const stepOffset = (
+  offsetW: number,
+  steps: number,
+  shape: ProfileShape,
+  ftp: number,
+  intensity: Intensity
+): number => {
+  if (shape.free) {
+    return offsetW;
+  }
+  const lowest = applyIntensity(Math.floor(Math.min(shape.from, shape.to) * ftp), intensity);
+  const next = offsetW + steps * OFFSET_STEP_W;
+  const allowed = Math.abs(next) <= MAX_OFFSET_W && (steps > 0 || next >= 0 || lowest + next > 0);
+  return allowed ? next : offsetW;
+};
+
 /** The intensity the ride screen sets: a percentage of each target, 1 % a step */
 export const MIN_PERCENT = 50;
 export const MAX_PERCENT = 150;

@@ -3,6 +3,10 @@ import { useEffect, useRef } from 'react';
 interface RideKeys {
   /** ↑ or + : 1, ↓ or − : -1 */
   onStep: (steps: number) => void;
+  /** Shift + ↑: 1, Shift + ↓: -1 */
+  onStepInterval: (steps: number) => void;
+  /** N */
+  onSkip: () => void;
   /** Space */
   onTogglePause: () => void;
 }
@@ -13,14 +17,14 @@ const isForAnElement = (target: EventTarget | null): boolean =>
   (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName));
 
 /**
- * The ride screen's keys, while it is shown: the intensity with ↑/↓ (or +/−), held down
- * repeating, and pause or resume with Space, once per press. Not while typing in a field, and
+ * The ride screen's keys, while it is shown: the intensity with ↑/↓ (or +/−) and only the
+ * current interval with Shift and ↑/↓, held down repeating, the next interval with N and pause or resume with Space, once per press. Not while typing in a field, and
  * Space not on a focused button, which presses that button instead.
  */
-export const useRideKeys = ({ onStep, onTogglePause }: RideKeys) => {
-  const handlers = useRef({ onStep, onTogglePause });
+export const useRideKeys = (keys: RideKeys) => {
+  const handlers = useRef(keys);
   useEffect(() => {
-    handlers.current = { onStep, onTogglePause };
+    handlers.current = keys;
   });
 
   useEffect(() => {
@@ -29,19 +33,31 @@ export const useRideKeys = ({ onStep, onTogglePause }: RideKeys) => {
         return;
       }
       const forAnElement = isForAnElement(event.target);
+      const forAField = forAnElement && !(event.target instanceof HTMLButtonElement);
+      const stepBy = (steps: number) => {
+        // Shift only with the arrows: + is Shift and = on many keyboards.
+        const interval = event.shiftKey && event.key.startsWith('Arrow');
+        (interval ? handlers.current.onStepInterval : handlers.current.onStep)(steps);
+      };
       switch (event.key) {
         case 'ArrowUp':
         case '+':
         case '=':
-          if (forAnElement && !(event.target instanceof HTMLButtonElement)) return;
+          if (forAField) return;
           event.preventDefault();
-          handlers.current.onStep(1);
+          stepBy(1);
           break;
         case 'ArrowDown':
         case '-':
-          if (forAnElement && !(event.target instanceof HTMLButtonElement)) return;
+          if (forAField) return;
           event.preventDefault();
-          handlers.current.onStep(-1);
+          stepBy(-1);
+          break;
+        case 'n':
+        case 'N':
+          if (forAField || event.repeat) return;
+          event.preventDefault();
+          handlers.current.onSkip();
           break;
         case ' ':
           if (forAnElement || event.repeat) return;

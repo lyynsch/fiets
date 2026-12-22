@@ -19,12 +19,12 @@ pub(crate) type TimedEvent = (u64, RecordingEvent);
 
 impl Codec for JournalCodec {
     type Model = TimedEvent;
-    const CURRENT: u32 = 1;
+    const CURRENT: u32 = 2;
 
     fn encode((t_ms, event): &TimedEvent) -> Result<String, CodecError> {
-        let entry = v1::Entry {
+        let entry = v2::Entry {
             t_ms: *t_ms,
-            event: v1::Event::try_from(event)?,
+            event: v2::Event::try_from(event)?,
         };
         Ok(serde_json::to_string(&entry)?)
     }
@@ -33,6 +33,10 @@ impl Codec for JournalCodec {
         match version {
             1 => {
                 let entry: v1::Entry = serde_json::from_str(json)?;
+                Ok((entry.t_ms, entry.event.into()))
+            }
+            2 => {
+                let entry: v2::Entry = serde_json::from_str(json)?;
                 Ok((entry.t_ms, entry.event.into()))
             }
             unknown => Err(CodecError::UnknownVersion(unknown)),
@@ -124,11 +128,49 @@ pub(crate) mod v1 {
     }
 }
 
-impl TryFrom<&RecordingEvent> for v1::Event {
+/**
+ * v1's events and the ones added since. Frozen, like v1, with `tests/fixtures/journal.v2.json`.
+ * A change is a `v3`.
+ */
+pub(crate) mod v2 {
+    use serde::{Deserialize, Serialize};
+
+    use super::v1;
+
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct Entry {
+        #[serde(rename = "t_ms")]
+        pub t_ms: u64,
+        #[serde(rename = "event")]
+        pub event: Event,
+    }
+
+    /** Told apart by their `type`, which v1's and the added ones don't share */
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(untagged)]
+    pub(crate) enum Event {
+        V1(v1::Event),
+        Added(Added),
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(tag = "type", deny_unknown_fields)]
+    pub(crate) enum Added {
+        /** Where in the workout it went on, ms from its start as planned */
+        #[serde(rename = "skipped")]
+        Skipped {
+            #[serde(rename = "to_ms")]
+            to_ms: u64,
+        },
+    }
+}
+
+impl TryFrom<&RecordingEvent> for v2::Event {
     type Error = CodecError;
 
-    fn try_from(event: &RecordingEvent) -> Result<v1::Event, CodecError> {
-        Ok(match event {
+    fn try_from(event: &RecordingEvent) -> Result<v2::Event, CodecError> {
+        let event = match event {
             RecordingEvent::Started(start) => v1::Event::Started {
                 workout: workout::v1::Workout::try_from(&start.workout)?,
                 ftp_w: start.ftp_w,
@@ -149,6 +191,9 @@ impl TryFrom<&RecordingEvent> for v1::Event {
                 WorkoutEvent::IntensityChanged(intensity) => v1::Event::IntensityChanged {
                     intensity: intensity.into(),
                 },
+                WorkoutEvent::Skipped { to_ms } => {
+                    return Ok(v2::Event::Added(v2::Added::Skipped { to_ms }))
+                }
                 WorkoutEvent::TargetChanged(target) => v1::Event::TargetChanged {
                     power_w: match target {
                         Target::Power(watts) => Some(watts),
@@ -159,7 +204,19 @@ impl TryFrom<&RecordingEvent> for v1::Event {
                     phase: phase.into(),
                 },
             },
-        })
+        };
+        Ok(v2::Event::V1(event))
+    }
+}
+
+impl From<v2::Event> for RecordingEvent {
+    fn from(event: v2::Event) -> RecordingEvent {
+        match event {
+            v2::Event::V1(event) => event.into(),
+            v2::Event::Added(v2::Added::Skipped { to_ms }) => {
+                RecordingEvent::Workout(WorkoutEvent::Skipped { to_ms })
+            }
+        }
     }
 }
 
@@ -243,10 +300,11 @@ mod tests {
     use super::*;
 
     const GOLDEN_V1: &str = include_str!("../../tests/fixtures/journal.v1.json");
+    const GOLDEN_V2: &str = include_str!("../../tests/fixtures/journal.v2.json");
 
     #[test]
     fn the_v1_golden_file_decodes() {
-        let decoded: Vec<TimedEvent> = golden_entries()
+        let decoded: Vec<TimedEvent> = golden_entries(GOLDEN_V1)
             .iter()
             .map(|entry| JournalCodec::decode(1, &entry.to_string()).unwrap())
             .collect();
@@ -255,13 +313,23 @@ mod tests {
     }
 
     #[test]
+    fn the_v2_golden_file_decodes() {
+        let decoded: Vec<TimedEvent> = golden_entries(GOLDEN_V2)
+            .iter()
+            .map(|entry| JournalCodec::decode(2, &entry.to_string()).unwrap())
+            .collect();
+
+        assert_eq!(decoded, golden_events_v2());
+    }
+
+    #[test]
     fn encodes_as_the_golden_file() {
         assert_eq!(
             JournalCodec::CURRENT,
-            1,
+            2,
             "compare with the current version's golden file"
         );
-        for (event, golden) in golden_events().iter().zip(golden_entries()) {
+        for (event, golden) in golden_events_v2().iter().zip(golden_entries(GOLDEN_V2)) {
             let encoded = JournalCodec::encode(event).unwrap();
 
             assert_eq!(
@@ -277,13 +345,15 @@ mod tests {
         let extra = r#"{ "t_ms": 1, "event": { "type": "paused", "why": "coffee" } }"#;
 
         assert!(matches!(
-            JournalCodec::decode(2, paused),
-            Err(CodecError::UnknownVersion(2))
+            JournalCodec::decode(3, paused),
+            Err(CodecError::UnknownVersion(3))
         ));
-        assert!(matches!(
-            JournalCodec::decode(1, extra),
-            Err(CodecError::Json(_))
-        ));
+        for version in [1, 2] {
+            assert!(matches!(
+                JournalCodec::decode(version, extra),
+                Err(CodecError::Json(_))
+            ));
+        }
     }
 
     #[test]
@@ -319,13 +389,14 @@ mod tests {
 
             for event in [trainer, heart_rate] {
                 let encoded = JournalCodec::encode(&(t_ms, event.clone())).unwrap();
-                prop_assert_eq!(JournalCodec::decode(1, &encoded).unwrap(), (t_ms, event));
+                prop_assert_eq!(JournalCodec::decode(2, &encoded).unwrap(), (t_ms, event));
             }
         }
 
         #[test]
         fn decoding_arbitrary_text_never_panics(json in ".*") {
             let _ = JournalCodec::decode(1, &json);
+            let _ = JournalCodec::decode(2, &json);
         }
     }
 
@@ -333,8 +404,15 @@ mod tests {
         any::<f32>().prop_filter("finite", |value| value.is_finite())
     }
 
-    fn golden_entries() -> Vec<serde_json::Value> {
-        serde_json::from_str(GOLDEN_V1).unwrap()
+    fn golden_entries(golden: &str) -> Vec<serde_json::Value> {
+        serde_json::from_str(golden).unwrap()
+    }
+
+    fn golden_events_v2() -> Vec<TimedEvent> {
+        let mut events = golden_events();
+        let skipped = WorkoutEvent::Skipped { to_ms: 300_000 };
+        events.push((150_000, RecordingEvent::Workout(skipped)));
+        events
     }
 
     fn golden_events() -> Vec<TimedEvent> {

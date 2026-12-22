@@ -512,7 +512,7 @@ mod tests {
         let (dir, store) = store();
         let id = completed(&store, header(None), RecordEnd::Finished).await;
         connection(&dir)
-            .execute("UPDATE completed_workouts SET format_version = 2", [])
+            .execute("UPDATE completed_workouts SET format_version = 3", [])
             .unwrap();
 
         let list = store.history.list().await.unwrap();

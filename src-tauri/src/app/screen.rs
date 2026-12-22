@@ -228,6 +228,7 @@ mod tests {
             cue: None,
             ftp: 250,
             intensity: Intensity::default(),
+            step_offset: 0,
             waits_for_pedalling: false,
             waits_to_start: false,
         }));

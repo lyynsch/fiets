@@ -123,21 +123,26 @@ Checks: *A Thinkrider trainer's Supported Resistance Level Range is 3 bytes*.
        feels right from the saddle.
 3. [x] Change the intensity with the bar and with ↑/↓. The trainer follows within a second of
        your last tap. Note whether that is quick enough.
-4. [x] Pause and resume with Space. The trainer lets go while paused and takes the target
+4. [ ] Change only the current interval (**This interval**, or Shift and ↑/↓). The trainer
+       follows; the next interval is back at its own target.
+5. [ ] **Skip** an interval (or N). The trainer takes the next interval's target, the
+       countdowns and the chart's cursor jump there, and the power line has a gap. Skip is
+       off in the last interval. After the ride, the summary's time is the time ridden.
+6. [x] Pause and resume with Space. The trainer lets go while paused and takes the target
        again on resume.
-5. [ ] If the trainer has its own pause/stop button: press it. The ride screen shows the pause
+7. [ ] If the trainer has its own pause/stop button: press it. The ride screen shows the pause
        overlay; resume from the trainer if it can, else from Fiets.
        - does not apply
-6. [x] A free ride block releases the target: flat road, or the lowest resistance level.
-7. [x] Leave the mouse and keyboard alone for longer than the screen's blank timeout (lower
+8. [x] A free ride block releases the target: flat road, or the lowest resistance level.
+9. [x] Leave the mouse and keyboard alone for longer than the screen's blank timeout (lower
        it in the system settings first if it's long). The screen stays on while the workout
        runs and while it's paused. After the workout it goes off as usual again.
-8. [ ] Note whether the numbers are readable from the saddle. Make the window lower and
+10. [ ] Note whether the numbers are readable from the saddle. Make the window lower and
        narrower: the ride screen shrinks to fit and never needs scrolling (a phone-narrow
        window may).
-9. [x] Let it finish. The summary shows the ride. Power, cadence, speed, distance and heart rate
+11. [x] Let it finish. The summary shows the ride. Power, cadence, speed, distance and heart rate
        all have values for the whole ride, with no unexpected gaps. It is in the **Calendar**.
-10. [ ] Ride a short one from each imported format (section 10: a `.mrc`, an `.erg` and a FIT
+12. [ ] Ride a short one from each imported format (section 10: a `.mrc`, an `.erg` and a FIT
         file, a few minutes of each is enough; **Ready** shows the targets in watts). The
         trainer holds the watts the file means: an `.erg`'s watts as written (or scaled by
         your FTP over the file's FTP, if it has one), a `.mrc`'s and FIT's percent of your FTP.

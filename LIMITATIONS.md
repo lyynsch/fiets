@@ -58,6 +58,10 @@ change lifts a limitation, remove its entry in the same commit.
 - **An .erg without an FTP in its header is converted once.** Its watts become fractions of
   the profile's FTP at the import. Importing the same file after changing FTP finds the earlier
   import (same bytes) and keeps its fractions.
+- **A skipped interval can't be brought back**, and the last one can't be skipped (stop the
+  workout instead).
+- **The history doesn't show what was skipped.** A ride keeps its skips, but its chart and the
+  FIT file have only the time ridden. The **This interval** offset shows in the recorded target.
 - **Cues can't be edited.** A workout's text events are shown in the library and on the ride
   screen, and the editor keeps them with their block (a cue past a shortened block's end goes
   when saved), but can't add, change or remove one. A ride's record doesn't keep them either.

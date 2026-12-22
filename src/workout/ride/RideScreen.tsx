@@ -20,10 +20,11 @@ import {
   sinceTargetChange,
 } from './ride.models';
 import { CueBanner } from './CueBanner';
-import { IntensityBar } from './IntensityBar';
 import { PauseOverlay } from './PauseOverlay';
+import { RideControls } from './RideControls';
 import { IntervalTile, MetricTile, PowerTile, TotalTile } from './RideTiles';
 import { useIntensity } from './useIntensity';
+import { useIntervalOffset } from './useIntervalOffset';
 import { useRideKeys } from './useRideKeys';
 
 const command = (name: string, failure: string) => () => {
@@ -44,8 +45,8 @@ interface RideScreenProps {
 /**
  * What the rider sees while riding: the workout's messages (for one that has any), the power
  * against the target, the time left in the interval and in the workout, heart rate and
- * cadence, big enough to read from the bike, the workout with the ride over it, and the
- * intensity at the bottom. Pause sits at the top; Stop shows only on the overlay while paused,
+ * cadence, big enough to read from the bike, the workout with the ride over it, and at the
+ * bottom the interval's offset, skipping it, and the intensity. Pause sits at the top; Stop shows only on the overlay while paused,
  * so a workout can't be ended by a slip.
  *
  * From `md` on it fills the window's height without scrolling: the values scale with it and
@@ -57,12 +58,27 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
   const heartRate = useLatestEvent<HeartRateData>('heart_rate');
   const intensity = useIntensity(progress);
   const togglePause = useCallback(() => (paused ? resume() : pause()), [paused]);
-  useRideKeys({ onStep: intensity.step, onTogglePause: togglePause });
-
   const blocks = useMemo(() => workout?.blocks.map(asWorkoutBlock) ?? [], [workout]);
   const hasCues = (workout?.cues.length ?? 0) > 0;
   const shapes = useMemo(() => profileShapes(blocks), [blocks]);
   const interval = currentInterval(shapes, progress.elapsedMs);
+
+  const offset = useIntervalOffset(progress, interval);
+  // The last interval isn't skipped: that would end the workout, which only Stop does.
+  const intervalStartMs = interval?.next ? interval.shape.startMs : null;
+  const skip = useCallback(() => {
+    if (intervalStartMs !== null) {
+      invoke('skip_workout_step', { stepStartMs: intervalStartMs }).catch((e) =>
+        showError('Failed to skip the interval', e)
+      );
+    }
+  }, [intervalStartMs]);
+  useRideKeys({
+    onStep: intensity.step,
+    onStepInterval: offset.step,
+    onSkip: skip,
+    onTogglePause: togglePause,
+  });
 
   const deviation = recording
     ? powerDeviation({
@@ -151,13 +167,18 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
           ride={{
             elapsedMs: progress.elapsedMs,
             intensity: progress.intensity,
+            skips: recording?.skips ?? [],
             power: recording?.series.power ?? EMPTY,
             heartRate: recording?.series.heartRate ?? EMPTY,
           }}
         />
       )}
 
-      <IntensityBar percent={intensity.percent} onStep={intensity.step} onReset={intensity.reset} />
+      <RideControls
+        offset={offset}
+        onSkip={intervalStartMs !== null ? skip : null}
+        intensity={intensity}
+      />
     </Flex>
   );
 };

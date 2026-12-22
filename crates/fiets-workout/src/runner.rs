@@ -25,6 +25,11 @@ pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
  * How long `WorkoutHandle::stop` waits for the runner before aborting it.
  */
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(1);
+/**
+ * How long after a skip another one is ignored. The status names the new step at once, so the
+ * second tap of a double tap may already mean that one, and a skip can't be taken back.
+ */
+pub const SKIP_GUARD: Duration = Duration::from_secs(1);
 const COMMAND_BUFFER: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,19 +48,41 @@ pub enum Command {
     Stop,
     /** Adjusts each power target from now on, the current one included. */
     SetIntensity(Intensity),
+    /**
+     * Goes on with the step after the one that starts at `from`, workout time. Ignored when
+     * another step is being ridden (it ended meanwhile), within `SKIP_GUARD` of the last skip
+     * (a double tap), and for the last step: a slip must not end the workout. While paused,
+     * the workout stays paused.
+     */
+    SkipStep {
+        from: Duration,
+    },
+    /**
+     * W added to the power targets of the step that starts at `step`, after the intensity;
+     * gone with the next step. Leaves a target that has power at least 1 W. Ignored when
+     * another step is being ridden.
+     */
+    SetStepOffset {
+        step: Duration,
+        watts: i16,
+    },
 }
 
 /**
  * What happened in the workout, for the recorder. The runner sends each one exactly once, in
  * order: a target when it changes (from the first one on), a pause or resume when the clock
- * really pauses or resumes, an intensity when it changes, and the end.
+ * really pauses or resumes, an intensity when it changes, a skip, and the end.
  */
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkoutEvent {
     Paused,
     Resumed,
     IntensityChanged(Intensity),
-    /** As set on the sink: adjusted by the intensity, `Target::Free` while paused and at the end */
+    /** The rest of a step was skipped: the workout goes on at `to_ms`, a step's start */
+    Skipped {
+        to_ms: u64,
+    },
+    /** As set on the sink: adjusted by the intensity and the step's offset, `Target::Free` while paused and at the end */
     TargetChanged(Target),
     /** Finished or Stopped. A runner that is aborted sends no end; its channel closes instead. */
     Ended(Phase),
@@ -70,12 +97,12 @@ pub type WorkoutEvents = mpsc::UnboundedSender<WorkoutEvent>;
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkoutStatus {
     pub phase: Phase,
-    /** Workout time, frozen while paused */
+    /** Where in the workout: the time ridden plus what was skipped. Frozen while paused */
     pub elapsed: Duration,
     pub total: Duration,
     /** Index into `WorkoutPlan::segments`, None once the workout has ended */
     pub segment: Option<usize>,
-    /** As set on the sink, adjusted by `intensity` */
+    /** As set on the sink, adjusted by `intensity` and `step_offset` */
     pub target: Option<Target>,
     /** rpm, the segment's cadence target; None while paused, once ended, or for none */
     pub cadence: Option<u16>,
@@ -84,6 +111,8 @@ pub struct WorkoutStatus {
     /** W, the FTP the plan was made for */
     pub ftp: u16,
     pub intensity: Intensity,
+    /** W added to the current step's power targets, 0 again from the next step on */
+    pub step_offset: i16,
 }
 
 /**
@@ -99,11 +128,11 @@ pub struct WorkoutHandle {
 }
 
 /**
- * Workout time: frozen while paused. Uses tokio's `Instant`, so paused-time tests drive it.
+ * Where in the workout: runs with the time, jumps on a skip, frozen while paused. Uses tokio's `Instant`, so paused-time tests drive it.
  */
 #[derive(Debug)]
 struct Clock {
-    // Time run before the last resume.
+    // The position at the last resume or skip.
     banked: Duration,
     // None while paused.
     resumed_at: Option<Instant>,
@@ -148,6 +177,7 @@ impl WorkoutHandle {
             cue: None,
             ftp: plan.ftp(),
             intensity: Intensity::default(),
+            step_offset: 0,
         });
         let task = tokio::spawn(run(plan, Arc::clone(&sink), commands_rx, status_tx, events));
         WorkoutHandle {
@@ -223,19 +253,30 @@ async fn run(
     let ftp = plan.ftp();
     let mut intensity = Intensity::default();
     let mut clock = Clock::started();
+    // The start of the step `step_offset` is for, and the offset.
+    let mut offset_step = Duration::ZERO;
+    let mut step_offset = 0;
+    let mut skipped_at: Option<Instant> = None;
     let mut last_target = None;
     let end = loop {
-        let Some((index, segment)) = plan.segment_at(clock.elapsed()) else {
+        let elapsed = clock.elapsed();
+        let (Some((index, segment)), Some(step)) =
+            (plan.segment_at(elapsed), plan.step_at(elapsed))
+        else {
             break Phase::Finished;
         };
+        if step.start != offset_step {
+            offset_step = step.start;
+            step_offset = 0;
+        }
         let (phase, target, cadence, cue) = if clock.is_paused() {
             (Phase::Paused, PAUSE_TARGET, None, None)
         } else {
             (
                 Phase::Running,
-                intensity.adjust(segment.target),
+                offset_target(intensity.adjust(segment.target), step_offset),
                 segment.cadence,
-                plan.cue_at(clock.elapsed()).map(str::to_owned),
+                plan.cue_at(elapsed).map(str::to_owned),
             )
         };
         // The writer only writes changes, and only changes are events.
@@ -246,7 +287,7 @@ async fn run(
         }
         status.send_replace(WorkoutStatus {
             phase,
-            elapsed: clock.elapsed(),
+            elapsed,
             total,
             segment: Some(index),
             target: Some(target),
@@ -254,11 +295,12 @@ async fn run(
             cue,
             ftp,
             intensity,
+            step_offset,
         });
 
         // A cue appears and goes on time, like a target, not at the next progress.
         let next_change = plan
-            .next_cue_change(clock.elapsed())
+            .next_cue_change(elapsed)
             .map_or(segment.end, |cue| cue.min(segment.end));
         let progress = Instant::now() + PROGRESS_INTERVAL;
         let wake = clock
@@ -283,6 +325,22 @@ async fn run(
                         emit(WorkoutEvent::IntensityChanged(new));
                     }
                 }
+                Some(Command::SkipStep { from }) => {
+                    let double_tap = skipped_at.is_some_and(|at| at.elapsed() < SKIP_GUARD);
+                    if from == step.start && step.end < total && !double_tap {
+                        skipped_at = Some(Instant::now());
+                        clock.jump_to(step.end);
+                        let to_ms = u64::try_from(step.end.as_millis()).unwrap_or(u64::MAX);
+                        log::info!(target: LOGGER_TARGET, "Skipped to {to_ms} ms");
+                        emit(WorkoutEvent::Skipped { to_ms });
+                    }
+                }
+                Some(Command::SetStepOffset { step: at, watts }) => {
+                    if at == step.start {
+                        log::info!(target: LOGGER_TARGET, "Step offset {watts} W");
+                        step_offset = watts;
+                    }
+                }
                 Some(Command::Stop) | None => break Phase::Stopped,
             },
         }
@@ -304,7 +362,21 @@ async fn run(
         cue: None,
         ftp,
         intensity,
+        step_offset: 0,
     });
+}
+
+/**
+ * `target` with a step's offset of `watts`. A target that has power keeps at least 1 W: the
+ * intensity may go down after the offset was set, and 0 W would leave nothing to ride.
+ */
+fn offset_target(target: Target, watts: i16) -> Target {
+    match target {
+        Target::Power(power) if power > 0 => {
+            Target::Power(Intensity::Offset(watts).apply(power).max(1))
+        }
+        other => Intensity::Offset(watts).adjust(other),
+    }
 }
 
 impl Clock {
@@ -329,6 +401,14 @@ impl Clock {
         if !self.is_paused() {
             self.banked = self.elapsed();
             self.resumed_at = None;
+        }
+    }
+
+    /** Goes on at `position`; a paused clock stays paused. */
+    fn jump_to(&mut self, position: Duration) {
+        self.banked = position;
+        if !self.is_paused() {
+            self.resumed_at = Some(Instant::now());
         }
     }
 
@@ -765,6 +845,194 @@ mod tests {
         .await;
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_skip_goes_on_with_the_next_step_and_ends_the_workout_earlier() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let (events, mut received) = mpsc::unbounded_channel();
+            let plan = intervals(2, 30, 60);
+            let handle = WorkoutHandle::start_observed(plan, sink.clone(), events);
+
+            sleep(secs(10)).await;
+            skip(&handle, 0);
+            // The second tap of a double tap still means the first step.
+            skip(&handle, 0);
+            let end = wait_for_end(&handle).await;
+
+            assert_eq!(
+                sink.targets(),
+                vec![
+                    (secs(0), Target::Power(250)),
+                    (secs(10), Target::Power(125)),
+                    (secs(70), Target::Power(250)),
+                    (secs(100), Target::Power(125)),
+                    (secs(160), Target::Free),
+                ]
+            );
+            assert_eq!(end, (Phase::Finished, secs(180)));
+            assert_eq!(
+                drain(&mut received)[..3],
+                [
+                    WorkoutEvent::TargetChanged(Target::Power(250)),
+                    WorkoutEvent::Skipped { to_ms: 30_000 },
+                    WorkoutEvent::TargetChanged(Target::Power(125)),
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_double_tap_skips_one_step_even_when_it_names_the_new_one() {
+        guard(async {
+            let handle = WorkoutHandle::start(intervals(2, 30, 60), RecordingSink::new());
+
+            sleep(secs(10)).await;
+            skip(&handle, 0);
+            sleep(Duration::from_millis(200)).await;
+            skip(&handle, 30);
+            settle().await;
+            assert_eq!(handle.status().borrow().segment, Some(1));
+
+            sleep(SKIP_GUARD).await;
+            skip(&handle, 30);
+            settle().await;
+            assert_eq!(handle.status().borrow().segment, Some(2));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_skip_leaves_a_whole_ramp() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let ramp = Block::Ramp {
+                duration_ms: 60_000,
+                power_low: 0.5,
+                power_high: 0.75,
+                cadence: None,
+            };
+            let plan = WorkoutPlan::new(&[ramp, steady(30, 1.0)], 200);
+            let handle = WorkoutHandle::start(plan, sink.clone());
+
+            sleep(secs(1)).await;
+            skip(&handle, 0);
+            settle().await;
+
+            assert_eq!(
+                sink.targets(),
+                vec![(secs(0), Target::Power(100)), (secs(1), Target::Power(200)),]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_skip_while_paused_stays_paused() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let plan = WorkoutPlan::new(&[steady(30, 1.0), steady(30, 0.5)], 200);
+            let handle = WorkoutHandle::start(plan, sink.clone());
+
+            sleep(secs(10)).await;
+            send(&handle, Command::Pause);
+            skip(&handle, 0);
+            sleep(secs(20)).await;
+            let paused = handle.status().borrow().clone();
+            send(&handle, Command::Resume);
+            wait_for_end(&handle).await;
+
+            assert_eq!((paused.phase, paused.elapsed), (Phase::Paused, secs(30)));
+            assert_eq!(
+                sink.targets(),
+                vec![
+                    (secs(0), Target::Power(200)),
+                    (secs(10), PAUSE_TARGET),
+                    (secs(30), Target::Power(100)),
+                    (secs(60), Target::Free),
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_last_step_cannot_be_skipped() {
+        guard(async {
+            let plan = WorkoutPlan::new(&[steady(30, 1.0)], 200);
+            let handle = WorkoutHandle::start(plan, RecordingSink::new());
+
+            sleep(secs(10)).await;
+            skip(&handle, 0);
+            settle().await;
+
+            assert!(handle.is_active());
+            assert_eq!(wait_for_end(&handle).await, (Phase::Finished, secs(30)));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_step_offset_comes_after_the_intensity_and_goes_with_the_step() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let plan = WorkoutPlan::new(&[steady(30, 1.0), steady(30, 0.5)], 200);
+            let handle = WorkoutHandle::start(plan, sink.clone());
+
+            set_intensity(&handle, Intensity::Percent(110));
+            sleep(secs(10)).await;
+            offset_step(&handle, 0, 10);
+            settle().await;
+            assert_eq!(handle.status().borrow().step_offset, 10);
+            sleep(secs(25)).await;
+            // Sent for the first step, but it has ended.
+            offset_step(&handle, 0, 20);
+            settle().await;
+            assert_eq!(handle.status().borrow().step_offset, 0);
+            wait_for_end(&handle).await;
+
+            assert_eq!(
+                sink.targets(),
+                vec![
+                    (secs(0), Target::Power(200)),
+                    (secs(0), Target::Power(220)),
+                    (secs(10), Target::Power(230)),
+                    (secs(30), Target::Power(110)),
+                    (secs(60), Target::Free),
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_eased_step_keeps_some_power_when_the_intensity_goes_down() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let handle =
+                WorkoutHandle::start(WorkoutPlan::new(&[steady(30, 0.5)], 210), sink.clone());
+
+            offset_step(&handle, 0, -100);
+            settle().await;
+            set_intensity(&handle, Intensity::Percent(90));
+            settle().await;
+
+            let powers: Vec<Target> = sink.targets().into_iter().map(|(_, t)| t).collect();
+            assert_eq!(
+                powers,
+                vec![Target::Power(105), Target::Power(5), Target::Power(1)]
+            );
+        })
+        .await;
+    }
+
+    #[test]
+    fn an_offset_leaves_a_rest_at_0_w_and_a_free_ride_as_they_are() {
+        assert_eq!(offset_target(Target::Power(0), -5), Target::Power(0));
+        assert_eq!(offset_target(Target::Power(0), 5), Target::Power(5));
+        assert_eq!(offset_target(Target::Free, -5), Target::Free);
+    }
+
     #[test]
     fn huge_deadlines_do_not_overflow() {
         let clock = Clock {
@@ -799,6 +1067,25 @@ mod tests {
 
     fn send(handle: &WorkoutHandle, command: Command) {
         handle.commands().try_send(command).unwrap();
+    }
+
+    fn skip(handle: &WorkoutHandle, from_secs: u64) {
+        send(
+            handle,
+            Command::SkipStep {
+                from: secs(from_secs),
+            },
+        );
+    }
+
+    fn offset_step(handle: &WorkoutHandle, step_secs: u64, watts: i16) {
+        send(
+            handle,
+            Command::SetStepOffset {
+                step: secs(step_secs),
+                watts,
+            },
+        );
     }
 
     fn drain(received: &mut mpsc::UnboundedReceiver<WorkoutEvent>) -> Vec<WorkoutEvent> {

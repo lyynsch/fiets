@@ -420,6 +420,10 @@ fn suite_events() -> Vec<StampedEvent> {
             RecordingEvent::Workout(WorkoutEvent::IntensityChanged(Intensity::Percent(95))),
         ),
         (
+            3_800,
+            RecordingEvent::Workout(WorkoutEvent::Skipped { to_ms: 60_000 }),
+        ),
+        (
             4_000,
             RecordingEvent::Workout(WorkoutEvent::Ended(Phase::Finished)),
         ),
