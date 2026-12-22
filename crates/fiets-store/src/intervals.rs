@@ -2,7 +2,7 @@
 //! they last agreed on, the events of plans deleted in Fiets, and the rides to upload.
 
 use fiets_workout::record::WorkoutRecord;
-use fiets_workout::workout_parser::{Block, Workout};
+use fiets_workout::workout_parser::{fitting_cues, Block, Cue, Workout};
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 
 use crate::codec::block::BlocksCodec;
@@ -14,7 +14,7 @@ use crate::error::StoreError;
 use crate::planned_workouts::{remove_unused_plan_workouts, PlannedWorkoutId};
 use crate::retry::RetryPolicy;
 use crate::workout_history::{CompletedWorkoutId, PerceivedEffort, UploadStatus};
-use crate::workout_library::WorkoutId;
+use crate::workout_library::{decode_cues, encode_cues, WorkoutId};
 
 /**
  * Whether plan `p`'s link is to an event of the account's athlete. A link made for another
@@ -92,6 +92,7 @@ pub struct PlanWorkout {
     pub id: WorkoutId,
     pub name: String,
     pub blocks: Vec<Block>,
+    pub cues: Vec<Cue>,
 }
 
 /**
@@ -253,6 +254,7 @@ impl IntervalsLinks {
                        CASE WHEN {OWN_LINK} THEN p.synced_content END,
                        CASE WHEN {OWN_LINK} THEN p.synced_updated END,
                        w.id, w.name, w.format_version, w.blocks,
+                       w.cues_format_version, w.cues,
                        EXISTS (SELECT 1 FROM sync_account) AND p.created_at >= ?4
                          AND EXISTS (SELECT 1 FROM sync_clock k
                                      WHERE k.entity = 'plan' AND k.row_key = p.plan_key
@@ -318,11 +320,12 @@ impl IntervalsLinks {
     ) -> Result<PlannedWorkoutId, StoreError> {
         let replacement = match &workout {
             PulledWorkout::Keep => None,
-            PulledWorkout::Replace(workout) => Some((
-                workout.name.clone(),
-                BlocksCodec::encode(&workout.blocks)?,
-                i64::try_from(workout.duration_ms()).unwrap_or(i64::MAX),
-            )),
+            PulledWorkout::Replace(workout) => Some(PlanOwnWorkout {
+                name: workout.name.clone(),
+                blocks: BlocksCodec::encode(&workout.blocks)?,
+                duration_ms: i64::try_from(workout.duration_ms()).unwrap_or(i64::MAX),
+                cues: encode_cues(&fitting_cues(&workout.blocks, workout.cues.clone()))?,
+            }),
         };
         let now = unix_ms_now();
         self.database
@@ -338,12 +341,10 @@ impl IntervalsLinks {
                         .optional()?,
                 };
                 let workout_id = match &replacement {
-                    Some((name, blocks, duration_ms)) => Some(plan_workout(
+                    Some(own) => Some(plan_workout(
                         tx,
                         &format!("intervals:{event_id}:{}", synced.content),
-                        name,
-                        blocks,
-                        *duration_ms,
+                        own,
                         now,
                     )?),
                     None => None,
@@ -672,23 +673,40 @@ fn account(tx: &Transaction<'_>) -> Result<Option<IntervalsAccount>, StoreError>
         .optional()?)
 }
 
+/** A pulled event's workout, encoded for its row */
+struct PlanOwnWorkout {
+    name: String,
+    blocks: String,
+    duration_ms: i64,
+    /** `cues_format_version` and `cues` */
+    cues: (Option<u32>, Option<String>),
+}
+
 /**
  * The plan-only workout with this key, added unless it is there: a repeated pull finds it.
  */
 fn plan_workout(
     tx: &Transaction<'_>,
     key: &str,
-    name: &str,
-    blocks: &str,
-    duration_ms: i64,
+    own: &PlanOwnWorkout,
     now: i64,
 ) -> Result<i64, StoreError> {
     tx.execute(
         "INSERT INTO workouts
-           (name, created_key, format_version, blocks, duration_ms, imported_at, plan_only)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)
+           (name, created_key, format_version, blocks, duration_ms, imported_at, plan_only,
+            cues_format_version, cues)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)
          ON CONFLICT (created_key) DO NOTHING",
-        params![name, key, BlocksCodec::CURRENT, blocks, duration_ms, now],
+        params![
+            own.name,
+            key,
+            BlocksCodec::CURRENT,
+            own.blocks,
+            own.duration_ms,
+            now,
+            own.cues.0,
+            own.cues.1
+        ],
     )?;
     Ok(tx.query_row(
         "SELECT id FROM workouts WHERE created_key = ?1",
@@ -712,12 +730,15 @@ fn sync_plan_from_row(row: &Row<'_>) -> rusqlite::Result<SyncPlan> {
             let format_version: u32 = row.get(9)?;
             let blocks: String = row.get(10)?;
             // A workout a newer Fiets stored can't be put on intervals.icu, nor compared.
+            let cues = decode_cues(row.get(11)?, row.get(12)?).ok();
             BlocksCodec::decode(format_version, &blocks)
                 .ok()
-                .map(|blocks| PlanWorkout {
+                .zip(cues)
+                .map(|(blocks, cues)| PlanWorkout {
                     id: WorkoutId(id),
                     name: row.get(8).unwrap_or_default(),
                     blocks,
+                    cues,
                 })
         }
         None => None,
@@ -729,7 +750,7 @@ fn sync_plan_from_row(row: &Row<'_>) -> rusqlite::Result<SyncPlan> {
         event_id: row.get(3)?,
         synced,
         workout,
-        held_back: row.get(11)?,
+        held_back: row.get(13)?,
     })
 }
 
@@ -830,6 +851,7 @@ mod tests {
                 PulledWorkout::Replace(Workout {
                     name: "5x8".into(),
                     blocks: blocks(1.0),
+                    cues: vec![],
                 }),
                 synced(2 * DAY, "c2"),
             )
@@ -1076,6 +1098,7 @@ mod tests {
                 PulledWorkout::Replace(Workout {
                     name: "4x8".into(),
                     blocks: blocks(0.9),
+                    cues: vec![],
                 }),
                 synced(planned_for, "c"),
             )

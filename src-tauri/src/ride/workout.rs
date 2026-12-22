@@ -88,6 +88,8 @@ pub struct WorkoutProgress {
     pub target_power: Option<u16>,
     /** rpm, the rider's cadence target. None for none, while paused, or once ended */
     pub target_cadence: Option<u16>,
+    /** The cue shown now. None for none, while paused, or once ended */
+    pub cue: Option<String>,
     /** W, the FTP the workout was started with */
     pub ftp: u16,
     /** Applied to each power target, `target_power` included */
@@ -185,7 +187,7 @@ impl WorkoutState {
         let trainer = trainer.ok_or(WorkoutError::NoTrainer)?;
 
         log::debug!(target: &LOGGER_TARGET, "Starting workout with an FTP of {ftp} W.");
-        let plan = WorkoutPlan::new(&selection.workout.blocks, ftp);
+        let plan = WorkoutPlan::of_workout(&selection.workout, ftp);
         let (events, workout_events) = mpsc::unbounded_channel();
         recordings.start(selection, ftp, workout_events).await;
         let handle = WorkoutHandle::start_observed(plan, trainer.sink, events);
@@ -340,6 +342,7 @@ impl From<&WorkoutStatus> for WorkoutProgress {
                 Some(Target::Free) | None => None,
             },
             target_cadence: status.cadence,
+            cue: status.cue.clone(),
             ftp: status.ftp,
             intensity: status.intensity,
         }
@@ -402,6 +405,7 @@ async fn follow_workout(
                 stopped.phase = Phase::Stopped;
                 stopped.target_power = None;
                 stopped.target_cadence = None;
+                stopped.cue = None;
                 progress.publish(workout, stopped);
                 return;
             },
@@ -467,6 +471,38 @@ mod tests {
             assert_eq!((finished.elapsed_ms, finished.target_power), (2_000, None));
             assert!(state.inner.lock().await.active().is_none());
             assert_eq!(state.progress(), Some(finished));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_selected_workouts_cues_are_in_its_progress() {
+        guard(async {
+            let state = WorkoutState::default();
+            let mut with_cue = selection(vec![steady(2)]);
+            with_cue.workout.cues = vec![fiets_workout::workout_parser::Cue {
+                block: 0,
+                offset_ms: 1_000,
+                message: "Last second".into(),
+                duration_ms: None,
+            }];
+            state.select(with_cue).await.unwrap();
+            let mut progress = state.progress_changes();
+
+            state.start(200, trainer(), &recorder()).await.unwrap();
+
+            let shown = progress
+                .wait_for(|p| p.as_ref().is_some_and(|p| p.cue.is_some()))
+                .await
+                .unwrap()
+                .clone()
+                .unwrap();
+            assert_eq!(
+                (shown.elapsed_ms, shown.cue.as_deref()),
+                (1_000, Some("Last second"))
+            );
+            let finished = wait_for_phase(&mut progress, Phase::Finished).await;
+            assert_eq!(finished.cue, None);
         })
         .await;
     }
@@ -934,6 +970,7 @@ mod tests {
             total_ms: 1_000,
             target_power: None,
             target_cadence: None,
+            cue: None,
             ftp: 200,
             intensity: Intensity::Offset(10),
         }
@@ -952,6 +989,7 @@ mod tests {
             workout: Workout {
                 name: "Steady".into(),
                 blocks,
+                cues: vec![],
             },
         }
     }

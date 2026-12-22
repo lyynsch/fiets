@@ -3,10 +3,10 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
-use fiets_workout::validation::validate_blocks;
-use fiets_workout::workout_parser::{Block, Workout};
+use fiets_workout::validation::{validate_blocks, validate_cues};
+use fiets_workout::workout_parser::{fitting_cues, Block, Cue, Workout};
 
-use crate::codec::{block::BlocksCodec, Codec};
+use crate::codec::{block::BlocksCodec, cues::CuesCodec, Codec};
 use crate::database::{unix_ms_now, Database};
 use crate::error::StoreError;
 use crate::retry::RetryPolicy;
@@ -109,12 +109,49 @@ impl WorkoutCategory {
 }
 
 /**
- * A library workout with its blocks.
+ * A library workout with its blocks and cues.
  */
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibraryWorkout {
     pub entry: LibraryEntry,
     pub blocks: Vec<Block>,
+    pub cues: Vec<Cue>,
+}
+
+impl LibraryWorkout {
+    /** The workout to ride: its name, blocks and cues */
+    pub fn workout(&self) -> Workout {
+        Workout {
+            name: self.entry.name.clone(),
+            blocks: self.blocks.clone(),
+            cues: self.cues.clone(),
+        }
+    }
+}
+
+/**
+ * Cues as their columns `cues_format_version` and `cues`: both NULL for none, so a workout
+ * without cues is stored as before they were.
+ */
+pub(crate) fn encode_cues(cues: &[Cue]) -> Result<(Option<u32>, Option<String>), StoreError> {
+    if cues.is_empty() {
+        return Ok((None, None));
+    }
+    Ok((
+        Some(CuesCodec::CURRENT),
+        Some(CuesCodec::encode(&cues.to_vec())?),
+    ))
+}
+
+/** What `encode_cues` stored, none for NULL */
+pub(crate) fn decode_cues(
+    format_version: Option<u32>,
+    cues: Option<String>,
+) -> Result<Vec<Cue>, StoreError> {
+    match (format_version, cues) {
+        (Some(version), Some(cues)) => Ok(CuesCodec::decode(version, &cues)?),
+        _ => Ok(vec![]),
+    }
 }
 
 const ENTRY_COLUMNS: &str =
@@ -134,8 +171,9 @@ impl WorkoutLibrary {
 
     /**
      * Adds `workout`, parsed from `source` (the file's bytes). A file imported before isn't
-     * added again: its existing entry comes back, with the name it has now. Repeating the call
-     * (a retry) can't add it twice either.
+     * added again: its existing entry comes back, with the name it has now. (If it was
+     * imported before Fiets kept cues, it takes the file's cues now.) Repeating the call (a
+     * retry) can't add it twice either.
      */
     pub async fn import(
         &self,
@@ -144,6 +182,8 @@ impl WorkoutLibrary {
     ) -> Result<LibraryEntry, StoreError> {
         let source_hash = source_hash(source);
         let blocks = BlocksCodec::encode(&workout.blocks)?;
+        let (cues_format_version, cues) =
+            encode_cues(&fitting_cues(&workout.blocks, workout.cues.clone()))?;
         let name = workout.name.clone();
         // A file's durations saturate at u64::MAX, more than an INTEGER holds.
         let duration_ms = i64::try_from(workout.duration_ms()).unwrap_or(i64::MAX);
@@ -151,18 +191,26 @@ impl WorkoutLibrary {
 
         self.database
             .write(RetryPolicy::Interactive, move |tx| {
+                // An imported workout keeps its file's blocks (`update` unlinks it otherwise),
+                // so the file's cues still fit them.
                 tx.execute(
                     "INSERT INTO workouts
-                       (name, source_hash, format_version, blocks, duration_ms, imported_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT (source_hash) DO NOTHING",
+                       (name, source_hash, format_version, blocks, duration_ms, imported_at,
+                        cues_format_version, cues)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT (source_hash) DO UPDATE
+                       SET cues_format_version = excluded.cues_format_version,
+                           cues = excluded.cues
+                       WHERE workouts.cues IS NULL AND excluded.cues IS NOT NULL",
                     params![
                         name,
                         source_hash,
                         BlocksCodec::CURRENT,
                         blocks,
                         duration_ms,
-                        imported_at
+                        imported_at,
+                        cues_format_version,
+                        cues
                     ],
                 )?;
                 let entry = tx.query_row(
@@ -190,6 +238,8 @@ impl WorkoutLibrary {
             name,
             blocks,
             duration_ms,
+            cues_format_version,
+            cues,
             category,
             tags,
         } = Edited::of(workout, labels)?;
@@ -200,8 +250,8 @@ impl WorkoutLibrary {
                 tx.execute(
                     "INSERT INTO workouts
                        (name, created_key, format_version, blocks, duration_ms, imported_at,
-                        category)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                        category, cues_format_version, cues)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                      ON CONFLICT (created_key) DO NOTHING",
                     params![
                         name,
@@ -210,7 +260,9 @@ impl WorkoutLibrary {
                         blocks,
                         duration_ms,
                         imported_at,
-                        category
+                        category,
+                        cues_format_version,
+                        cues
                     ],
                 )?;
                 let entry = tx.query_row(
@@ -225,7 +277,7 @@ impl WorkoutLibrary {
     }
 
     /**
-     * Adds a copy of a workout to the library, with its name, blocks and labels: a plan's own
+     * Adds a copy of a workout to the library, with its name, blocks, cues and labels: a plan's own
      * workout from intervals.icu, which isn't in the library, or a library one. The copy is a
      * workout of its own, as if made in the editor; the original and its plans stay as they
      * are. Repeating the call (a retry) can't add it twice.
@@ -239,9 +291,9 @@ impl WorkoutLibrary {
                 let copied = tx.execute(
                     "INSERT INTO workouts
                        (name, created_key, format_version, blocks, duration_ms, imported_at,
-                        category, recipe_id, recipe_minutes)
+                        category, recipe_id, recipe_minutes, cues_format_version, cues)
                      SELECT name, ?2, format_version, blocks, duration_ms, ?3, category,
-                            recipe_id, recipe_minutes
+                            recipe_id, recipe_minutes, cues_format_version, cues
                        FROM workouts WHERE id = ?1
                      ON CONFLICT (created_key) DO NOTHING",
                     params![id.0, created_key, imported_at],
@@ -324,16 +376,22 @@ impl WorkoutLibrary {
             .write(RetryPolicy::Interactive, move |tx| {
                 remake_in(tx, id, &blocks, duration_ms, &link)?;
                 let entry = find_entry(tx, id)?;
+                let (format, cues) = tx.query_row(
+                    "SELECT cues_format_version, cues FROM workouts WHERE id = ?1",
+                    [id.0],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
                 Ok(LibraryWorkout {
                     entry,
                     blocks: decoded.clone(),
+                    cues: decode_cues(format, cues)?,
                 })
             })
             .await
     }
 
     /**
-     * Replaces the workout's name, blocks and labels, under the same rules as `create`. Its
+     * Replaces the workout's name, blocks, cues and labels, under the same rules as `create`. Its
      * plans ride the new blocks; its completed workouts keep the workout as it was ridden. An
      * imported workout whose blocks change is no longer its file's: it becomes one made in the
      * editor, so importing the file again adds it as a new workout. (Changing only its name or
@@ -349,6 +407,8 @@ impl WorkoutLibrary {
             name,
             blocks,
             duration_ms,
+            cues_format_version,
+            cues,
             category,
             tags,
         } = Edited::of(workout, labels)?;
@@ -367,7 +427,8 @@ impl WorkoutLibrary {
                                  recipe_id = CASE WHEN {SAME_BLOCKS} THEN recipe_id END,
                                  recipe_minutes = CASE WHEN {SAME_BLOCKS} THEN recipe_minutes END,
                                  created_key = CASE WHEN {SAME_BLOCKS} THEN created_key
-                                                    ELSE coalesce(created_key, ?6) END
+                                                    ELSE coalesce(created_key, ?6) END,
+                                 cues_format_version = ?8, cues = ?9
                              WHERE id = ?7 RETURNING {ENTRY_COLUMNS}"
                         ),
                         params![
@@ -377,7 +438,9 @@ impl WorkoutLibrary {
                             duration_ms,
                             category,
                             created_key,
-                            id.0
+                            id.0,
+                            cues_format_version,
+                            cues
                         ],
                         entry_from_row,
                     )
@@ -415,7 +478,7 @@ impl WorkoutLibrary {
     }
 
     /**
-     * The workout with its blocks. A workout stored by a newer Fiets fails with
+     * The workout with its blocks and cues. A workout stored by a newer Fiets fails with
      * `StoreError::Codec` and stays in the library as it is.
      */
     pub async fn get(&self, id: WorkoutId) -> Result<LibraryWorkout, StoreError> {
@@ -424,17 +487,31 @@ impl WorkoutLibrary {
                 let row = tx
                     .query_row(
                         &format!(
-                            "SELECT {ENTRY_COLUMNS}, format_version, blocks FROM workouts WHERE id = ?1"
+                            "SELECT {ENTRY_COLUMNS}, format_version, blocks, cues_format_version, cues
+                             FROM workouts WHERE id = ?1"
                         ),
                         [id.0],
-                        |row| Ok((entry_from_row(row)?, row.get(7)?, row.get::<_, String>(8)?)),
+                        |row| {
+                            Ok((
+                                entry_from_row(row)?,
+                                row.get(7)?,
+                                row.get::<_, String>(8)?,
+                                row.get(9)?,
+                                row.get(10)?,
+                            ))
+                        },
                     )
                     .optional()?;
-                let (entry, format_version, blocks) =
+                let (entry, format_version, blocks, cues_format_version, cues) =
                     row.ok_or(StoreError::WorkoutNotFound(id.0))?;
                 let blocks = BlocksCodec::decode(format_version, &blocks)?;
+                let cues = decode_cues(cues_format_version, cues)?;
                 let entry = with_tags(tx, entry)?;
-                Ok(LibraryWorkout { entry, blocks })
+                Ok(LibraryWorkout {
+                    entry,
+                    blocks,
+                    cues,
+                })
             })
             .await
     }
@@ -486,6 +563,8 @@ struct Edited {
     name: String,
     blocks: String,
     duration_ms: i64,
+    cues_format_version: Option<u32>,
+    cues: Option<String>,
     category: Option<&'static str>,
     tags: Vec<String>,
 }
@@ -493,7 +572,8 @@ struct Edited {
 impl Edited {
     /**
      * Tags are kept without leading and trailing spaces and once each, whatever their case.
-     * Empty ones are dropped; too long ones, or too many, are refused.
+     * Empty ones are dropped; too long ones, or too many, are refused. A cue a block no longer
+     * holds (it was made shorter) is dropped.
      */
     fn of(workout: &Workout, labels: &WorkoutLabels) -> Result<Edited, StoreError> {
         let name = workout.name.trim().to_owned();
@@ -501,11 +581,16 @@ impl Edited {
             return Err(StoreError::EmptyName);
         }
         validate_blocks(&workout.blocks)?;
+        validate_cues(&workout.cues)?;
+        let (cues_format_version, cues) =
+            encode_cues(&fitting_cues(&workout.blocks, workout.cues.clone()))?;
         Ok(Edited {
             name,
             blocks: BlocksCodec::encode(&workout.blocks)?,
             // At most a day: validate_blocks checked it.
             duration_ms: i64::try_from(workout.duration_ms()).unwrap_or(i64::MAX),
+            cues_format_version,
+            cues,
             category: labels.category.map(WorkoutCategory::column),
             tags: cleaned_tags(&labels.tags)?,
         })
@@ -796,6 +881,7 @@ mod tests {
                 duration_ms: u64::MAX,
                 cadence: None,
             }],
+            cues: vec![],
         };
 
         let entry = library.import(SOURCE, &workout).await.unwrap();
@@ -811,6 +897,7 @@ mod tests {
             let workout = Workout {
                 name: name.into(),
                 blocks: vec![],
+                cues: vec![],
             };
             library.import(source, &workout).await.unwrap();
         }
@@ -905,6 +992,7 @@ mod tests {
                 power: f64::NAN,
                 cadence: None,
             }],
+            cues: vec![],
         };
 
         let error = library.import(SOURCE, &workout).await.unwrap_err();
@@ -970,6 +1058,7 @@ mod tests {
         let empty = Workout {
             name: "Empty".into(),
             blocks: vec![],
+            cues: vec![],
         };
         let unnamed = Workout {
             name: " ".into(),
@@ -1382,6 +1471,117 @@ mod tests {
 
     const SOURCE: &[u8] = b"<workout_file><name>Sweet spot</name>...</workout_file>";
 
+    #[tokio::test]
+    async fn an_imported_workout_keeps_its_cues_that_fit() {
+        let (_dir, library) = library();
+        let mut workout = sweet_spot();
+        workout.cues = vec![
+            cue(1, 0, "Three of them"),
+            cue(0, 600_000, "Past its block"),
+            cue(7, 0, "No such block"),
+            cue(0, 10_000, "Easy"),
+        ];
+
+        let entry = library.import(SOURCE, &workout).await.unwrap();
+
+        assert_eq!(
+            library.get(entry.id).await.unwrap().cues,
+            vec![cue(0, 10_000, "Easy"), cue(1, 0, "Three of them")]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_imported_workout_with_a_long_message_can_be_saved_in_the_editor() {
+        let (_dir, library) = library();
+        let mut workout = sweet_spot();
+        workout.cues = vec![cue(0, 0, &"x".repeat(600))];
+        let entry = library.import(SOURCE, &workout).await.unwrap();
+        let imported = library.get(entry.id).await.unwrap();
+
+        library
+            .update(entry.id, &imported.workout(), &WorkoutLabels::default())
+            .await
+            .unwrap();
+
+        assert_eq!(library.get(entry.id).await.unwrap().cues, imported.cues);
+    }
+
+    #[tokio::test]
+    async fn a_file_imported_before_cues_were_kept_takes_them_when_imported_again() {
+        let (_dir, library) = library();
+        let entry = library.import(SOURCE, &sweet_spot()).await.unwrap();
+        let mut with_cues = sweet_spot();
+        with_cues.cues = vec![cue(1, 0, "Three of them")];
+
+        let again = library.import(SOURCE, &with_cues).await.unwrap();
+        library.import(SOURCE, &sweet_spot()).await.unwrap();
+
+        assert_eq!(again.id, entry.id);
+        assert_eq!(library.get(entry.id).await.unwrap().cues, with_cues.cues);
+    }
+
+    #[tokio::test]
+    async fn the_editor_keeps_the_cues_its_blocks_still_hold_and_a_copy_too() {
+        let (_dir, library) = library();
+        let mut workout = editor_workout();
+        workout.cues = vec![cue(0, 200_000, "Over"), cue(1, 400_000, "Spin down")];
+        let entry = library
+            .create(&workout, &WorkoutLabels::default())
+            .await
+            .unwrap();
+        assert_eq!(library.get(entry.id).await.unwrap().cues, workout.cues);
+
+        // The free ride made shorter: its cue is past its end now
+        workout.blocks[1] = Block::FreeRide {
+            duration_ms: 300_000,
+            cadence: None,
+        };
+        library
+            .update(entry.id, &workout, &WorkoutLabels::default())
+            .await
+            .unwrap();
+        let copy = library.copy_to_library(entry.id).await.unwrap();
+
+        assert_eq!(
+            library.get(entry.id).await.unwrap().cues,
+            vec![cue(0, 200_000, "Over")]
+        );
+        assert_eq!(
+            library.get(copy.id).await.unwrap().cues,
+            vec![cue(0, 200_000, "Over")]
+        );
+
+        workout.cues = vec![];
+        library
+            .update(entry.id, &workout, &WorkoutLabels::default())
+            .await
+            .unwrap();
+        assert_eq!(library.get(entry.id).await.unwrap().cues, vec![]);
+    }
+
+    #[tokio::test]
+    async fn a_cue_without_a_message_is_refused() {
+        let (_dir, library) = library();
+        let mut workout = editor_workout();
+        workout.cues = vec![cue(0, 0, "  ")];
+
+        let error = library
+            .create(&workout, &WorkoutLabels::default())
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.to_string(), "Cue 1 has no message.");
+    }
+
+    fn cue(block: usize, offset_ms: u64, message: &str) -> Cue {
+        Cue {
+            block,
+            offset_ms,
+            message: message.into(),
+            duration_ms: None,
+        }
+    }
+
     fn library() -> (TempDir, WorkoutLibrary) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("fiets.db"), Arc::new(|_| {}));
@@ -1404,6 +1604,7 @@ mod tests {
                 power: 1.15,
                 cadence: None,
             }],
+            cues: vec![],
         }
     }
 
@@ -1431,6 +1632,7 @@ mod tests {
                     cadence: None,
                 },
             ],
+            cues: vec![],
         }
     }
 
@@ -1459,6 +1661,7 @@ mod tests {
                     cadence: None,
                 },
             ],
+            cues: vec![],
         }
     }
 

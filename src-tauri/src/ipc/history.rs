@@ -339,6 +339,7 @@ mod tests {
                     duration_ms: 60_000,
                     cadence: None,
                 }],
+                cues: vec![],
             },
             ftp_w: 200,
             started_at: 1_761_475_200_000,

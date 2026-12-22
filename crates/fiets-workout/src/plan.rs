@@ -2,10 +2,12 @@ use std::time::Duration;
 
 use crate::target::Target;
 
-use super::workout_parser::Block;
+use super::workout_parser::{block_starts_ms, Block, Cue, Workout};
 
 /** W between two steps of a ramp. */
 pub const POWER_STEP_WIDTH: u16 = 5;
+/** How long a cue without a duration of its own is shown, ms, unless the next comes first */
+pub const DEFAULT_CUE_MS: u64 = 10_000;
 
 /**
  * One target for a span of the workout. `start` and `end` are offsets from the start of the
@@ -21,13 +23,25 @@ pub struct Segment {
 }
 
 /**
+ * A cue's message and when it is shown, offsets from the start of the workout, `start < end`.
+ */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CueSpan {
+    pub start: Duration,
+    pub end: Duration,
+    pub message: String,
+}
+
+/**
  * What the trainer should do when, on one clock. Segments are contiguous from zero and never
  * empty. Back-to-back segments with the same target stay separate; the writer coalesces them.
+ * The cues are shown on the same clock, one at a time, in order.
  */
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WorkoutPlan {
     segments: Vec<Segment>,
     ftp: u16,
+    cues: Vec<CueSpan>,
 }
 
 impl WorkoutPlan {
@@ -39,14 +53,46 @@ impl WorkoutPlan {
         let mut plan = WorkoutPlan {
             segments: vec![],
             ftp,
+            cues: vec![],
         };
         plan.push_blocks(blocks);
+        plan
+    }
+
+    /** The workout's blocks, as `new` lays them out, and its cues */
+    pub fn of_workout(workout: &Workout, ftp: u16) -> WorkoutPlan {
+        let mut plan = WorkoutPlan::new(&workout.blocks, ftp);
+        plan.cues = cue_spans(&workout.blocks, &workout.cues, plan.total());
         plan
     }
 
     #[cfg(test)]
     pub fn segments(&self) -> &[Segment] {
         &self.segments
+    }
+
+    pub fn cues(&self) -> &[CueSpan] {
+        &self.cues
+    }
+
+    /** The message shown at `elapsed`, if any */
+    pub fn cue_at(&self, elapsed: Duration) -> Option<&str> {
+        let index = self.cues.partition_point(|cue| cue.end <= elapsed);
+        self.cues
+            .get(index)
+            .filter(|cue| cue.start <= elapsed)
+            .map(|cue| cue.message.as_str())
+    }
+
+    /** The first time after `elapsed` a cue appears or goes */
+    pub fn next_cue_change(&self, elapsed: Duration) -> Option<Duration> {
+        let index = self.cues.partition_point(|cue| cue.end <= elapsed);
+        let cue = self.cues.get(index)?;
+        Some(if cue.start > elapsed {
+            cue.start
+        } else {
+            cue.end
+        })
     }
 
     /** W, the FTP the powers come from. */
@@ -159,6 +205,58 @@ impl WorkoutPlan {
 }
 
 /**
+ * When each cue is shown: from its time for its duration (`DEFAULT_CUE_MS` if it has none),
+ * cut short by the next one and by the end. Cues at the same time are shown together, a line
+ * each.
+ */
+fn cue_spans(blocks: &[Block], cues: &[Cue], total: Duration) -> Vec<CueSpan> {
+    let starts = block_starts_ms(blocks);
+    let mut timed: Vec<(Duration, Duration, &str)> = cues
+        .iter()
+        .filter_map(|cue| {
+            let start = starts.get(cue.block)?.saturating_add(cue.offset_ms);
+            let end = start.saturating_add(cue.duration_ms.unwrap_or(DEFAULT_CUE_MS));
+            Some((
+                Duration::from_millis(start),
+                Duration::from_millis(end),
+                cue.message.as_str(),
+            ))
+        })
+        .collect();
+    // Stable: cues at the same time keep their order.
+    timed.sort_by_key(|&(start, _, _)| start);
+
+    let mut spans: Vec<CueSpan> = vec![];
+    for (start, end, message) in timed {
+        match spans.last_mut() {
+            Some(last) if last.start == start => {
+                last.message.push('\n');
+                last.message.push_str(message);
+                last.end = last.end.max(end);
+            }
+            Some(last) => {
+                last.end = last.end.min(start);
+                spans.push(CueSpan {
+                    start,
+                    end,
+                    message: message.to_owned(),
+                });
+            }
+            None => spans.push(CueSpan {
+                start,
+                end,
+                message: message.to_owned(),
+            }),
+        }
+    }
+    for span in &mut spans {
+        span.end = span.end.min(total);
+    }
+    spans.retain(|span| span.start < span.end);
+    spans
+}
+
+/**
  * Whether two workouts set the same targets for the same times, however their blocks write it:
  * an interval block or its steps one by one, a warm-up or a ramp, powers that differ by a
  * rounding (0.2 % of FTP at most).
@@ -210,6 +308,58 @@ mod tests {
 
     use super::*;
     use crate::workout_parser::WorkoutParser;
+
+    #[test]
+    fn cues_are_timed_from_their_blocks_start_and_shown_until_the_next() {
+        let steady = |seconds: u64| Block::SteadyState {
+            duration_ms: seconds * 1_000,
+            power: 0.5,
+            cadence: None,
+        };
+        let cue = |block: usize, seconds: u64, message: &str, duration_ms: Option<u64>| Cue {
+            block,
+            offset_ms: seconds * 1_000,
+            message: message.into(),
+            duration_ms,
+        };
+        let workout = Workout {
+            name: "W".into(),
+            blocks: vec![steady(60), steady(60)],
+            cues: vec![
+                cue(0, 0, "Go", None),
+                cue(0, 5, "Spin up", Some(30_000)),
+                cue(0, 50, "Soon harder", None),
+                cue(1, 0, "Harder", Some(3_000)),
+                cue(1, 0, "Stay seated", None),
+                cue(1, 55, "Done", None),
+            ],
+        };
+
+        let plan = WorkoutPlan::of_workout(&workout, 200);
+
+        let spans: Vec<_> = plan
+            .cues()
+            .iter()
+            .map(|cue| (cue.start.as_secs(), cue.end.as_secs(), cue.message.as_str()))
+            .collect();
+        assert_eq!(
+            spans,
+            vec![
+                (0, 5, "Go"),
+                (5, 35, "Spin up"),
+                (50, 60, "Soon harder"),
+                (60, 70, "Harder\nStay seated"),
+                (115, 120, "Done"),
+            ]
+        );
+        assert_eq!(plan.cue_at(secs(4)), Some("Go"));
+        assert_eq!(plan.cue_at(secs(35)), None);
+        assert_eq!(plan.cue_at(secs(119)), Some("Done"));
+        assert_eq!(plan.next_cue_change(secs(0)), Some(secs(5)));
+        assert_eq!(plan.next_cue_change(secs(40)), Some(secs(50)));
+        assert_eq!(plan.next_cue_change(secs(115)), Some(secs(120)));
+        assert_eq!(plan.next_cue_change(secs(120)), None);
+    }
 
     #[test]
     fn the_same_targets_written_differently_are_the_same() {
@@ -312,6 +462,7 @@ mod tests {
                 crate::workout_parser::Workout {
                     name: String::new(),
                     blocks: blocks.to_vec(),
+                    cues: vec![],
                 }
                 .duration_ms()
             )

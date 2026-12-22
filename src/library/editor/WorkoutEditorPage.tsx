@@ -30,12 +30,15 @@ import {
   WorkoutDraft,
   draftProblems,
   hasProblems,
+  cuesByBlock,
   sameDraft,
   toBlocks,
+  toCues,
   toDraftBlocks,
+  toDraftCues,
 } from './workoutEditor.models';
 
-const EMPTY_DRAFT: WorkoutDraft = { name: '', category: null, tags: [], blocks: [] };
+const EMPTY_DRAFT: WorkoutDraft = { name: '', category: null, tags: [], blocks: [], cues: [] };
 
 /**
  * Makes a new workout (`/library/new`) or changes one in the library (`/library/:id/edit`):
@@ -68,6 +71,7 @@ export const WorkoutEditorPage = () => {
       </Page>
     );
   }
+  const blocks = toDraftBlocks(workout.data.blocks.map(asWorkoutBlock));
   return (
     <Editor
       key={workoutId}
@@ -76,7 +80,8 @@ export const WorkoutEditorPage = () => {
         name: workout.data.name,
         category: workout.data.category,
         tags: workout.data.tags,
-        blocks: toDraftBlocks(workout.data.blocks.map(asWorkoutBlock)),
+        blocks,
+        cues: toDraftCues(workout.data.cues, blocks),
       }}
     />
   );
@@ -94,6 +99,7 @@ const Editor = ({ id, initial }: { id: number | null; initial: WorkoutDraft }) =
 
   const blocks = useMemo(() => toBlocks(draft.blocks), [draft.blocks]);
   const problems = useMemo(() => draftProblems(draft), [draft]);
+  const cues = useMemo(() => cuesByBlock(draft.cues), [draft.cues]);
   const [triedToSave, setTriedToSave] = useState(false);
   const dirty = !sameDraft(draft, initial);
   const blocker = useBlocker(
@@ -116,6 +122,7 @@ const Editor = ({ id, initial }: { id: number | null; initial: WorkoutDraft }) =
     const workout = {
       name: draft.name.trim(),
       blocks,
+      cues: toCues(draft),
       category: draft.category,
       tags: draft.tags,
     };
@@ -194,6 +201,7 @@ const Editor = ({ id, initial }: { id: number | null; initial: WorkoutDraft }) =
 
         <BlockListEditor
           blocks={draft.blocks}
+          cues={cues}
           onChange={setBlocks}
           problems={triedToSave ? problems.blocks : {}}
           onActive={setActive}

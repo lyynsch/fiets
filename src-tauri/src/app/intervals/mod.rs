@@ -650,6 +650,7 @@ mod tests {
                         power: 0.7,
                         cadence: None,
                     }],
+                    cues: vec![],
                 },
                 &fiets_store::workout_library::WorkoutLabels::default(),
             )

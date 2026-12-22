@@ -1280,6 +1280,7 @@ mod tests {
                         cadence: None,
                     },
                 ],
+                cues: vec![],
             },
             ftp_w: 200,
             started_at: STARTED_AT,

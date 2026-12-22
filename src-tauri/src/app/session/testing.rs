@@ -296,6 +296,7 @@ pub(crate) async fn selected_workout() -> WorkoutState {
         workout: Workout {
             name: "Ten minutes".into(),
             blocks: vec![block],
+            cues: vec![],
         },
     };
     workout_state.select(selection).await.unwrap();

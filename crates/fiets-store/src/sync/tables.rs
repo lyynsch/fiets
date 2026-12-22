@@ -107,6 +107,12 @@ pub(crate) const ENTITIES: &[Entity] = &[
                 value: "",
                 since: 3,
             },
+            Group {
+                name: "cues",
+                columns: &["cues_format_version", "cues"],
+                value: "",
+                since: 4,
+            },
         ],
         changed_at: "{r}.imported_at",
     },

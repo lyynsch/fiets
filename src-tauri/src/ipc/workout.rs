@@ -1,5 +1,9 @@
+use fiets_workout::{
+    intensity::Intensity,
+    runner::Phase,
+    workout_parser::{Block, Cue},
+};
 use serde::{Deserialize, Serialize};
-use fiets_workout::{intensity::Intensity, runner::Phase, workout_parser::Block};
 
 use crate::ride::workout::WorkoutProgress;
 
@@ -18,10 +22,49 @@ pub struct WorkoutProgressDto {
     pub target_power: Option<u16>,
     /** rpm, the rider's cadence target. None for none, while paused, or once ended */
     pub target_cadence: Option<u16>,
+    /** The cue shown now. None for none, while paused, or once ended */
+    pub cue: Option<String>,
     /** W, the FTP the workout was started with */
     pub ftp: u16,
     /** Applied to each power target, `target_power` included */
     pub intensity: IntensityDto,
+}
+
+/**
+ * `Cue`, both ways (`create_workout` and `update_workout` take it): a message for the rider,
+ * `offsetMs` into the block at index `block` of the workout's blocks. `Cue` in
+ * src/workout/workoutLibrary.models.ts.
+ */
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CueDto {
+    pub block: usize,
+    pub offset_ms: u64,
+    pub message: String,
+    /** ms; None: shown until the next one, at most 10 s */
+    pub duration_ms: Option<u64>,
+}
+
+impl From<&Cue> for CueDto {
+    fn from(cue: &Cue) -> CueDto {
+        CueDto {
+            block: cue.block,
+            offset_ms: cue.offset_ms,
+            message: cue.message.clone(),
+            duration_ms: cue.duration_ms,
+        }
+    }
+}
+
+impl From<CueDto> for Cue {
+    fn from(cue: CueDto) -> Cue {
+        Cue {
+            block: cue.block,
+            offset_ms: cue.offset_ms,
+            message: cue.message,
+            duration_ms: cue.duration_ms,
+        }
+    }
 }
 
 /** `Phase` */
@@ -91,6 +134,7 @@ impl From<&WorkoutProgress> for WorkoutProgressDto {
             total_ms: progress.total_ms,
             target_power: progress.target_power,
             target_cadence: progress.target_cadence,
+            cue: progress.cue.clone(),
             ftp: progress.ftp,
             intensity: progress.intensity.into(),
         }
@@ -248,6 +292,7 @@ mod tests {
             total_ms: 60_000,
             target_power: None,
             target_cadence: Some(90),
+            cue: Some("Stay seated".into()),
             ftp: 250,
             intensity: Intensity::Offset(-10),
         };
@@ -260,6 +305,7 @@ mod tests {
                 "totalMs": 60_000,
                 "targetPower": null,
                 "targetCadence": 90,
+                "cue": "Stay seated",
                 "ftp": 250,
                 "intensity": { "kind": "offset", "value": -10 },
             })

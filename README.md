@@ -121,16 +121,17 @@ are in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 Fiets reads Zwift's `.zwo` XML format (example: [`assets/workouts/sample.xml`](assets/workouts/sample.xml)).
 Supported blocks: `SteadyState`, `Ramp`, `Warmup`, `Cooldown`, `IntervalsT`, `FreeRide` and
-`MaxEffort` (ridden as free ride), with optional `Cadence` / `CadenceResting`. Text events are
-ignored; a file with any other block is rejected with its line number.
+`MaxEffort` (ridden as free ride), with optional `Cadence` / `CadenceResting`. Text events
+(`textevent`) are shown on the ride screen at their time; a file with any other block is
+rejected with its line number.
 
 It also reads, told apart by their content rather than their name:
 
 - **`.mrc` and `.erg`** course files (TrainerRoad, Golden Cheetah and many others): steps and
-  ramps, in % of FTP (`.mrc`) or in watts (`.erg`).
+  ramps, in % of FTP (`.mrc`) or in watts (`.erg`), and the `[COURSE TEXT]` messages.
 - **FIT workout files** (Garmin, Wahoo, TrainingPeaks): timed steps with a power target in % of
   FTP or in watts (a range is ridden at its middle), an optional cadence, repeat steps. A step
-  without a target is ridden as free ride. A file with a step Fiets can't run (a power zone, a
+  without a target is ridden as free ride. A step's name and notes are shown as it starts. A file with a step Fiets can't run (a power zone, a
   heart rate target, a step that lasts until the lap button or a distance) is rejected, naming
   the step.
 

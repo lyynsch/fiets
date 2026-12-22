@@ -877,6 +877,7 @@ mod tests {
                 power,
                 cadence: None,
             }],
+            cues: vec![],
         }
     }
 }

@@ -42,9 +42,11 @@ import {
 import { formatDuration } from '@/calendar/calendar.models';
 import { WorkoutStepType, blockDuration } from '@/workout/workoutBlocks.models';
 import { zoneColor } from '@/workout/workoutProfile.models';
+import { CueLines } from '@/workout/CueLines';
 import { CadenceInput, DurationInput, PowerInput, RepeatInput } from './EditorInputs';
 import {
   DraftBlock,
+  DraftCue,
   DraftGroup,
   DraftStep,
   STEP_TYPES,
@@ -68,6 +70,8 @@ interface BlockListEditorProps<B extends DraftBlock> {
   active?: number | null;
   /** The number before each block's own, e.g. "2." inside the group at 2 */
   prefix?: string;
+  /** Top-level only: each block's cues, by key, shown under it */
+  cues?: Record<string, DraftCue[]>;
 }
 
 /**
@@ -83,6 +87,7 @@ export const BlockListEditor = <B extends DraftBlock>({
   onActive,
   active = null,
   prefix = '',
+  cues = {},
 }: BlockListEditorProps<B>) => {
   const allowGroups = prefix === '';
   const add = (block: DraftBlock) => onChange([...blocks, block as B]);
@@ -144,6 +149,7 @@ export const BlockListEditor = <B extends DraftBlock>({
                     active={active === i}
                     onChange={(group) => onChange(replaceAt(blocks, i, group as B))}
                     problems={problems}
+                    cues={cues[block.key] ?? NO_CUES}
                     handle={handle}
                     controls={controls}
                   />
@@ -154,6 +160,7 @@ export const BlockListEditor = <B extends DraftBlock>({
                     active={active === i}
                     onChange={(step) => onChange(replaceAt(blocks, i, step as B))}
                     problem={problems[block.key]}
+                    cues={cues[block.key] ?? NO_CUES}
                     handle={handle}
                     controls={controls}
                   />
@@ -319,9 +326,19 @@ const accent = (step: DraftStep): string => {
   }
 };
 
+const NO_CUES: DraftCue[] = [];
+
+/** A block's cues, under it; those its new length no longer holds are marked */
+const BlockCues = ({ cues, durationMs }: { cues: DraftCue[]; durationMs: number }) =>
+  cues.length === 0 ? null : (
+    <CueLines cues={cues.map((cue, i) => ({ ...cue, key: i }))} blockDurationMs={durationMs} />
+  );
+
 interface CardProps {
   number: string;
   active: boolean;
+  /** Its cues, shown under it (they can't be changed here yet) */
+  cues: DraftCue[];
   /** Drags the block to another place */
   handle: ReactNode;
   controls: ReactNode;
@@ -333,6 +350,7 @@ const StepCard = ({
   active,
   onChange,
   problem,
+  cues,
   handle,
   controls,
 }: CardProps & {
@@ -379,6 +397,7 @@ const StepCard = ({
         {controls}
       </Flex>
       <StepFields step={step} onChange={onChange} />
+      <BlockCues cues={cues} durationMs={blockDuration(step)} />
       {problem && (
         <Text textStyle="sm" color="fg.error">
           {problem}
@@ -497,6 +516,7 @@ const GroupCard = ({
   active,
   onChange,
   problems,
+  cues,
   handle,
   controls,
 }: CardProps & {
@@ -537,6 +557,7 @@ const GroupCard = ({
             {problem}
           </Text>
         )}
+        <BlockCues cues={cues} durationMs={blockDuration(toBlocks([group])[0])} />
         <Box borderStartWidth="2px" paddingStart={3} marginStart={2}>
           <BlockListEditor
             blocks={group.blocks}

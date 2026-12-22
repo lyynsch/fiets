@@ -3,51 +3,77 @@
 
 use std::fmt::Write as _;
 
-use crate::workout_parser::{Block, Workout};
+use crate::workout_parser::{Block, Cue, Workout};
 
 /**
  * The workout as .zwo text. A repeat group has no element of its own, so its blocks are
  * written out `repeat` times; everything else maps to one element, and reading the text back
- * gives the same blocks. Durations are written in whole seconds, rounded.
+ * gives the same blocks. Durations are written in whole seconds, rounded. A cue is a
+ * `<textevent>` in the element it falls in, timed from its start in whole seconds, cut down so
+ * it stays inside.
  */
 pub fn to_zwo(workout: &Workout) -> String {
     let mut xml = String::from("<workout_file>\n");
     let _ = writeln!(xml, "  <name>{}</name>", escape(&workout.name));
     xml.push_str("  <sportType>bike</sportType>\n  <workout>\n");
-    write_blocks(&mut xml, &workout.blocks);
+    for (index, block) in workout.blocks.iter().enumerate() {
+        let cues: Vec<(u64, &Cue)> = workout
+            .cues
+            .iter()
+            .filter(|cue| cue.block == index)
+            .map(|cue| (cue.offset_ms, cue))
+            .collect();
+        write_block(&mut xml, block, &cues);
+    }
     xml.push_str("  </workout>\n</workout_file>\n");
     xml
 }
 
-fn write_blocks(xml: &mut String, blocks: &[Block]) {
+/** `blocks` back to back; each cue (ms from their start) in the block it falls in */
+fn write_blocks(xml: &mut String, blocks: &[Block], cues: &[(u64, &Cue)]) {
+    let mut start = 0u64;
     for block in blocks {
-        write_block(xml, block);
+        let end = start.saturating_add(block.duration_ms());
+        write_block(xml, block, &within(cues, start, end));
+        start = end;
     }
 }
 
-fn write_block(xml: &mut String, block: &Block) {
-    // Writing to a String can't fail.
-    let _ = match block {
+/** The cues from `start` to before `end`, timed from `start` */
+fn within<'a>(cues: &[(u64, &'a Cue)], start: u64, end: u64) -> Vec<(u64, &'a Cue)> {
+    cues.iter()
+        .filter(|(at, _)| (start..end).contains(at))
+        .map(|&(at, cue)| (at - start, cue))
+        .collect()
+}
+
+/** The block's element, with `cues` (ms from its start) in it */
+fn write_block(xml: &mut String, block: &Block, cues: &[(u64, &Cue)]) {
+    let (tag, attributes) = match block {
         Block::SteadyState {
             duration_ms,
             power,
             cadence,
-        } => writeln!(
-            xml,
-            r#"    <SteadyState Duration="{}" Power="{power}"{}/>"#,
-            seconds(*duration_ms),
-            cadence_attribute("Cadence", *cadence)
+        } => (
+            "SteadyState",
+            format!(
+                r#" Duration="{}" Power="{power}"{}"#,
+                seconds(*duration_ms),
+                cadence_attribute("Cadence", *cadence)
+            ),
         ),
         Block::Ramp {
             duration_ms,
             power_low,
             power_high,
             cadence,
-        } => writeln!(
-            xml,
-            r#"    <Ramp Duration="{}" PowerLow="{power_low}" PowerHigh="{power_high}"{}/>"#,
-            seconds(*duration_ms),
-            cadence_attribute("Cadence", *cadence)
+        } => (
+            "Ramp",
+            format!(
+                r#" Duration="{}" PowerLow="{power_low}" PowerHigh="{power_high}"{}"#,
+                seconds(*duration_ms),
+                cadence_attribute("Cadence", *cadence)
+            ),
         ),
         Block::Interval {
             repeat,
@@ -57,30 +83,60 @@ fn write_block(xml: &mut String, block: &Block) {
             off_power,
             off_duration_ms,
             off_cadence,
-        } => writeln!(
-            xml,
-            r#"    <IntervalsT Repeat="{repeat}" OnDuration="{}" OffDuration="{}" OnPower="{on_power}" OffPower="{off_power}"{}{}/>"#,
-            seconds(*on_duration_ms),
-            seconds(*off_duration_ms),
-            cadence_attribute("Cadence", *on_cadence),
-            cadence_attribute("CadenceResting", *off_cadence)
+        } => (
+            "IntervalsT",
+            format!(
+                r#" Repeat="{repeat}" OnDuration="{}" OffDuration="{}" OnPower="{on_power}" OffPower="{off_power}"{}{}"#,
+                seconds(*on_duration_ms),
+                seconds(*off_duration_ms),
+                cadence_attribute("Cadence", *on_cadence),
+                cadence_attribute("CadenceResting", *off_cadence)
+            ),
         ),
         Block::FreeRide {
             duration_ms,
             cadence,
-        } => writeln!(
-            xml,
-            r#"    <FreeRide Duration="{}"{}/>"#,
-            seconds(*duration_ms),
-            cadence_attribute("Cadence", *cadence)
+        } => (
+            "FreeRide",
+            format!(
+                r#" Duration="{}"{}"#,
+                seconds(*duration_ms),
+                cadence_attribute("Cadence", *cadence)
+            ),
         ),
         Block::Repeat { repeat, blocks } => {
-            for _ in 0..*repeat {
-                write_blocks(xml, blocks);
+            let run_ms = blocks
+                .iter()
+                .map(Block::duration_ms)
+                .fold(0, u64::saturating_add);
+            for run in 0..u64::from(*repeat) {
+                let start = run.saturating_mul(run_ms);
+                let cues = within(cues, start, start.saturating_add(run_ms));
+                write_blocks(xml, blocks, &cues);
             }
-            Ok(())
+            return;
         }
     };
+    // Writing to a String can't fail.
+    if cues.is_empty() {
+        let _ = writeln!(xml, "    <{tag}{attributes}/>");
+        return;
+    }
+    let _ = writeln!(xml, "    <{tag}{attributes}>");
+    // A whole second the element still holds: its duration is rounded.
+    let last_second = seconds(block.duration_ms()).saturating_sub(1);
+    for (at, cue) in cues {
+        let duration = cue.duration_ms.map_or_else(String::new, |ms| {
+            format!(r#" duration="{}""#, seconds(ms).max(1))
+        });
+        let _ = writeln!(
+            xml,
+            r#"      <textevent timeoffset="{}" message="{}"{duration}/>"#,
+            (at / 1_000).min(last_second),
+            escape(&cue.message)
+        );
+    }
+    let _ = writeln!(xml, "    </{tag}>");
 }
 
 /** ms in whole seconds, rounded */
@@ -112,7 +168,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::workout_parser::WorkoutParser;
+    use crate::workout_parser::{fitting_cues, WorkoutParser};
 
     #[test]
     fn writes_each_kind_of_block() {
@@ -144,6 +200,7 @@ mod tests {
                     cadence: None,
                 },
             ],
+            cues: vec![],
         };
 
         let xml = to_zwo(&workout);
@@ -178,6 +235,7 @@ mod tests {
                 repeat: 2,
                 blocks: vec![steady(1.0), steady(0.5)],
             }],
+            cues: vec![],
         };
 
         let parsed = WorkoutParser::new().parse(&to_zwo(&workout), "").unwrap();
@@ -188,15 +246,81 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_cue_in_a_repeat_group_goes_in_the_run_and_block_it_falls_in() {
+        let steady = |power| Block::SteadyState {
+            duration_ms: 60_000,
+            power,
+            cadence: None,
+        };
+        let cue = |offset_ms, message: &str| Cue {
+            block: 0,
+            offset_ms,
+            message: message.into(),
+            duration_ms: Some(5_000),
+        };
+        let workout = Workout {
+            name: "Repeats".into(),
+            blocks: vec![Block::Repeat {
+                repeat: 2,
+                blocks: vec![steady(1.0), steady(0.5)],
+            }],
+            cues: vec![cue(0, "Go"), cue(70_500, "Rest"), cue(239_999, "Done")],
+        };
+
+        let parsed = WorkoutParser::new().parse(&to_zwo(&workout), "").unwrap();
+
+        let cues: Vec<_> = parsed
+            .cues
+            .iter()
+            .map(|cue| {
+                (
+                    cue.block,
+                    cue.offset_ms,
+                    cue.message.as_str(),
+                    cue.duration_ms,
+                )
+            })
+            .collect();
+        assert_eq!(
+            cues,
+            vec![
+                (0, 0, "Go", Some(5_000)),
+                (1, 10_000, "Rest", Some(5_000)),
+                (3, 59_000, "Done", Some(5_000)),
+            ]
+        );
+    }
+
     proptest! {
         #[test]
-        fn what_is_written_reads_back_the_same(blocks in prop::collection::vec(flat_block(), 0..8)) {
-            let workout = Workout { name: "W".into(), blocks };
+        fn what_is_written_reads_back_the_same(
+            blocks in prop::collection::vec(flat_block(), 0..8),
+            cues in prop::collection::vec(any_cue(), 0..8),
+        ) {
+            let cues = fitting_cues(&blocks, cues);
+            let workout = Workout { name: "W".into(), blocks, cues };
 
             let parsed = WorkoutParser::new().parse(&to_zwo(&workout), "").unwrap();
 
             prop_assert_eq!(parsed, workout);
         }
+    }
+
+    /** A cue in whole seconds, as a file has them, maybe past its block (left out then) */
+    fn any_cue() -> impl Strategy<Value = Cue> {
+        (
+            0_usize..8,
+            0_u64..600,
+            "[a-zA-Z&<>\"'][a-zA-Z0-9&<>\"' ]{0,20}[a-zA-Z0-9!]",
+            prop::option::of(1_u64..60),
+        )
+            .prop_map(|(block, seconds, message, duration)| Cue {
+                block,
+                offset_ms: seconds * 1_000,
+                message,
+                duration_ms: duration.map(|s| s * 1_000),
+            })
     }
 
     /** A block that isn't a repeat group, in whole seconds, as the editor makes them */

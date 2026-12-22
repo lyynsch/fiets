@@ -2,7 +2,7 @@ use std::fmt;
 
 use thiserror::Error;
 
-use crate::workout_parser::Block;
+use crate::workout_parser::{Block, Cue};
 
 /** The highest power a block may ask for, as a fraction of FTP */
 pub const MAX_POWER: f64 = 10.0;
@@ -10,6 +10,8 @@ pub const MAX_POWER: f64 = 10.0;
 pub const CADENCE_RANGE: std::ops::RangeInclusive<u16> = 20..=200;
 /** ms, how long a whole workout may last: a day */
 pub const MAX_DURATION_MS: u64 = 24 * 60 * 60 * 1_000;
+/** How long a cue's message may be, in characters */
+pub const MAX_CUE_CHARS: usize = 500;
 
 /**
  * What is wrong with a workout's blocks. Imported files aren't held to these rules (a file may
@@ -37,6 +39,10 @@ pub enum WorkoutValidationError {
     NestedGroup(BlockPosition),
     #[error("The workout lasts longer than 24 hours.")]
     TooLong,
+    #[error("Cue {0} has no message.")]
+    EmptyCue(usize),
+    #[error("Cue {0} is longer than {max} characters.", max = MAX_CUE_CHARS)]
+    LongCue(usize),
 }
 
 /**
@@ -70,6 +76,23 @@ pub fn validate_blocks(blocks: &[Block]) -> Result<(), WorkoutValidationError> {
         .fold(0, u64::saturating_add);
     if total > MAX_DURATION_MS {
         return Err(WorkoutValidationError::TooLong);
+    }
+    Ok(())
+}
+
+/**
+ * Checks that every cue has a message of at most `MAX_CUE_CHARS`. The first problem found is
+ * returned, the cue counted from 1. A cue past its block's end is no error: `fitting_cues`
+ * drops it, as when the block was made shorter.
+ */
+pub fn validate_cues(cues: &[Cue]) -> Result<(), WorkoutValidationError> {
+    for (index, cue) in cues.iter().enumerate() {
+        if cue.message.trim().is_empty() {
+            return Err(WorkoutValidationError::EmptyCue(index + 1));
+        }
+        if cue.message.chars().count() > MAX_CUE_CHARS {
+            return Err(WorkoutValidationError::LongCue(index + 1));
+        }
     }
     Ok(())
 }
@@ -156,6 +179,29 @@ fn check_block(block: &Block, position: BlockPosition) -> Result<(), WorkoutVali
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cue_needs_a_message_of_at_most_500_characters() {
+        let cue = |message: String| Cue {
+            block: 0,
+            offset_ms: 0,
+            message,
+            duration_ms: None,
+        };
+
+        assert_eq!(
+            validate_cues(&[cue("Go".into()), cue("x".repeat(500))]),
+            Ok(())
+        );
+        assert_eq!(
+            validate_cues(&[cue("Go".into()), cue(" \t".into())]),
+            Err(WorkoutValidationError::EmptyCue(2))
+        );
+        assert_eq!(
+            validate_cues(&[cue("é".repeat(501))]),
+            Err(WorkoutValidationError::LongCue(1))
+        );
+    }
 
     #[test]
     fn a_workout_made_in_the_editor_is_valid() {

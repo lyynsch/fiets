@@ -401,6 +401,21 @@ fn write_workout(
             params![recipe_id, minutes, sync_id],
         )? > 0;
     }
+    if let Some(values) = fields.group("cues") {
+        // Both or neither: cues without their format can't be read.
+        let (format, cues) = match values {
+            [Value::Number(format), Value::String(cues)] => match format.as_i64() {
+                Some(format) => (Some(format), Some(cues.clone())),
+                None => (None, None),
+            },
+            _ => (None, None),
+        };
+        changed |= tx.execute(
+            "UPDATE workouts SET cues_format_version = ?1, cues = ?2
+             WHERE sync_id = ?3 AND NOT (cues_format_version IS ?1 AND cues IS ?2)",
+            params![format, cues, sync_id],
+        )? > 0;
+    }
     Ok(Some(if exists {
         changed_or_not(changed)
     } else {

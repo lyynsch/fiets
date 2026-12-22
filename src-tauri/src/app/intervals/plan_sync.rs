@@ -263,6 +263,7 @@ impl Local {
         let workout = plan.workout.as_ref().map(|workout| Workout {
             name: workout.name.clone(),
             blocks: workout.blocks.clone(),
+            cues: workout.cues.clone(),
         });
         let content = workout.as_ref().map(content);
         Local {
@@ -543,6 +544,7 @@ mod tests {
                 &Workout {
                     name: "Sweet spot".into(),
                     blocks: sweet_spot(),
+                    cues: vec![],
                 },
                 &Default::default(),
             )

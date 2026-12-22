@@ -710,6 +710,7 @@ mod tests {
                 power: 1.15,
                 cadence: None,
             }],
+            cues: vec![],
         }
     }
 

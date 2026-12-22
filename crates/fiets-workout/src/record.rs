@@ -656,6 +656,7 @@ mod tests {
                     power: 0.9,
                     cadence: None,
                 }],
+                cues: vec![],
             },
             ftp_w: 250,
             started_at: START_AT,

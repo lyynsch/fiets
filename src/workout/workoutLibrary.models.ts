@@ -50,6 +50,21 @@ export interface SelectedWorkout {
   name: string;
   /** As the backend sends them, read with `asWorkoutBlock` */
   blocks: Record<string, unknown>[];
+  /** In time order */
+  cues: Cue[];
+}
+
+/**
+ * `CueDto` in src-tauri/src/ipc/workout.rs: a message for the rider during the workout,
+ * `offsetMs` into the block at index `block` of the workout's blocks (a repeat group counts as
+ * one block)
+ */
+export interface Cue {
+  block: number;
+  offsetMs: number;
+  message: string;
+  /** How long it is shown; null: until the next one, at most 10 s */
+  durationMs: number | null;
 }
 
 /** `WorkoutDetail` in src-tauri/src/ipc/library.rs: a workout to look at, not selected */
@@ -65,4 +80,6 @@ export interface WorkoutDetail {
   builtIn: BuiltInLink | null;
   /** As the backend sends them, read with `asWorkoutBlock` */
   blocks: Record<string, unknown>[];
+  /** In time order */
+  cues: Cue[];
 }

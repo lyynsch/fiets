@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use fiets_store::workout_library::{LibraryEntry, LibraryWorkout, WorkoutCategory};
 
 use super::built_in::BuiltInLinkDto;
-use super::workout::BlockDto;
+use super::workout::{BlockDto, CueDto};
 use crate::ride::workout::Selection;
 
 /**
@@ -55,11 +55,13 @@ pub struct SelectedWorkout {
     pub planned_workout_id: Option<i64>,
     pub name: String,
     pub blocks: Vec<BlockDto>,
+    /** In time order */
+    pub cues: Vec<CueDto>,
 }
 
 /**
- * A library workout with its blocks, to look at without selecting it. `WorkoutDetail` in
- * src/workout/workoutLibrary.models.ts.
+ * A library workout with its blocks and cues, to look at without selecting it.
+ * `WorkoutDetail` in src/workout/workoutLibrary.models.ts.
  */
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,6 +76,8 @@ pub struct WorkoutDetail {
     /** The built-in workout it was made from, its length changeable; null: none */
     pub built_in: Option<BuiltInLinkDto>,
     pub blocks: Vec<BlockDto>,
+    /** In time order */
+    pub cues: Vec<CueDto>,
 }
 
 impl From<WorkoutCategory> for WorkoutCategoryDto {
@@ -132,6 +136,7 @@ impl From<&Selection> for SelectedWorkout {
                 .iter()
                 .map(BlockDto::from)
                 .collect(),
+            cues: selection.workout.cues.iter().map(CueDto::from).collect(),
         }
     }
 }
@@ -146,6 +151,7 @@ impl From<LibraryWorkout> for WorkoutDetail {
             tags: workout.entry.labels.tags,
             built_in: BuiltInLinkDto::of(workout.entry.recipe),
             blocks: workout.blocks.iter().map(BlockDto::from).collect(),
+            cues: workout.cues.iter().map(CueDto::from).collect(),
         }
     }
 }
@@ -217,6 +223,7 @@ mod tests {
                     duration_ms: 60_000,
                     cadence: None,
                 }],
+                cues: vec![],
             },
         });
 
@@ -226,7 +233,8 @@ mod tests {
                 "id": 3,
                 "plannedWorkoutId": 4,
                 "name": "Short",
-                "blocks": [{ "type": "freeRide", "duration_ms": 60_000, "cadence": null }]
+                "blocks": [{ "type": "freeRide", "duration_ms": 60_000, "cadence": null }],
+                "cues": []
             })
         );
     }
@@ -244,6 +252,12 @@ mod tests {
                 duration_ms: 60_000,
                 cadence: None,
             })],
+            cues: vec![CueDto {
+                block: 0,
+                offset_ms: 1_000,
+                message: "Go".into(),
+                duration_ms: None,
+            }],
         };
 
         assert_eq!(
@@ -255,7 +269,8 @@ mod tests {
                 "category": null,
                 "tags": [],
                 "builtIn": null,
-                "blocks": [{ "type": "freeRide", "duration_ms": 60_000, "cadence": null }]
+                "blocks": [{ "type": "freeRide", "duration_ms": 60_000, "cadence": null }],
+                "cues": [{ "block": 0, "offsetMs": 1_000, "message": "Go", "durationMs": null }]
             })
         );
     }

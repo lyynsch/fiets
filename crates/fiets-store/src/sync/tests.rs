@@ -44,6 +44,7 @@ async fn a_new_database_records_its_changes_from_the_start() {
             "",
             "blocks",
             "category",
+            "cues",
             "imported_at",
             "name",
             "plan_only",
@@ -950,6 +951,32 @@ async fn a_built_in_workout_s_link_and_its_new_length_reach_the_other_device() {
     assert_same(&a, &b).await;
 }
 
+#[tokio::test]
+async fn a_workouts_cues_and_their_removal_reach_the_other_device() {
+    let (_dir_a, a) = store();
+    let (_dir_b, b) = store();
+    let mut with_cues = workout("Tempo", 0.8);
+    with_cues.cues = vec![fiets_workout::workout_parser::Cue {
+        block: 0,
+        offset_ms: 300_000,
+        message: "Halfway".into(),
+        duration_ms: Some(5_000),
+    }];
+    let entry = a.library.create(&with_cues, &labels(&[])).await.unwrap();
+    send(&a, &b).await;
+    let on_b = only_workout(&b).await;
+    assert_eq!(b.library.get(on_b).await.unwrap().cues, with_cues.cues);
+
+    later().await;
+    b.library
+        .update(on_b, &workout("Tempo", 0.8), &labels(&[]))
+        .await
+        .unwrap();
+    send(&b, &a).await;
+    assert_eq!(a.library.get(entry.id).await.unwrap().cues, vec![]);
+    assert_same(&a, &b).await;
+}
+
 /** A's changes as one file */
 async fn changes_of(store: &Store) -> ChangeSet {
     let local = store.sync.changes_since(0).await.unwrap();
@@ -1056,6 +1083,7 @@ fn workout(name: &str, power: f64) -> Workout {
             power,
             cadence: None,
         }],
+        cues: vec![],
     }
 }
 

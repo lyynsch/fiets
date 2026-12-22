@@ -3,6 +3,8 @@ use std::str::FromStr;
 use roxmltree::{Document, Node};
 use thiserror::Error;
 
+use crate::validation::MAX_CUE_CHARS;
+
 static LOGGER_TARGET: &str = "WorkoutParser";
 
 #[derive(Debug, Error)]
@@ -56,12 +58,30 @@ pub enum Block {
 }
 
 /**
- * A workout as the file describes it.
+ * A message for the rider at a time in the workout, such as a .zwo text event: "Stay
+ * seated", "Last one!". It belongs to one of the workout's blocks (never one inside a repeat
+ * group), so it moves with that block when the blocks are rearranged.
+ */
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cue {
+    /** Index into the workout's blocks */
+    pub block: usize,
+    /** ms from the start of the block (of its first repeat, for one that repeats) */
+    pub offset_ms: u64,
+    /** The text, trimmed, never empty */
+    pub message: String,
+    /** How long it is shown, ms; None: until the next one, at most `plan::DEFAULT_CUE_MS` */
+    pub duration_ms: Option<u64>,
+}
+
+/**
+ * A workout as the file describes it. Its cues are in time order, each within its block.
  */
 #[derive(Debug, Clone, PartialEq)]
 pub struct Workout {
     pub name: String,
     pub blocks: Vec<Block>,
+    pub cues: Vec<Cue>,
 }
 
 impl Block {
@@ -87,10 +107,77 @@ impl Block {
 }
 
 impl Workout {
+    /** A workout without cues */
+    pub fn new(name: impl Into<String>, blocks: Vec<Block>) -> Workout {
+        Workout {
+            name: name.into(),
+            blocks,
+            cues: vec![],
+        }
+    }
+
     /** How long the whole workout lasts, ms: its blocks back to back, saturating. */
     pub fn duration_ms(&self) -> u64 {
         total_duration_ms(&self.blocks)
     }
+}
+
+/** When each of `blocks` starts, ms from the start of the workout, saturating */
+pub fn block_starts_ms(blocks: &[Block]) -> Vec<u64> {
+    let mut start = 0u64;
+    blocks
+        .iter()
+        .map(|block| {
+            let this = start;
+            start = start.saturating_add(block.duration_ms());
+            this
+        })
+        .collect()
+}
+
+/**
+ * The cues that fit `blocks`: each in a block there is and before its end, in time order, a
+ * message over `MAX_CUE_CHARS` cut short, so an imported workout can be saved in the editor.
+ * What a file or the editor gives is put through this.
+ */
+pub fn fitting_cues(blocks: &[Block], mut cues: Vec<Cue>) -> Vec<Cue> {
+    cues.retain(|cue| {
+        blocks
+            .get(cue.block)
+            .is_some_and(|block| cue.offset_ms < block.duration_ms())
+    });
+    for cue in &mut cues {
+        if cue.message.chars().count() > MAX_CUE_CHARS {
+            cue.message = cue.message.chars().take(MAX_CUE_CHARS - 1).collect();
+            cue.message.push('…');
+        }
+    }
+    // Stable: cues at the same time keep their order.
+    cues.sort_by_key(|cue| (cue.block, cue.offset_ms));
+    cues
+}
+
+/**
+ * A cue at `at_ms` from the start of the workout, in the block it falls in; None at or after
+ * the end. For the formats that time their messages from the start of the workout.
+ */
+pub fn cue_at(
+    blocks: &[Block],
+    at_ms: u64,
+    message: String,
+    duration_ms: Option<u64>,
+) -> Option<Cue> {
+    let starts = block_starts_ms(blocks);
+    let block = starts
+        .partition_point(|&start| start <= at_ms)
+        .checked_sub(1)?;
+    let offset_ms = at_ms - starts.get(block)?;
+    (offset_ms < blocks.get(block)?.duration_ms()).then_some(Cue {
+        block,
+        offset_ms,
+        message,
+        duration_ms,
+    })
 }
 
 /** `blocks` back to back, ms, saturating */
@@ -119,13 +206,20 @@ impl WorkoutParser {
      */
     pub fn parse(&self, xml: &str, fallback_name: &str) -> Result<Workout, WorkoutParserError> {
         let doc = Document::parse(xml)?;
-        let blocks = self.get_workout_blocks(&doc)?;
+        let (blocks, cues) = self.get_workout_body(&doc)?;
         let name = workout_name(&doc).unwrap_or(fallback_name).to_owned();
 
-        Ok(Workout { name, blocks })
+        Ok(Workout { name, blocks, cues })
     }
 
-    fn get_workout_blocks(&self, document: &Document) -> Result<Vec<Block>, WorkoutParserError> {
+    /**
+     * The blocks and their cues. A text event inside a block is timed from the block's start;
+     * one beside the blocks, as older files write them, from the start of the workout.
+     */
+    fn get_workout_body(
+        &self,
+        document: &Document,
+    ) -> Result<(Vec<Block>, Vec<Cue>), WorkoutParserError> {
         let Some(workout_root) = document
             .descendants()
             .find(|node| node.has_tag_name("workout"))
@@ -133,18 +227,89 @@ impl WorkoutParser {
             return Err(WorkoutParserError::MissingWorkoutRoot);
         };
 
-        let mut res: Vec<Block> = vec![];
+        let mut blocks: Vec<Block> = vec![];
+        let mut cues: Vec<Cue> = vec![];
+        let mut loose: Vec<TextEvent> = vec![];
         for node in workout_root.children().filter(Node::is_element) {
-            let element = BlockElement { document, node };
-            if let Some(block) = element.block()? {
-                log::debug!(target: &LOGGER_TARGET, "Add {} as {block:?}", element.name());
-                res.push(block);
+            if is_text_event(node) {
+                loose.extend(TextEvent::read(node));
+                continue;
             }
+            let element = BlockElement { document, node };
+            let block = element.block()?;
+            log::debug!(target: &LOGGER_TARGET, "Add {} as {block:?}", element.name());
+            let index = blocks.len();
+            cues.extend(
+                node.children()
+                    .filter(|child| is_text_event(*child))
+                    .filter_map(TextEvent::read)
+                    .map(|event| event.into_cue(index)),
+            );
+            blocks.push(block);
         }
+        cues.extend(loose.into_iter().filter_map(|event| {
+            cue_at(&blocks, event.offset_ms, event.message, event.duration_ms)
+        }));
+        let cues = fitting_cues(&blocks, cues);
 
-        log::debug!(target: &LOGGER_TARGET, "Found {} workout blocks", res.len());
-        Ok(res)
+        log::debug!(target: &LOGGER_TARGET, "Found {} workout blocks and {} cues", blocks.len(), cues.len());
+        Ok((blocks, cues))
     }
+}
+
+/** Zwift writes `textevent`; other apps `TextEvent` */
+fn is_text_event(node: Node) -> bool {
+    node.is_element() && node.tag_name().name().eq_ignore_ascii_case("textevent")
+}
+
+/** A `<textevent timeoffset="s" message="…" duration="s"/>`, its attributes in any case */
+struct TextEvent {
+    offset_ms: u64,
+    message: String,
+    duration_ms: Option<u64>,
+}
+
+impl TextEvent {
+    /**
+     * None for one without a message or a time: a message is worth no failed import, and
+     * leaving it out moves nothing else.
+     */
+    fn read(node: Node) -> Option<TextEvent> {
+        let attribute = |name: &str| {
+            node.attributes()
+                .find(|attribute| attribute.name().eq_ignore_ascii_case(name))
+                .map(|attribute| attribute.value())
+        };
+        let message = attribute("message")?.trim();
+        let offset_ms = attribute("timeoffset").and_then(seconds_ms);
+        let (Some(offset_ms), false) = (offset_ms, message.is_empty()) else {
+            log::debug!(target: &LOGGER_TARGET, "Skip a text event without a time or a message");
+            return None;
+        };
+        Some(TextEvent {
+            offset_ms,
+            message: message.to_owned(),
+            duration_ms: attribute("duration")
+                .and_then(seconds_ms)
+                .filter(|&ms| ms > 0),
+        })
+    }
+
+    fn into_cue(self, block: usize) -> Cue {
+        Cue {
+            block,
+            offset_ms: self.offset_ms,
+            message: self.message,
+            duration_ms: self.duration_ms,
+        }
+    }
+}
+
+/** Seconds, maybe with a fraction, in whole ms; None unless a finite time not below zero */
+fn seconds_ms(text: &str) -> Option<u64> {
+    let seconds: f64 = text.trim().parse().ok()?;
+    // Finite and not negative; a huge one saturates.
+    (seconds.is_finite() && seconds >= 0.0).then(|| (seconds * 1_000.0).round() as u64)
 }
 
 /**
@@ -170,9 +335,9 @@ struct BlockElement<'a, 'input> {
 
 impl BlockElement<'_, '_> {
     /**
-     * The block, None for elements that take no time (text events).
+     * The block the element stands for; its text events are read beside it.
      */
-    fn block(&self) -> Result<Option<Block>, WorkoutParserError> {
+    fn block(&self) -> Result<Block, WorkoutParserError> {
         let block = match self.name() {
             "SteadyState" => Block::SteadyState {
                 duration_ms: self.duration_ms("Duration")?,
@@ -205,7 +370,6 @@ impl BlockElement<'_, '_> {
                 duration_ms: self.duration_ms("Duration")?,
                 cadence: None,
             },
-            "textevent" => return Ok(None),
             other => {
                 return Err(WorkoutParserError::UnsupportedBlock {
                     block: other.to_owned(),
@@ -213,7 +377,7 @@ impl BlockElement<'_, '_> {
                 })
             }
         };
-        Ok(Some(block))
+        Ok(block)
     }
 
     fn name(&self) -> &str {
@@ -386,6 +550,7 @@ mod tests {
                     off_cadence: None,
                 },
             ],
+            cues: vec![],
         };
 
         assert_eq!(workout.blocks[1].duration_ms(), u64::MAX);
@@ -741,27 +906,88 @@ mod tests {
     }
 
     #[test]
-    fn text_events_are_ignored_and_a_max_effort_is_a_free_ride() {
-        let blocks = parse(
-            r#"<textevent timeoffset="0" message="Go"/>
-               <MaxEffort Duration="20"/>
-               <SteadyState Duration="60" Power="0.8"/>"#,
-        );
+    fn a_max_effort_is_a_free_ride() {
+        let blocks = parse(r#"<MaxEffort Duration="20"/>"#);
 
         assert_eq!(
             blocks,
+            vec![Block::FreeRide {
+                duration_ms: 20_000,
+                cadence: None
+            }]
+        );
+    }
+
+    #[test]
+    fn text_events_in_a_block_are_its_cues() {
+        let workout = parse_workout(
+            r#"<SteadyState Duration="60" Power="0.8">
+                 <textevent timeoffset="0" message="  Settle in  "/>
+                 <TextEvent TimeOffset="30.5" Message="Halfway" Duration="5"/>
+               </SteadyState>
+               <IntervalsT Repeat="2" OnDuration="30" OffDuration="30" OnPower="1.2" OffPower="0.5">
+                 <textevent timeoffset="90" message="Last one!"/>
+               </IntervalsT>"#,
+        );
+
+        assert_eq!(
+            workout.cues,
             vec![
-                Block::FreeRide {
-                    duration_ms: 20_000,
-                    cadence: None
-                },
-                Block::SteadyState {
-                    duration_ms: 60_000,
-                    power: 0.8,
-                    cadence: None
-                },
+                cue(0, 0, "Settle in", None),
+                cue(0, 30_500, "Halfway", Some(5_000)),
+                cue(1, 90_000, "Last one!", None),
             ]
         );
+    }
+
+    #[test]
+    fn a_text_event_beside_the_blocks_is_timed_from_the_start() {
+        let workout = parse_workout(
+            r#"<textevent timeoffset="70" message="Go"/>
+               <SteadyState Duration="60" Power="0.5"/>
+               <textevent timeoffset="10" message="Easy"/>
+               <MaxEffort Duration="20"/>"#,
+        );
+
+        assert_eq!(
+            workout.cues,
+            vec![cue(0, 10_000, "Easy", None), cue(1, 10_000, "Go", None)]
+        );
+    }
+
+    #[test]
+    fn text_events_without_a_message_or_a_time_or_past_the_end_are_left_out() {
+        let workout = parse_workout(
+            r#"<SteadyState Duration="60" Power="0.5">
+                 <textevent timeoffset="10" message="  "/>
+                 <textevent message="When?"/>
+                 <textevent timeoffset="-1" message="Before"/>
+                 <textevent timeoffset="60" message="After"/>
+                 <textevent timeoffset="59" message="Kept"/>
+               </SteadyState>
+               <textevent timeoffset="60" message="Past the end"/>"#,
+        );
+
+        assert_eq!(workout.cues, vec![cue(0, 59_000, "Kept", None)]);
+    }
+
+    #[test]
+    fn a_long_message_is_cut_to_what_the_editor_can_save() {
+        let import = |message: &str| {
+            parse_workout(&format!(
+                r#"<SteadyState Duration="60" Power="0.5">
+                     <textevent timeoffset="0" message="{message}"/>
+                   </SteadyState>"#
+            ))
+            .cues
+        };
+
+        let cut = import(&"é".repeat(600));
+        assert_eq!(cut[0].message, format!("{}…", "é".repeat(499)));
+        assert_eq!(crate::validation::validate_cues(&cut), Ok(()));
+
+        let longest = "é".repeat(500);
+        assert_eq!(import(&longest)[0].message, longest);
     }
 
     #[test]
@@ -788,7 +1014,7 @@ mod tests {
     fn missing_workout_element_is_an_error() {
         let doc = Document::parse("<workout_file></workout_file>").unwrap();
 
-        let result = WorkoutParser::new().get_workout_blocks(&doc);
+        let result = WorkoutParser::new().get_workout_body(&doc);
 
         assert!(matches!(
             result,
@@ -810,7 +1036,23 @@ mod tests {
     fn try_parse(blocks: &str) -> Result<Vec<Block>, WorkoutParserError> {
         let xml = format!("<workout_file><workout>{blocks}</workout></workout_file>");
         let doc = Document::parse(&xml).unwrap();
-        WorkoutParser::new().get_workout_blocks(&doc)
+        WorkoutParser::new()
+            .get_workout_body(&doc)
+            .map(|(blocks, _)| blocks)
+    }
+
+    fn parse_workout(body: &str) -> Workout {
+        let xml = format!("<workout_file><workout>{body}</workout></workout_file>");
+        WorkoutParser::new().parse(&xml, "w").unwrap()
+    }
+
+    fn cue(block: usize, offset_ms: u64, message: &str, duration_ms: Option<u64>) -> Cue {
+        Cue {
+            block,
+            offset_ms,
+            message: message.into(),
+            duration_ms,
+        }
     }
 
     const SAMPLE: &str = include_str!("../../../assets/workouts/sample.xml");

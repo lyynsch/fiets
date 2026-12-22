@@ -4,9 +4,16 @@ import {
   WorkoutDraft,
   canAddTag,
   displayPower,
+  move,
+  newStep,
   powerFromPercent,
+  removeAt,
   sameDraft,
+  toCues,
+  toDraftBlocks,
+  toDraftCues,
 } from './workoutEditor.models';
+import { Cue } from '@/workout/workoutLibrary.models';
 
 describe('powers in % of FTP', () => {
   it('shows a power as a whole percentage', () => {
@@ -41,7 +48,13 @@ describe('canAddTag', () => {
 });
 
 describe('sameDraft', () => {
-  const draft: WorkoutDraft = { name: 'A', category: 'tempo', tags: ['base'], blocks: [] };
+  const draft: WorkoutDraft = {
+    name: 'A',
+    category: 'tempo',
+    tags: ['base'],
+    blocks: [],
+    cues: [],
+  };
 
   it('is the same for the same workout', () => {
     expect(sameDraft(draft, { ...draft, name: ' A ' })).toBe(true);
@@ -50,5 +63,51 @@ describe('sameDraft', () => {
   it('notices another category or other tags', () => {
     expect(sameDraft(draft, { ...draft, category: null })).toBe(false);
     expect(sameDraft(draft, { ...draft, tags: [] })).toBe(false);
+  });
+});
+
+describe('cues in the editor', () => {
+  const cue = (block: number, offsetMs: number, message: string): Cue => ({
+    block,
+    offsetMs,
+    message,
+    durationMs: null,
+  });
+  const blocks = toDraftBlocks([
+    { type: 'steadyState', duration: 60_000, power: 0.5, cadence: null },
+    { type: 'steadyState', duration: 60_000, power: 0.9, cadence: null },
+    { type: 'freeRide', duration: 60_000, cadence: null },
+  ]);
+  const stored = [
+    cue(0, 0, 'Easy'),
+    cue(1, 30_000, 'Halfway'),
+    cue(1, 0, 'Harder'),
+    cue(5, 0, 'Lost'),
+  ];
+  const cues = toDraftCues(stored, blocks);
+
+  it('come back as they were, in time order, without any of a block there is not', () => {
+    expect(toCues({ blocks, cues })).toEqual([
+      cue(0, 0, 'Easy'),
+      cue(1, 0, 'Harder'),
+      cue(1, 30_000, 'Halfway'),
+    ]);
+  });
+
+  it('move with their block', () => {
+    expect(toCues({ blocks: move(blocks, 0, 2), cues })).toEqual([
+      cue(0, 0, 'Harder'),
+      cue(0, 30_000, 'Halfway'),
+      cue(2, 0, 'Easy'),
+    ]);
+  });
+
+  it('go with their block, and the draft is no longer the same', () => {
+    const draft: WorkoutDraft = { name: 'A', category: null, tags: [], blocks, cues };
+    const changed = { ...draft, blocks: removeAt(blocks, 1) };
+
+    expect(toCues(changed)).toEqual([cue(0, 0, 'Easy')]);
+    expect(sameDraft(draft, changed)).toBe(false);
+    expect(sameDraft(draft, { ...draft, blocks: [...blocks, newStep('freeRide')] })).toBe(false);
   });
 });
