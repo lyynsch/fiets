@@ -22,9 +22,11 @@ interface RideControlsProps {
 /**
  * What the rider changes while riding, in a low bar that stays at the bottom of the window, its
  * buttons solid and wide, to hit from the bike: only this interval, by 5 W (or 5 % of
- * resistance) per tap, with ERG off or skipped, and the whole workout, by 1 % of every target per tap. The keys (`useRideKeys`) do the same.
+ * resistance) per tap, with ERG off or skipped, and the whole workout, by 1 % of every target per
+ * tap. The keys (`useRideKeys`) do the same.
  * A click doesn't focus a button, or the next Space would press it again instead of pausing;
- * Tab still does.
+ * Tab still does. From `md` on it is one row, so the screen fits a low window; the labels go
+ * above the values where there is no room beside them.
  */
 export const RideControls = ({ offset, erg, onSkip, intensity }: RideControlsProps) => (
   <Grid
@@ -32,8 +34,8 @@ export const RideControls = ({ offset, erg, onSkip, intensity }: RideControlsPro
     position="sticky"
     bottom={0}
     zIndex={1}
-    templateColumns={{ base: '1fr', lg: '1fr 1fr' }}
-    columnGap={8}
+    templateColumns={{ base: '1fr', md: '1fr 1fr' }}
+    columnGap={{ base: 4, lg: 8 }}
     rowGap={2}
     paddingX={{ base: 2, sm: 3, lg: 5 }}
     paddingY={2}
@@ -53,10 +55,10 @@ export const RideControls = ({ offset, erg, onSkip, intensity }: RideControlsPro
         onClick: offset.canHarden ? () => offset.step(1) : null,
       }}
       action={
-        <Flex gap={{ base: 1, sm: 2 }}>
+        <Flex gap={{ base: 1, sm: 2, md: 1, lg: 2 }}>
           <Button
-            size={{ base: 'md', sm: 'xl' }}
-            paddingX={{ base: 2, sm: 4 }}
+            size={{ base: 'md', sm: 'xl', md: 'md', lg: 'xl' }}
+            paddingX={{ base: 2, sm: 4, md: 2, lg: 4 }}
             variant={erg.on ? 'subtle' : 'outline'}
             onClick={() => erg.toggle?.()}
             disabled={!erg.toggle}
@@ -65,7 +67,7 @@ export const RideControls = ({ offset, erg, onSkip, intensity }: RideControlsPro
             {erg.on ? 'ERG on' : 'ERG off'}
           </Button>
           <IconButton
-            size={{ base: 'md', sm: 'xl' }}
+            size={{ base: 'md', sm: 'xl', md: 'md', lg: 'xl' }}
             variant="outline"
             onClick={() => onSkip?.()}
             disabled={!onSkip}
@@ -126,16 +128,22 @@ const Stepper = ({
   <Grid
     role="group"
     aria-label={label}
-    templateColumns={{ base: '1fr auto', sm: '1fr auto 1fr' }}
+    templateColumns={{ base: '1fr auto', sm: '1fr auto 1fr', md: '1fr auto', lg: '1fr auto 1fr' }}
     alignItems="center"
-    gap={{ base: 2, sm: 3 }}>
-    <Text display={{ base: 'none', sm: 'block' }} textStyle="sm" {...LABEL}>
+    gap={{ base: 2, sm: 3, md: 2, lg: 3 }}>
+    <Text
+      display={{ base: 'none', sm: 'block', md: 'none', lg: 'block' }}
+      textStyle="sm"
+      {...LABEL}>
       {label}
     </Text>
-    <Flex alignItems="center" gap={{ base: 1, sm: 4, lg: 2, xl: 4 }}>
+    <Flex alignItems="center" gap={{ base: 1, sm: 4, md: 1, lg: 2, xl: 4 }}>
       <Step {...easier} icon={<LuMinus />} />
-      <Box minWidth={{ base: 20, sm: 24 }} textAlign="center">
-        <Text display={{ base: 'block', sm: 'none' }} textStyle="2xs" {...LABEL}>
+      <Box minWidth={{ base: 20, sm: 24, md: 20, lg: 24 }} textAlign="center">
+        <Text
+          display={{ base: 'block', sm: 'none', md: 'block', lg: 'none' }}
+          textStyle="2xs"
+          {...LABEL}>
           {label}
         </Text>
         <Text
@@ -167,7 +175,7 @@ const Step = ({ label, onClick, icon }: StepButton & { icon: ReactNode }) => (
   <IconButton
     aria-label={label}
     size="xl"
-    minWidth={{ base: 12, sm: 24, lg: 14, xl: 20 }}
+    minWidth={{ base: 12, sm: 24, md: 12, lg: 14, xl: 20 }}
     onClick={() => onClick?.()}
     disabled={!onClick}>
     {icon}

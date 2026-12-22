@@ -18,10 +18,16 @@ const isForAnElement = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement &&
   (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName));
 
+/** Whether a dialog is over the ride screen (quitting while riding), which has the keys then */
+const isDialogOpen = (): boolean =>
+  document.querySelector(
+    '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]'
+  ) !== null;
+
 /**
  * The ride screen's keys, while it is shown: the intensity with ↑/↓ (or +/−) and only the
- * current interval with Shift and ↑/↓, held down repeating, the next
- * interval with N, ERG off and on with E and pause or resume with Space, once per press. Not
+ * current interval with Shift and ↑/↓, held down repeating, the next interval with N, ERG off
+ * and on with E and pause or resume with Space, once per press. Not while a dialog is open or
  * while typing in a field, and Space not on a focused button, which presses that button instead.
  */
 export const useRideKeys = (keys: RideKeys) => {
@@ -32,7 +38,7 @@ export const useRideKeys = (keys: RideKeys) => {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.ctrlKey || event.metaKey || event.altKey) {
+      if (event.ctrlKey || event.metaKey || event.altKey || isDialogOpen()) {
         return;
       }
       const forAnElement = isForAnElement(event.target);
