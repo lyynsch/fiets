@@ -441,6 +441,7 @@ mod tests {
                 pauses: vec![],
                 intensities: vec![],
                 skips: vec![],
+                step_changes: vec![],
                 series,
             },
             end: RecordEnd::Finished,

@@ -158,6 +158,9 @@ export const isResistance = (value: string): value is string =>
 export const riddenShape = (shape: ProfileShape, ergOff: ErgOff | null): ProfileShape =>
   ergOff === null || shape.free ? shape : { ...shape, free: true, resistance: ergOff.resistance };
 
+/** How much longer one tap makes the current interval */
+export const EXTEND_MS = 30_000;
+
 /** One step of the current interval's offset: W, or percentage points of a resistance */
 export const OFFSET_STEP = 5;
 /** The furthest the current interval's offset goes, up or down, in the same unit */

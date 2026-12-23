@@ -306,7 +306,13 @@ the time ridden; the recording keeps each skip, from which the live chart places
 skip and an offset name the step they mean, so one sent late doesn't hit the next one. A
 skip within a second of a step following another is ignored, as the second tap of a double tap,
 or a tap meant for a step that just ran out, may already name the next step, and the last step
-can't be skipped, as that would end the workout. An offset leaves a target that has power at
+can't be skipped, as that would end the workout. The rider can also add to the plan
+while riding it: more time in a step, a step held until they let it go (time added as it passes,
+so the time left stands still), or a step once more, with the rest of its round when it is in an
+interval block or a repeat group. The runner changes its own copy of the plan, only from the
+present moment on, so the place in the workout stays the time ridden plus what was skipped, and
+the recorded times need nothing new; the status lists the steps as they are once they differ from the
+workout's, and the UI lays its shapes out by that list. An offset leaves a target that has power at
 least 1 W, also when the intensity goes down after it. The rider can also turn ERG off for a
 step that has a power target: the trainer then holds a resistance, and the status keeps telling
 the power planned. The power and the resistance each have their own offset, and an offset says
@@ -320,8 +326,10 @@ published as the latest state, so the UI follows the workout rather than its own
 ### Recording
 
 Each workout gets a recorder, started before the runner so nothing is missed. It stamps every
-measurement and runner event, sends it to the UI at once, and writes it to a journal in the
-database about once a second and after each pause, resume, skip or intensity change. While the
+measurement and runner event (the targets, pauses, and what the rider did to an interval, with
+the interval it was for, which the history shows on the ride's chart), sends it to the UI at once, and writes it to a journal in the
+database about once a second and after each pause, resume, intensity change or change of an
+interval. While the
 database fails it keeps everything in memory and tries again less often. At the end it writes
 the completed record in place of the journal. If the app dies, the next start rebuilds the
 record from the journal with the same code the recorder uses. A workout never waits for the

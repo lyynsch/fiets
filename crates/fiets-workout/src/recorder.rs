@@ -373,7 +373,8 @@ impl<J: RecordingJournal> Recorder<J> {
                         WorkoutEvent::Paused
                         | WorkoutEvent::Resumed
                         | WorkoutEvent::IntensityChanged(_)
-                        | WorkoutEvent::Skipped { .. } => flush_now = true,
+                        | WorkoutEvent::Skipped { .. }
+                        | WorkoutEvent::StepChanged { .. } => flush_now = true,
                         WorkoutEvent::TargetChanged(_) => {}
                     }
                 }

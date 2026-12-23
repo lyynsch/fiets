@@ -27,6 +27,7 @@
         "target_power_w": { "t_ms": [], "values": [] }
       }
     },
-    "skips": [{ "at_ms": 1500, "to_ms": 60000 }]
+    "skips": [{ "at_ms": 1500, "to_ms": 60000 }],
+    "step_changes": []
   }
 }

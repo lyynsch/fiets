@@ -170,6 +170,7 @@ src-tauri/src/
                    get_discovered_devices: the list DEVICES_UPDATED last sent,
                    get_reconnect_status, stop_reconnecting), trainer.rs (POC set_target_power), workout.rs
                    (start/stop/pause/resume, set_workout_intensity, skip_workout_step,
+                   extend_workout_step, set_workout_step_held, repeat_workout_step,
                    set_workout_step_offset, set_workout_erg_off (one interval), get_workout_status,
                    get_selected_workout (also the one being ridden), get_live_recording)
   ipc/             every wire type (serde lives only here and in AppError), each with explicit
@@ -284,6 +285,8 @@ crates/
                    offsets, repeat groups unrolled; Step: an interval as the rider sees it, a ramp whole; of_workout: with its cues as CueSpans,
                    shown for their duration or DEFAULT_CUE_MS until the next; same_targets: two
                    workouts however written),
+                   live_plan.rs (LivePlan: the plan while it is ridden, with the time and repeats the
+                   rider adds; layout: its LiveSteps once they differ from the plan's),
                    zwo.rs (to_zwo: a workout as .zwo with its cues as textevents in the block
                    they fall in, which the parser reads back), recipes/
                    (the built-in workouts: Recipe::make(minutes), deterministic: warm-up and
@@ -299,11 +302,12 @@ crates/
                    runner.rs (WorkoutHandle: runner task that sets each segment's Target,
                    adjusted by the Intensity (power only) and the step's offset (W, or % of a resistance; SetStepOffset, gone with the
                    step), on a TargetSink, the trainer's TargetWriter
-                   in the app, and reports the cue shown; SkipStep jumps to
+                   in the app, and reports the cue shown; ExtendStep, SetHold and RepeatStep
+                   add to its LivePlan; SkipStep jumps to
                    the next step; both name the step meant; start_observed also sends each WorkoutEvent once: paused,
-                   resumed, intensity/target changed, skipped, ended), record.rs (Measurement,
+                   resumed, intensity/target changed, skipped, ended, StepChanged: a StepAction (extended, held, offset, ERG off, ...) and the StepRef it was for), record.rs (Measurement,
                    RecordingEvent (Started first), StampedEvent { seq, t_ms }, Recording with
-                   workout_ms (the time ridden) and its Skips, WorkoutRecord, RecordBuilder: the same code during the ride
+                   workout_ms (the time ridden), its Skips and StepChanges, WorkoutRecord, RecordBuilder: the same code during the ride
                    and on recovery), recorder.rs (RecordingJournal trait: begin/append/
                    finish, all repeatable, its JournalError says whether calling again soon
                    may help and whether the recording is missing (its file set aside);
@@ -389,7 +393,7 @@ crates/
                    atomically, read, removed), codec/ also has
                    journal.rs (one journal event), completed_workout.rs (WorkoutRecord)
                    and unsaved_record.rs (a fallback file, its version inside), v1 and v2
-                   (v2: the skips and resistances), each with a golden file; tests/kill.rs: SIGKILL a recording child,
+                   (v2: the skips, step changes and resistances), each with a golden file; tests/kill.rs: SIGKILL a recording child,
                    recover, at most ~1 s lost
 src/
   routing.tsx      routes: /calendar (also what / redirects to), /library (+ /new, /:id/edit),
@@ -439,9 +443,9 @@ src/
                    the total counting down, heart rate and cadence, fitting the window's
                    height from md on, PauseOverlay over them
                    (Resume, Stop; Ready / Pedal to go on while it waits for pedalling), RideControls at the bottom: this interval's offset in steps of 5 W or 5 % resistance
-                   (useIntervalOffset) and Skip, the intensity in 1 % steps (useIntensity), both
+                   (useIntervalOffset), Hold, +30 s, Repeat and Skip (useIntervalCommands), the intensity in 1 % steps (useIntensity), the offset and the intensity
                    over useTappedValue and latestSender: sent after a pause in the taps, one
-                   request at a time; ↑/↓, with Shift, N, E (ERG off/on for this interval: useErgToggle, the resistance remembered) and Space (useRideKeys); ride.models.ts, tested
+                   request at a time; ↑/↓, with Shift, N, E (ERG off/on for this interval: useErgToggle, the resistance remembered), X (longer), H (hold), R (repeat) and Space (useRideKeys); ride.models.ts, tested
                    with Vitest), RideSummary (the ride once saved, how hard it felt asked, until Done),
                    QuitWhileRiding (App.tsx: asks on QUIT_REQUESTED (quit_request_shown),
                    then quit_app). The workout
@@ -457,7 +461,8 @@ src/
                    done/missed/planned, worked out from the rides and today. Ride on a plan is
                    /workout?plan=<id>, which WorkoutPage selects
   history/         the completed workouts' data (useHistory hooks, for a time range;
-                   useCompletedWorkoutOfRecording for the summary), PerceivedEffortPicker (how
+                   useCompletedWorkoutOfRecording for the summary), RideRecording (a ride's chart with numbered
+                   markers and the list of what happened beside the plan, rideLog.models.ts; in the calendar and the summary), PerceivedEffortPicker (how
                    hard a ride felt, saved at once, picked again to clear; in the summary and
                    the calendar's ride), RideStatsGrid (a ride's
                    numbers in cards by group (rideStats.models.ts), in the calendar and the

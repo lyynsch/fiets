@@ -118,6 +118,61 @@ pub async fn set_workout_erg_off(
 }
 
 /**
+ * Makes the interval that starts at `step_start_ms` longer by `by_ms`, at its target now. Does
+ * nothing when that interval isn't the one being ridden, or the workout would get longer than a
+ * day.
+ */
+#[tauri::command(async)]
+pub async fn extend_workout_step(
+    step_start_ms: u64,
+    by_ms: u64,
+    workout_state: State<'_, WorkoutState>,
+) -> AppResult<()> {
+    let step = Duration::from_millis(step_start_ms);
+    let by = Duration::from_millis(by_ms);
+    workout_state
+        .send_command(Command::ExtendStep { step, by })
+        .await?;
+    Ok(())
+}
+
+/**
+ * Holds the interval that starts at `step_start_ms`: it goes on, the time left in it standing
+ * still, until `held` is false or it is skipped. Does nothing when that interval isn't the one
+ * being ridden.
+ */
+#[tauri::command(async)]
+pub async fn set_workout_step_held(
+    step_start_ms: u64,
+    held: bool,
+    workout_state: State<'_, WorkoutState>,
+) -> AppResult<()> {
+    let step = Duration::from_millis(step_start_ms);
+    workout_state
+        .send_command(Command::SetHold { step, held })
+        .await?;
+    Ok(())
+}
+
+/**
+ * Adds the interval that starts at `step_start_ms` once more, as planned: with its recovery
+ * after that, or a repeat group's blocks after the group's run; an interval outside a repeat
+ * right after itself. `repeatMs` of the progress is how long that takes. Does nothing when that
+ * interval isn't the one being ridden, or the workout would get longer than a day.
+ */
+#[tauri::command(async)]
+pub async fn repeat_workout_step(
+    step_start_ms: u64,
+    workout_state: State<'_, WorkoutState>,
+) -> AppResult<()> {
+    let step = Duration::from_millis(step_start_ms);
+    workout_state
+        .send_command(Command::RepeatStep { step })
+        .await?;
+    Ok(())
+}
+
+/**
  * The workout the next start runs, None before one is selected. While a workout is running,
  * the one being ridden.
  */

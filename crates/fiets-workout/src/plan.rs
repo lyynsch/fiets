@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::time::Duration;
 
 use crate::target::Target;
@@ -13,7 +14,7 @@ pub const DEFAULT_CUE_MS: u64 = 10_000;
  * One target for a span of the workout. `start` and `end` are offsets from the start of the
  * workout, `start < end`.
  */
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Segment {
     pub start: Duration,
     pub end: Duration,
@@ -42,6 +43,17 @@ pub struct Step {
     pub end: Duration,
 }
 
+/** Where a step starts; it ends where the next one starts */
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StepStart {
+    start: Duration,
+    /**
+     * The steps, by index in the plan as made, of the one run of the innermost repeat this step
+     * is in: an interval's on and off part, a repeat group's blocks once. None outside a repeat.
+     */
+    run: Option<Range<usize>>,
+}
+
 /**
  * What the trainer should do when, on one clock. Segments are contiguous from zero and never
  * empty. Back-to-back segments with the same target stay separate; the writer coalesces them.
@@ -50,8 +62,8 @@ pub struct Step {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WorkoutPlan {
     segments: Vec<Segment>,
-    // Where each step starts, in order; it ends where the next one starts.
-    step_starts: Vec<Duration>,
+    // In order.
+    steps: Vec<StepStart>,
     ftp: u16,
     cues: Vec<CueSpan>,
 }
@@ -64,7 +76,7 @@ impl WorkoutPlan {
     pub fn new(blocks: &[Block], ftp: u16) -> WorkoutPlan {
         let mut plan = WorkoutPlan {
             segments: vec![],
-            step_starts: vec![],
+            steps: vec![],
             ftp,
             cues: vec![],
         };
@@ -126,14 +138,124 @@ impl WorkoutPlan {
 
     /** The step with `start <= elapsed < end`. None at or after the end. */
     pub fn step_at(&self, elapsed: Duration) -> Option<Step> {
-        let next = self.step_starts.partition_point(|start| *start <= elapsed);
-        let start = *self.step_starts.get(next.checked_sub(1)?)?;
+        self.step(self.step_index_at(elapsed)?)
+    }
+
+    /** The index of `step_at`'s step */
+    pub(crate) fn step_index_at(&self, elapsed: Duration) -> Option<usize> {
+        let next = self.steps.partition_point(|step| step.start <= elapsed);
+        let index = next.checked_sub(1)?;
+        (elapsed < self.step(index)?.end).then_some(index)
+    }
+
+    pub(crate) fn step(&self, index: usize) -> Option<Step> {
+        let start = self.steps.get(index)?.start;
         let end = self
-            .step_starts
-            .get(next)
-            .copied()
-            .unwrap_or_else(|| self.total());
-        (elapsed < end).then_some(Step { start, end })
+            .steps
+            .get(index + 1)
+            .map_or_else(|| self.total(), |next| next.start);
+        Some(Step { start, end })
+    }
+
+    pub fn step_count(&self) -> usize {
+        self.steps.len()
+    }
+
+    /** What riding the step at `index` again means: its run of a repeat, or only itself */
+    pub(crate) fn run_of(&self, index: usize) -> Range<usize> {
+        self.steps
+            .get(index)
+            .and_then(|step| step.run.clone())
+            .unwrap_or(index..index + 1)
+    }
+
+    /**
+     * Makes the segment at `at`, and so its step, `by` longer. What comes after `at` comes later:
+     * the next segments and steps, and the cues not shown yet.
+     */
+    pub(crate) fn insert_time(&mut self, at: Duration, by: Duration) {
+        let delay = |time: &mut Duration| {
+            if *time > at {
+                *time = time.saturating_add(by);
+            }
+        };
+        for segment in &mut self.segments {
+            delay(&mut segment.start);
+            delay(&mut segment.end);
+        }
+        for step in &mut self.steps {
+            delay(&mut step.start);
+        }
+        for cue in self.cues.iter_mut().filter(|cue| cue.start > at) {
+            cue.start = cue.start.saturating_add(by);
+            cue.end = cue.end.saturating_add(by);
+        }
+    }
+
+    /**
+     * Puts a copy of the steps `run` of `planned`, with their cues, before the step at `index`
+     * (at the end when there is none). What comes from there on comes later.
+     */
+    pub(crate) fn insert_steps(&mut self, index: usize, planned: &WorkoutPlan, run: Range<usize>) {
+        let (Some(first), Some(last)) = (
+            planned.step(run.start),
+            run.end.checked_sub(1).and_then(|last| planned.step(last)),
+        ) else {
+            return;
+        };
+        let at = self.step(index).map_or(self.total(), |step| step.start);
+        let length = last.end.saturating_sub(first.start);
+        let delay = |time: Duration| time.saturating_add(length);
+        let copied = |time: Duration| time.saturating_sub(first.start).saturating_add(at);
+        let in_run = |start: Duration| (first.start..last.end).contains(&start);
+
+        let position = self.segments.partition_point(|s| s.start < at);
+        for segment in self.segments.iter_mut().skip(position) {
+            segment.start = delay(segment.start);
+            segment.end = delay(segment.end);
+        }
+        let segments = planned.segments.iter().filter(|s| in_run(s.start));
+        self.segments.splice(
+            position..position,
+            segments.map(|s| Segment {
+                start: copied(s.start),
+                end: copied(s.end),
+                ..*s
+            }),
+        );
+
+        for step in self.steps.iter_mut().skip(index) {
+            step.start = delay(step.start);
+        }
+        let steps = planned.steps.iter().filter(|s| in_run(s.start));
+        self.steps.splice(
+            index..index,
+            steps.map(|s| StepStart {
+                start: copied(s.start),
+                run: s.run.clone(),
+            }),
+        );
+
+        let position = self.cues.partition_point(|cue| cue.start < at);
+        for cue in self.cues.iter_mut().skip(position) {
+            cue.start = delay(cue.start);
+            cue.end = delay(cue.end);
+        }
+        let cues = planned.cues.iter().filter(|cue| in_run(cue.start));
+        self.cues.splice(
+            position..position,
+            cues.map(|cue| CueSpan {
+                start: copied(cue.start),
+                end: copied(cue.end),
+                message: cue.message.clone(),
+            }),
+        );
+        // One at a time still: a cue that outlasts its step may run into a copied one.
+        let mut next = self.total();
+        for cue in self.cues.iter_mut().rev() {
+            cue.end = cue.end.min(next);
+            next = cue.start;
+        }
     }
 
     fn push_blocks(&mut self, blocks: &[Block]) {
@@ -172,8 +294,10 @@ impl WorkoutPlan {
                     let on = Target::Power(watts(ftp, *on_power));
                     let off = Target::Power(watts(ftp, *off_power));
                     for _ in 0..*repeat {
+                        let from = self.steps.len();
                         self.push_step(*on_duration_ms, on, *on_cadence);
                         self.push_step(*off_duration_ms, off, *off_cadence);
+                        self.end_run(from);
                     }
                 }
                 Block::FreeRide {
@@ -187,10 +311,20 @@ impl WorkoutPlan {
                 } => self.push_step(*duration_ms, Target::Resistance(*percent), *cadence),
                 Block::Repeat { repeat, blocks } => {
                     for _ in 0..*repeat {
+                        let from = self.steps.len();
                         self.push_blocks(blocks);
+                        self.end_run(from);
                     }
                 }
             }
+        }
+    }
+
+    /** The steps from `from` on are one run of a repeat; those of a repeat in it keep theirs */
+    fn end_run(&mut self, from: usize) {
+        let to = self.steps.len();
+        for step in self.steps.iter_mut().skip(from) {
+            step.run.get_or_insert(from..to);
         }
     }
 
@@ -206,9 +340,7 @@ impl WorkoutPlan {
             (u128::from(duration_ms) * u128::from(k) / u128::from(step_count)) as u64
         };
 
-        if duration_ms > 0 {
-            self.step_starts.push(self.total());
-        }
+        self.start_step(duration_ms);
         let mut power = low;
         for k in 0..step_count {
             self.push(offset(k + 1) - offset(k), Target::Power(power), cadence);
@@ -222,10 +354,18 @@ impl WorkoutPlan {
 
     /** A step of one segment */
     fn push_step(&mut self, duration_ms: u64, target: Target, cadence: Option<u16>) {
-        if duration_ms > 0 {
-            self.step_starts.push(self.total());
-        }
+        self.start_step(duration_ms);
         self.push(duration_ms, target, cadence);
+    }
+
+    /** A step without a duration is none. */
+    fn start_step(&mut self, duration_ms: u64) {
+        if duration_ms > 0 {
+            self.steps.push(StepStart {
+                start: self.total(),
+                run: None,
+            });
+        }
     }
 
     fn push(&mut self, duration_ms: u64, target: Target, cadence: Option<u16>) {

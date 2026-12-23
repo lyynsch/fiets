@@ -2,7 +2,7 @@
 //! `RecordBuilder` builds the record during the ride and, from the journal, on recovery.
 
 use crate::intensity::Intensity;
-use crate::runner::{Phase, WorkoutEvent};
+use crate::runner::{Phase, StepAction, StepRef, WorkoutEvent};
 use crate::target::Target;
 use crate::workout_parser::Workout;
 
@@ -82,6 +82,8 @@ pub struct Recording {
     pub intensities: Vec<IntensityChange>,
     /** In order */
     pub skips: Vec<Skip>,
+    /** What the rider did to single steps, in order; a skip is in `skips` too */
+    pub step_changes: Vec<StepChange>,
     pub series: Series,
 }
 
@@ -105,8 +107,19 @@ pub struct IntensityChange {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Skip {
     pub at_ms: u64,
-    /** Where in the workout it went on: ms from its start as planned, a step's start */
+    /**
+     * Where in the workout it went on: ms from its start, with what the rider had added until
+     * then, a step's start
+     */
     pub to_ms: u64,
+}
+
+/** What the rider did to the step they were riding */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepChange {
+    pub at_ms: u64,
+    pub step: StepRef,
+    pub action: StepAction,
 }
 
 /**
@@ -276,6 +289,7 @@ impl RecordBuilder {
                     intensity: Intensity::default(),
                 }],
                 skips: vec![],
+                step_changes: vec![],
                 series: Series::default(),
             },
             last_t_ms: 0,
@@ -378,6 +392,13 @@ impl RecordBuilder {
             }
             WorkoutEvent::Skipped { to_ms } => {
                 self.recording.skips.push(Skip { at_ms: t_ms, to_ms });
+            }
+            WorkoutEvent::StepChanged { step, action } => {
+                self.recording.step_changes.push(StepChange {
+                    at_ms: t_ms,
+                    step,
+                    action,
+                });
             }
             WorkoutEvent::TargetChanged(target) => {
                 let watts = match target {
@@ -485,6 +506,27 @@ mod tests {
             }]
         );
         assert_eq!(record.workout_ms(), 8_000);
+    }
+
+    #[test]
+    fn what_the_rider_did_to_a_step_is_kept_with_its_time() {
+        let mut builder = RecordBuilder::new(start());
+        let step = StepRef {
+            planned: 1,
+            start_ms: 3_000,
+        };
+        let action = StepAction::Extended { by_ms: 30_000 };
+
+        builder.apply(5_000, &workout(WorkoutEvent::StepChanged { step, action }));
+
+        assert_eq!(
+            builder.recording().step_changes,
+            [StepChange {
+                at_ms: 5_000,
+                step,
+                action
+            }]
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use fiets_workout::{
     record::{Measurement, RecordingEvent, RecordingStart, TrainerMeasurement},
-    runner::{Phase, WorkoutEvent},
+    runner::{Phase, StepAction, StepOffset, StepRef, WorkoutEvent},
     target::Target,
     workout_parser::Workout,
 };
@@ -158,11 +158,19 @@ pub(crate) mod v2 {
     #[derive(Debug, Serialize, Deserialize)]
     #[serde(tag = "type", deny_unknown_fields)]
     pub(crate) enum Added {
-        /** Where in the workout it went on, ms from its start as planned */
+        /** Where in the workout it went on, ms from its start with what the rider had added */
         #[serde(rename = "skipped")]
         Skipped {
             #[serde(rename = "to_ms")]
             to_ms: u64,
+        },
+        /** What the rider did to the step being ridden */
+        #[serde(rename = "step_changed")]
+        StepChanged {
+            #[serde(rename = "step")]
+            step: StepRef,
+            #[serde(rename = "action")]
+            action: StepAction,
         },
         /** The target became a resistance, % of the trainer's range */
         #[serde(rename = "resistance_target")]
@@ -170,6 +178,60 @@ pub(crate) mod v2 {
             #[serde(rename = "percent")]
             percent: u8,
         },
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct StepRef {
+        /** Index of the workout's step that it is, or repeats: those with a duration, in order */
+        #[serde(rename = "planned")]
+        pub planned: usize,
+        /** Where it starts in the workout as ridden, ms */
+        #[serde(rename = "start_ms")]
+        pub start_ms: u64,
+    }
+
+    /** Also a completed workout's */
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(tag = "type", deny_unknown_fields)]
+    pub(crate) enum StepAction {
+        #[serde(rename = "extended")]
+        Extended {
+            #[serde(rename = "by_ms")]
+            by_ms: u64,
+        },
+        #[serde(rename = "held")]
+        Held {},
+        #[serde(rename = "let_go")]
+        LetGo {},
+        #[serde(rename = "repeated")]
+        Repeated {
+            #[serde(rename = "by_ms")]
+            by_ms: u64,
+        },
+        #[serde(rename = "skipped")]
+        Skipped {
+            #[serde(rename = "left_ms")]
+            left_ms: u64,
+        },
+        #[serde(rename = "power_offset")]
+        PowerOffset {
+            #[serde(rename = "watts")]
+            watts: i16,
+        },
+        /** Percentage points */
+        #[serde(rename = "resistance_offset")]
+        ResistanceOffset {
+            #[serde(rename = "percent")]
+            percent: i16,
+        },
+        #[serde(rename = "erg_off")]
+        ErgOff {
+            #[serde(rename = "resistance_percent")]
+            resistance_percent: u8,
+        },
+        #[serde(rename = "erg_on")]
+        ErgOn {},
     }
 }
 
@@ -201,6 +263,12 @@ impl TryFrom<&RecordingEvent> for v2::Event {
                 WorkoutEvent::Skipped { to_ms } => {
                     return Ok(v2::Event::Added(v2::Added::Skipped { to_ms }))
                 }
+                WorkoutEvent::StepChanged { step, action } => {
+                    return Ok(v2::Event::Added(v2::Added::StepChanged {
+                        step: step.into(),
+                        action: action.into(),
+                    }))
+                }
                 WorkoutEvent::TargetChanged(Target::Resistance(percent)) => {
                     return Ok(v2::Event::Added(v2::Added::ResistanceTarget { percent }))
                 }
@@ -225,6 +293,12 @@ impl From<v2::Event> for RecordingEvent {
             v2::Event::V1(event) => event.into(),
             v2::Event::Added(v2::Added::Skipped { to_ms }) => {
                 RecordingEvent::Workout(WorkoutEvent::Skipped { to_ms })
+            }
+            v2::Event::Added(v2::Added::StepChanged { step, action }) => {
+                RecordingEvent::Workout(WorkoutEvent::StepChanged {
+                    step: step.into(),
+                    action: action.into(),
+                })
             }
             v2::Event::Added(v2::Added::ResistanceTarget { percent }) => {
                 RecordingEvent::Workout(WorkoutEvent::TargetChanged(Target::Resistance(percent)))
@@ -271,6 +345,68 @@ impl<W: Into<Workout>> From<v1::Event<W>> for RecordingEvent {
             v1::Event::Ended { phase } => {
                 RecordingEvent::Workout(WorkoutEvent::Ended(phase.into()))
             }
+        }
+    }
+}
+
+impl From<StepRef> for v2::StepRef {
+    fn from(step: StepRef) -> v2::StepRef {
+        v2::StepRef {
+            planned: step.planned,
+            start_ms: step.start_ms,
+        }
+    }
+}
+
+impl From<v2::StepRef> for StepRef {
+    fn from(step: v2::StepRef) -> StepRef {
+        StepRef {
+            planned: step.planned,
+            start_ms: step.start_ms,
+        }
+    }
+}
+
+impl From<StepAction> for v2::StepAction {
+    fn from(action: StepAction) -> v2::StepAction {
+        match action {
+            StepAction::Extended { by_ms } => v2::StepAction::Extended { by_ms },
+            StepAction::Held => v2::StepAction::Held {},
+            StepAction::LetGo => v2::StepAction::LetGo {},
+            StepAction::Repeated { by_ms } => v2::StepAction::Repeated { by_ms },
+            StepAction::Skipped { left_ms } => v2::StepAction::Skipped { left_ms },
+            StepAction::OffsetChanged(StepOffset::Power(watts)) => {
+                v2::StepAction::PowerOffset { watts }
+            }
+            StepAction::OffsetChanged(StepOffset::Resistance(percent)) => {
+                v2::StepAction::ResistanceOffset { percent }
+            }
+            StepAction::ErgOff { resistance } => v2::StepAction::ErgOff {
+                resistance_percent: resistance,
+            },
+            StepAction::ErgOn => v2::StepAction::ErgOn {},
+        }
+    }
+}
+
+impl From<v2::StepAction> for StepAction {
+    fn from(action: v2::StepAction) -> StepAction {
+        match action {
+            v2::StepAction::Extended { by_ms } => StepAction::Extended { by_ms },
+            v2::StepAction::Held {} => StepAction::Held,
+            v2::StepAction::LetGo {} => StepAction::LetGo,
+            v2::StepAction::Repeated { by_ms } => StepAction::Repeated { by_ms },
+            v2::StepAction::Skipped { left_ms } => StepAction::Skipped { left_ms },
+            v2::StepAction::PowerOffset { watts } => {
+                StepAction::OffsetChanged(StepOffset::Power(watts))
+            }
+            v2::StepAction::ResistanceOffset { percent } => {
+                StepAction::OffsetChanged(StepOffset::Resistance(percent))
+            }
+            v2::StepAction::ErgOff { resistance_percent } => StepAction::ErgOff {
+                resistance: resistance_percent,
+            },
+            v2::StepAction::ErgOn {} => StepAction::ErgOn,
         }
     }
 }
@@ -442,6 +578,27 @@ mod tests {
                 started_at: 1_761_475_200_000,
             }),
         ));
+        let actions = [
+            StepAction::Extended { by_ms: 30_000 },
+            StepAction::Held,
+            StepAction::LetGo,
+            StepAction::Repeated { by_ms: 660_000 },
+            StepAction::Skipped { left_ms: 45_500 },
+            StepAction::OffsetChanged(StepOffset::Power(-10)),
+            StepAction::OffsetChanged(StepOffset::Resistance(5)),
+            StepAction::ErgOff { resistance: 40 },
+            StepAction::ErgOn,
+        ];
+        events.extend(actions.map(|action| {
+            let step = StepRef {
+                planned: 3,
+                start_ms: 960_000,
+            };
+            (
+                180_000,
+                RecordingEvent::Workout(WorkoutEvent::StepChanged { step, action }),
+            )
+        }));
         events
     }
 

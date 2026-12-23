@@ -1,11 +1,12 @@
 use fiets_store::workout_history::{
     CompletedWorkout, HistoryEntry, PerceivedEffort, RideLinks, UploadState, UploadStatus,
 };
+use fiets_workout::plan::WorkoutPlan;
 use fiets_workout::record::RecordEnd;
 use fiets_workout::stats::RideStats;
 use serde::{Deserialize, Serialize};
 
-use super::recording::{IntensityChangeDto, PauseDto, SeriesDto};
+use super::recording::{IntensityChangeDto, PauseDto, SeriesDto, StepChangeDto};
 
 /**
  * A completed workout in the history list. `CompletedWorkoutSummary` in
@@ -124,6 +125,9 @@ pub struct CompletedWorkoutDetail {
     pub stats: RideStatsDto,
     pub pauses: Vec<PauseDto>,
     pub intensities: Vec<IntensityChangeDto>,
+    pub step_changes: Vec<StepChangeDto>,
+    /** How many intervals the workout has, as planned: what a step change's `step` counts in */
+    pub step_count: usize,
     pub series: SeriesDto,
 }
 
@@ -231,6 +235,8 @@ impl From<CompletedWorkout> for CompletedWorkoutDetail {
             stats: RideStats::of(&record).into(),
             pauses: PauseDto::all(recording),
             intensities: IntensityChangeDto::all(recording),
+            step_changes: StepChangeDto::all(recording),
+            step_count: WorkoutPlan::new(&recording.workout.blocks, recording.ftp_w).step_count(),
             series: SeriesDto::from(recording),
         }
     }
@@ -253,7 +259,7 @@ mod tests {
     use fiets_store::workout_library::WorkoutId;
     use fiets_workout::{
         record::{Measurement, RecordBuilder, RecordingEvent, RecordingStart, TrainerMeasurement},
-        runner::WorkoutEvent,
+        runner::{StepAction, StepOffset, StepRef, WorkoutEvent},
         workout_parser::{Block, Workout},
     };
 
@@ -348,6 +354,26 @@ mod tests {
         builder.apply(2_000, &RecordingEvent::Workout(WorkoutEvent::Paused));
         builder.apply(5_000, &RecordingEvent::Workout(WorkoutEvent::Resumed));
         builder.apply(6_000, &power(160));
+        for action in [
+            StepAction::Extended { by_ms: 30_000 },
+            StepAction::Held,
+            StepAction::LetGo,
+            StepAction::Repeated { by_ms: 60_000 },
+            StepAction::Skipped { left_ms: 1_500 },
+            StepAction::OffsetChanged(StepOffset::Power(10)),
+            StepAction::OffsetChanged(StepOffset::Resistance(-5)),
+            StepAction::ErgOff { resistance: 40 },
+            StepAction::ErgOn,
+        ] {
+            let step = StepRef {
+                planned: 0,
+                start_ms: 60_000,
+            };
+            builder.apply(
+                6_000,
+                &RecordingEvent::Workout(WorkoutEvent::StepChanged { step, action }),
+            );
+        }
         let record = builder.finish(RecordEnd::Finished, 7_000);
 
         let json = serde_json::to_value(CompletedWorkoutDetail::from(CompletedWorkout {
@@ -372,6 +398,36 @@ mod tests {
         assert_eq!(
             json["pauses"],
             serde_json::json!([{ "startMs": 2_000, "endMs": 5_000, "workoutMs": 2_000 }])
+        );
+        assert_eq!(json["stepCount"], 1);
+        assert_eq!(
+            json["stepChanges"][0],
+            serde_json::json!({
+                "workoutMs": 3_000,
+                "step": 0,
+                "stepStartMs": 60_000,
+                "action": { "kind": "extended", "byMs": 30_000 },
+            })
+        );
+        let actions: Vec<_> = json["stepChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(1)
+            .map(|change| change["action"].clone())
+            .collect();
+        assert_eq!(
+            serde_json::Value::from(actions),
+            serde_json::json!([
+                { "kind": "held" },
+                { "kind": "letGo" },
+                { "kind": "repeated", "byMs": 60_000 },
+                { "kind": "skipped", "leftMs": 1_500 },
+                { "kind": "powerOffset", "watts": 10 },
+                { "kind": "resistanceOffset", "percent": -5 },
+                { "kind": "ergOff", "resistance": 40 },
+                { "kind": "ergOn" },
+            ])
         );
         assert_eq!(
             json["series"]["power"],

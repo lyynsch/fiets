@@ -7,6 +7,12 @@ interface RideKeys {
   onStepInterval: (steps: number) => void;
   /** N */
   onSkip: () => void;
+  /** X */
+  onExtend: () => void;
+  /** H */
+  onToggleHold: () => void;
+  /** R */
+  onRepeat: () => void;
   /** E */
   onToggleErg: () => void;
   /** Space */
@@ -26,9 +32,10 @@ const isDialogOpen = (): boolean =>
 
 /**
  * The ride screen's keys, while it is shown: the intensity with ↑/↓ (or +/−) and only the
- * current interval with Shift and ↑/↓, held down repeating, the next interval with N, ERG off
- * and on with E and pause or resume with Space, once per press. Not while a dialog is open or
- * while typing in a field, and Space not on a focused button, which presses that button instead.
+ * current interval with Shift and ↑/↓, held down repeating, and once per press: the next interval
+ * with N, more of this one with X, holding it with H, once more with R, ERG off and on with E,
+ * pause or resume with Space. Not while a dialog is open or while typing in a field, and Space
+ * not on a focused button, which presses that button instead.
  */
 export const useRideKeys = (keys: RideKeys) => {
   const handlers = useRef(keys);
@@ -43,6 +50,11 @@ export const useRideKeys = (keys: RideKeys) => {
       }
       const forAnElement = isForAnElement(event.target);
       const forAField = forAnElement && !(event.target instanceof HTMLButtonElement);
+      const once = (action: () => void) => {
+        if (forAField || event.repeat) return;
+        event.preventDefault();
+        action();
+      };
       const stepBy = (steps: number) => {
         // Shift only with the arrows: + is Shift and = on many keyboards.
         const interval = event.shiftKey && event.key.startsWith('Arrow');
@@ -64,15 +76,23 @@ export const useRideKeys = (keys: RideKeys) => {
           break;
         case 'n':
         case 'N':
-          if (forAField || event.repeat) return;
-          event.preventDefault();
-          handlers.current.onSkip();
+          once(handlers.current.onSkip);
+          break;
+        case 'x':
+        case 'X':
+          once(handlers.current.onExtend);
+          break;
+        case 'h':
+        case 'H':
+          once(handlers.current.onToggleHold);
+          break;
+        case 'r':
+        case 'R':
+          once(handlers.current.onRepeat);
           break;
         case 'e':
         case 'E':
-          if (forAField || event.repeat) return;
-          event.preventDefault();
-          handlers.current.onToggleErg();
+          once(handlers.current.onToggleErg);
           break;
         case ' ':
           if (forAnElement || event.repeat) return;

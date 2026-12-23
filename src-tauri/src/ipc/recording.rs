@@ -1,8 +1,8 @@
 use serde::Serialize;
 use fiets_workout::{
-    record::{Measurement, Recording, RecordingEvent, TimeSeries},
+    record::{Measurement, Recording, RecordingEvent, StepChange, TimeSeries},
     recorder::{LiveUpdate, RecordingSnapshot},
-    runner::WorkoutEvent,
+    runner::{StepAction, StepOffset, WorkoutEvent},
     target::Target,
 };
 
@@ -66,11 +66,13 @@ pub enum RecordingUpdateEvent {
     IntensityChanged {
         intensity: IntensityDto,
     },
-    /** The workout went on at `toMs`, ms from its start as planned */
+    /** The workout went on at `toMs`, ms from its start with what the rider had added */
     #[serde(rename_all = "camelCase")]
     Skipped {
         to_ms: u64,
     },
+    /** What the rider did to an interval; the live recording doesn't show it, a finished ride does */
+    StepChanged,
     /** null while the target is free */
     TargetChanged {
         power: Option<u16>,
@@ -107,8 +109,42 @@ pub struct IntensityChangeDto {
 pub struct SkipDto {
     pub at_ms: u64,
     pub workout_ms: u64,
-    /** Where in the workout it went on, ms from its start as planned */
+    /** Where in the workout it went on, ms from its start with what the rider had added */
     pub to_ms: u64,
+}
+
+/** What the rider did to the interval they were riding, in a completed workout */
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepChangeDto {
+    pub workout_ms: u64,
+    /** Index of the workout's interval that it is, or repeats: those with a duration, in order */
+    pub step: usize,
+    /** Where it starts in the workout as ridden, ms: tells an interval from its repeats */
+    pub step_start_ms: u64,
+    pub action: StepActionDto,
+}
+
+/** `StepAction` */
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
+pub enum StepActionDto {
+    Extended { by_ms: u64 },
+    Held,
+    LetGo,
+    Repeated { by_ms: u64 },
+    Skipped { left_ms: u64 },
+    /** W, the interval's offset from here on */
+    PowerOffset { watts: i16 },
+    /** Percentage points, the same of a resistance */
+    ResistanceOffset { percent: i16 },
+    /** %, held instead of the interval's power */
+    ErgOff { resistance: u8 },
+    ErgOn,
 }
 
 /**
@@ -201,6 +237,42 @@ impl SkipDto {
     }
 }
 
+impl StepChangeDto {
+    /** The recording's step changes, each with its workout time */
+    pub fn all(recording: &Recording) -> Vec<StepChangeDto> {
+        recording
+            .step_changes
+            .iter()
+            .map(|&StepChange { at_ms, step, action }| StepChangeDto {
+                workout_ms: recording.workout_ms(at_ms),
+                step: step.planned,
+                step_start_ms: step.start_ms,
+                action: action.into(),
+            })
+            .collect()
+    }
+}
+
+impl From<StepAction> for StepActionDto {
+    fn from(action: StepAction) -> StepActionDto {
+        match action {
+            StepAction::Extended { by_ms } => StepActionDto::Extended { by_ms },
+            StepAction::Held => StepActionDto::Held,
+            StepAction::LetGo => StepActionDto::LetGo,
+            StepAction::Repeated { by_ms } => StepActionDto::Repeated { by_ms },
+            StepAction::Skipped { left_ms } => StepActionDto::Skipped { left_ms },
+            StepAction::OffsetChanged(StepOffset::Power(watts)) => {
+                StepActionDto::PowerOffset { watts }
+            }
+            StepAction::OffsetChanged(StepOffset::Resistance(percent)) => {
+                StepActionDto::ResistanceOffset { percent }
+            }
+            StepAction::ErgOff { resistance } => StepActionDto::ErgOff { resistance },
+            StepAction::ErgOn => StepActionDto::ErgOn,
+        }
+    }
+}
+
 impl From<&Recording> for SeriesDto {
     fn from(recording: &Recording) -> SeriesDto {
         let series = &recording.series;
@@ -251,6 +323,7 @@ impl From<RecordingEvent> for RecordingUpdateEvent {
                     }
                 }
                 WorkoutEvent::Skipped { to_ms } => RecordingUpdateEvent::Skipped { to_ms },
+                WorkoutEvent::StepChanged { .. } => RecordingUpdateEvent::StepChanged,
                 WorkoutEvent::TargetChanged(target) => RecordingUpdateEvent::TargetChanged {
                     power: match target {
                         Target::Power(watts) => Some(watts),

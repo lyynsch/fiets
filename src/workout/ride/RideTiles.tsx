@@ -1,5 +1,5 @@
 import { HStack, Icon, Text } from '@chakra-ui/react';
-import { LuArrowDown, LuArrowUp } from 'react-icons/lu';
+import { LuArrowDown, LuArrowUp, LuLock } from 'react-icons/lu';
 import { formatDuration } from '@/calendar/calendar.models';
 import { ProfileShape } from '../workoutProfile.models';
 import { Intensity } from '../workoutProgress.models';
@@ -88,17 +88,30 @@ const describeTarget = (
     : `Resistance ${resistance} % · plan ${plannedW} W`;
 };
 
-/** The time left in the interval being ridden, counting down to 0, and the one after it */
+/**
+ * The time left in the interval being ridden, counting down to 0 (or standing still while the
+ * rider holds it), and the one after it
+ */
 export const IntervalTile = ({
   interval,
   ftp,
   intensity,
+  held,
 }: {
   interval: CurrentInterval | null;
   ftp: number;
   intensity: Intensity;
+  held: boolean;
 }) => (
-  <RideTile label="Interval">
+  <RideTile
+    label="Interval"
+    aside={
+      held && (
+        <HStack gap={1} fontWeight="semibold" fontSize="lg" lineHeight="1" color="blue.fg">
+          <Icon as={LuLock} /> Held
+        </HStack>
+      )
+    }>
     <BigValue value={interval ? formatCountdown(interval.remainingMs) : '–'} />
     {interval && (
       <>

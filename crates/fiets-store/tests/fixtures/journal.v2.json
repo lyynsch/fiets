@@ -50,5 +50,77 @@
       "ftp_w": 250,
       "started_at": 1761475200000
     }
+  },
+  {
+    "t_ms": 180000,
+    "event": {
+      "type": "step_changed",
+      "step": { "planned": 3, "start_ms": 960000 },
+      "action": { "type": "extended", "by_ms": 30000 }
+    }
+  },
+  {
+    "t_ms": 180000,
+    "event": {
+      "type": "step_changed",
+      "step": { "planned": 3, "start_ms": 960000 },
+      "action": { "type": "held" }
+    }
+  },
+  {
+    "t_ms": 180000,
+    "event": {
+      "type": "step_changed",
+      "step": { "planned": 3, "start_ms": 960000 },
+      "action": { "type": "let_go" }
+    }
+  },
+  {
+    "t_ms": 180000,
+    "event": {
+      "type": "step_changed",
+      "step": { "planned": 3, "start_ms": 960000 },
+      "action": { "type": "repeated", "by_ms": 660000 }
+    }
+  },
+  {
+    "t_ms": 180000,
+    "event": {
+      "type": "step_changed",
+      "step": { "planned": 3, "start_ms": 960000 },
+      "action": { "type": "skipped", "left_ms": 45500 }
+    }
+  },
+  {
+    "t_ms": 180000,
+    "event": {
+      "type": "step_changed",
+      "step": { "planned": 3, "start_ms": 960000 },
+      "action": { "type": "power_offset", "watts": -10 }
+    }
+  },
+  {
+    "t_ms": 180000,
+    "event": {
+      "type": "step_changed",
+      "step": { "planned": 3, "start_ms": 960000 },
+      "action": { "type": "resistance_offset", "percent": 5 }
+    }
+  },
+  {
+    "t_ms": 180000,
+    "event": {
+      "type": "step_changed",
+      "step": { "planned": 3, "start_ms": 960000 },
+      "action": { "type": "erg_off", "resistance_percent": 40 }
+    }
+  },
+  {
+    "t_ms": 180000,
+    "event": {
+      "type": "step_changed",
+      "step": { "planned": 3, "start_ms": 960000 },
+      "action": { "type": "erg_on" }
+    }
   }
 ]

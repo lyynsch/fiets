@@ -1,11 +1,16 @@
 use fiets_workout::record::{
-    IntensityChange, Pause, RecordEnd, Recording, Series, Skip, TimeSeries, WorkoutRecord,
+    IntensityChange, Pause, RecordEnd, Recording, Series, Skip, StepChange, TimeSeries,
+    WorkoutRecord,
 };
 use fiets_workout::workout_parser::Workout;
 
 use crate::error::CodecError;
 
-use super::{intensity, journal::finite, workout, Codec};
+use super::{
+    intensity,
+    journal::{self, finite},
+    workout, Codec,
+};
 
 /**
  * A finished recording, as `completed_workouts.data` holds it.
@@ -127,13 +132,14 @@ pub(crate) mod v1 {
 }
 
 /**
- * v1's ride, its workout in v2 (with resistances), and what was skipped of it. Frozen, like v1, with
+ * v1's ride, its workout in v2 (with resistances), what was skipped of it and what the rider did
+ * to single steps. Frozen, like v1, with
  * `tests/fixtures/completed_workout.v2.json`. A change is a `v3`.
  */
 pub(crate) mod v2 {
     use serde::{Deserialize, Serialize};
 
-    use super::{v1, workout};
+    use super::{journal, v1, workout};
 
     #[derive(Debug, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -142,6 +148,21 @@ pub(crate) mod v2 {
         pub ride: v1::CompletedWorkout<workout::v2::Workout>,
         #[serde(rename = "skips")]
         pub skips: Vec<Skip>,
+        /** Missing in rides from before it was kept (development builds only) */
+        #[serde(rename = "step_changes", default)]
+        pub step_changes: Vec<StepChange>,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct StepChange {
+        /** ms since the start, pauses included */
+        #[serde(rename = "at_ms")]
+        pub at_ms: u64,
+        #[serde(rename = "step")]
+        pub step: journal::v2::StepRef,
+        #[serde(rename = "action")]
+        pub action: journal::v2::StepAction,
     }
 
     #[derive(Debug, Serialize, Deserialize)]
@@ -150,7 +171,7 @@ pub(crate) mod v2 {
         /** ms since the start, pauses included */
         #[serde(rename = "at_ms")]
         pub at_ms: u64,
-        /** Where in the workout it went on, ms from its start as planned */
+        /** Where in the workout it went on, ms from its start with what the rider had added */
         #[serde(rename = "to_ms")]
         pub to_ms: u64,
     }
@@ -171,6 +192,16 @@ impl TryFrom<&WorkoutRecord> for v2::CompletedWorkout {
                     to_ms: skip.to_ms,
                 })
                 .collect(),
+            step_changes: record
+                .recording
+                .step_changes
+                .iter()
+                .map(|change| v2::StepChange {
+                    at_ms: change.at_ms,
+                    step: change.step.into(),
+                    action: change.action.into(),
+                })
+                .collect(),
         })
     }
 }
@@ -188,11 +219,20 @@ impl TryFrom<v2::CompletedWorkout> for WorkoutRecord {
                 to_ms: skip.to_ms,
             })
             .collect();
+        record.recording.step_changes = stored
+            .step_changes
+            .into_iter()
+            .map(|change| StepChange {
+                at_ms: change.at_ms,
+                step: change.step.into(),
+                action: change.action.into(),
+            })
+            .collect();
         Ok(record)
     }
 }
 
-/** Without the skips, which v1 can't hold: only v2 writes it, and adds them */
+/** Without the skips and step changes, which v1 can't hold: only v2 writes it, and adds them */
 impl TryFrom<&WorkoutRecord> for v1::CompletedWorkout<workout::v2::Workout> {
     type Error = CodecError;
 
@@ -264,6 +304,7 @@ impl<W: Into<Workout>> TryFrom<v1::CompletedWorkout<W>> for WorkoutRecord {
                     })
                     .collect(),
                 skips: vec![],
+                step_changes: vec![],
                 series: Series {
                     power_w: domain("power series", series.power_w)?,
                     cadence_rpm: domain("cadence series", series.cadence_rpm)?,
@@ -324,7 +365,11 @@ fn domain<T>(what: &'static str, series: v1::TimeSeries<T>) -> Result<TimeSeries
 
 #[cfg(test)]
 mod tests {
-    use fiets_workout::{intensity::Intensity, workout_parser::Block};
+    use fiets_workout::{
+        intensity::Intensity,
+        runner::{StepAction, StepRef},
+        workout_parser::Block,
+    };
 
     use super::*;
 
@@ -345,6 +390,17 @@ mod tests {
             CompletedWorkoutCodec::decode(2, GOLDEN_V2).unwrap(),
             golden_record_v2()
         );
+    }
+
+    #[test]
+    fn a_ride_from_before_step_changes_were_kept_has_none() {
+        let mut stored = json(GOLDEN_V2);
+        stored.as_object_mut().unwrap().remove("step_changes");
+
+        let record = CompletedWorkoutCodec::decode(2, &stored.to_string()).unwrap();
+
+        assert_eq!(record.recording.step_changes, []);
+        assert_eq!(record.recording.skips.len(), 1);
     }
 
     #[test]
@@ -402,6 +458,14 @@ mod tests {
             at_ms: 200_000,
             to_ms: 240_000,
         }];
+        record.recording.step_changes = vec![StepChange {
+            at_ms: 200_000,
+            step: StepRef {
+                planned: 0,
+                start_ms: 0,
+            },
+            action: StepAction::Skipped { left_ms: 74_000 },
+        }];
         record
     }
 
@@ -434,6 +498,7 @@ mod tests {
                     },
                 ],
                 skips: vec![],
+                step_changes: vec![],
                 series: Series {
                     power_w: series(vec![1_000, 2_000], vec![150, 152]),
                     cadence_rpm: series(vec![1_000], vec![88.5]),

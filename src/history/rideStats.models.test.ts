@@ -35,6 +35,8 @@ const ride = (stats: Partial<RideStats> = {}): CompletedWorkoutDetail => ({
   stats: { ...NO_STATS, ...stats },
   pauses: [],
   intensities: [],
+  stepChanges: [],
+  stepCount: 1,
   series: {
     power: emptySeries(),
     cadence: emptySeries(),

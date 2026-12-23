@@ -231,6 +231,9 @@ mod tests {
             intensity: Intensity::default(),
             step_offset: 0,
             erg_off: None,
+            held: false,
+            repeat_ms: 0,
+            steps: None,
             waits_for_pedalling: false,
             waits_to_start: false,
         }));

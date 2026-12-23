@@ -6,6 +6,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep_until, timeout, Instant};
 
 use crate::intensity::Intensity;
+use crate::live_plan::{LivePlan, LiveStep};
 use crate::target::{Target, TargetSink};
 use crate::validation::MAX_RESISTANCE;
 
@@ -79,6 +80,32 @@ pub enum Command {
         step: Duration,
         resistance: Option<u8>,
     },
+    /**
+     * Makes the step that starts at `step` longer by `by`, whole ms: its target now stays for
+     * that much more, then the step goes on (a ramp from where it was). Ignored when another
+     * step is being ridden.
+     */
+    ExtendStep {
+        step: Duration,
+        by: Duration,
+    },
+    /**
+     * Holds the step that starts at `step`: it goes on at its target now, the time left in it
+     * standing still, until `held` is false again or the step is skipped. Ignored when another
+     * step is being ridden.
+     */
+    SetHold {
+        step: Duration,
+        held: bool,
+    },
+    /**
+     * Rides the step that starts at `step` once more, as planned (`LivePlan::repeat`): its run
+     * of an interval or repeat group after that run, or itself after itself. Ignored when
+     * another step is being ridden.
+     */
+    RepeatStep {
+        step: Duration,
+    },
 }
 
 /**
@@ -96,7 +123,8 @@ pub enum StepOffset {
 /**
  * What happened in the workout, for the recorder. The runner sends each one exactly once, in
  * order: a target when it changes (from the first one on), a pause or resume when the clock
- * really pauses or resumes, an intensity when it changes, a skip, and the end.
+ * really pauses or resumes, an intensity when it changes, what the rider does to a step when it
+ * changes something, a skip, and the end.
  */
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkoutEvent {
@@ -107,10 +135,51 @@ pub enum WorkoutEvent {
     Skipped {
         to_ms: u64,
     },
+    /** What the rider did to the step being ridden. A skip comes as both, this one first. */
+    StepChanged {
+        step: StepRef,
+        action: StepAction,
+    },
     /** As set on the sink: adjusted by the intensity and the step's offset, `Target::Free` while paused and at the end */
     TargetChanged(Target),
     /** Finished or Stopped. A runner that is aborted sends no end; its channel closes instead. */
     Ended(Phase),
+}
+
+/** The step an event is about */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepRef {
+    /** Index of the plan's step that it is, or repeats: those with a duration, in order */
+    pub planned: usize,
+    /** Where it starts in the workout as ridden, ms: tells a step from its repeats */
+    pub start_ms: u64,
+}
+
+/** What the rider did to a step. An offset, a hold and ERG off end with the step by themselves. */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepAction {
+    /** The step got longer */
+    Extended {
+        by_ms: u64,
+    },
+    /** Held from here on: the time left stands still */
+    Held,
+    LetGo,
+    /** The step, with its run of a repeat, comes once more, which takes `by_ms` */
+    Repeated {
+        by_ms: u64,
+    },
+    /** The rest of the step, `left_ms`, was skipped */
+    Skipped {
+        left_ms: u64,
+    },
+    /** The step's offset is this now */
+    OffsetChanged(StepOffset),
+    /** %, held instead of the step's power */
+    ErgOff {
+        resistance: u8,
+    },
+    ErgOn,
 }
 
 /**
@@ -124,8 +193,9 @@ pub struct WorkoutStatus {
     pub phase: Phase,
     /** Where in the workout: the time ridden plus what was skipped. Frozen while paused */
     pub elapsed: Duration,
+    /** With what the rider added */
     pub total: Duration,
-    /** Index into `WorkoutPlan::segments`, None once the workout has ended */
+    /** Index into the segments as they are now, None once the workout has ended */
     pub segment: Option<usize>,
     /** As set on the sink, adjusted by `intensity` and `step_offset` */
     pub target: Option<Target>,
@@ -143,6 +213,12 @@ pub struct WorkoutStatus {
     pub step_offset: i16,
     /** Some while the rider has ERG off in a step with a power target */
     pub erg_off: Option<ErgOff>,
+    /** The current step is held: it goes on until the rider lets it */
+    pub held: bool,
+    /** How long repeating the current step now would add, zero once the workout has ended */
+    pub repeat_length: Duration,
+    /** The steps as they are now; None while the rider added nothing */
+    pub steps: Option<Arc<[LiveStep]>>,
 }
 
 /** A step ridden with ERG off, though it has a power target */
@@ -165,6 +241,8 @@ struct StepChanges {
     resistance_offset: i16,
     /** %, held instead of a power target */
     erg_off: Option<u8>,
+    /** While held, up to where the time was added to it, whole ms */
+    held_to: Option<Duration>,
 }
 
 /**
@@ -231,6 +309,9 @@ impl WorkoutHandle {
             intensity: Intensity::default(),
             step_offset: 0,
             erg_off: None,
+            held: false,
+            repeat_length: Duration::ZERO,
+            steps: None,
         });
         let task = tokio::spawn(run(plan, Arc::clone(&sink), commands_rx, status_tx, events));
         WorkoutHandle {
@@ -302,8 +383,8 @@ async fn run(
             let _ = events.send(event);
         }
     };
-    let total = plan.total();
     let ftp = plan.ftp();
+    let mut live = LivePlan::new(plan);
     let mut intensity = Intensity::default();
     let mut clock = Clock::started();
     let mut changes = StepChanges::default();
@@ -314,7 +395,9 @@ async fn run(
     let mut last_target = None;
     let end = loop {
         let elapsed = clock.elapsed();
-        let (Some((index, segment)), Some(step)) =
+        changes.hold(&mut live, elapsed);
+        let plan = live.plan();
+        let (Some((index, &segment)), Some(step)) =
             (plan.segment_at(elapsed), plan.step_at(elapsed))
         else {
             break Phase::Finished;
@@ -349,7 +432,7 @@ async fn run(
         status.send_replace(WorkoutStatus {
             phase,
             elapsed,
-            total,
+            total: plan.total(),
             segment: Some(index),
             target: Some(target),
             cadence,
@@ -358,63 +441,140 @@ async fn run(
             intensity,
             step_offset,
             erg_off,
+            held: changes.held_to.is_some(),
+            repeat_length: live.repeat_length(elapsed),
+            steps: live.layout(),
         });
 
         // A cue appears and goes on time, like a target, not at the next progress.
-        let next_change = plan
-            .next_cue_change(elapsed)
-            .map_or(segment.end, |cue| cue.min(segment.end));
+        let next_change = if changes.held_to.is_some() {
+            // What is ahead stays as far ahead: only the cue shown now can go.
+            plan.cue_at(elapsed).map(|cue| cue.end)
+        } else {
+            let cue = plan.next_cue_change(elapsed);
+            Some(cue.map_or(segment.end, |cue| cue.min(segment.end)))
+        };
         let progress = Instant::now() + PROGRESS_INTERVAL;
-        let wake = clock
-            .deadline(next_change)
+        let wake = next_change
+            .and_then(|at| clock.deadline(at))
             .map_or(progress, |deadline| deadline.min(progress));
-        tokio::select! {
-            _ = sleep_until(wake), if !clock.is_paused() => {}
-            command = commands.recv() => match command {
-                Some(Command::Pause) if !clock.is_paused() => {
-                    clock.pause();
-                    emit(WorkoutEvent::Paused);
+        let command = tokio::select! {
+            _ = sleep_until(wake), if !clock.is_paused() => continue,
+            command = commands.recv() => command,
+        };
+        // A held step grew since, and a skip goes to its end.
+        let now = clock.elapsed();
+        changes.hold(&mut live, now);
+        let step = match changes.held_to {
+            Some(_) => live.plan().step_at(now).unwrap_or(step),
+            None => step,
+        };
+        // As it is before the command, which may add steps after it but none before.
+        let step_ref = StepRef {
+            planned: live.planned_index_at(step.start).unwrap_or_default(),
+            start_ms: millis(step.start),
+        };
+        let emit_step = |action| {
+            emit(WorkoutEvent::StepChanged {
+                step: step_ref,
+                action,
+            });
+        };
+        match command {
+            Some(Command::Pause) if !clock.is_paused() => {
+                clock.pause();
+                emit(WorkoutEvent::Paused);
+            }
+            Some(Command::Resume) if clock.is_paused() => {
+                clock.resume();
+                emit(WorkoutEvent::Resumed);
+            }
+            Some(Command::Pause | Command::Resume) => {}
+            Some(Command::SetIntensity(new)) => {
+                log::info!(target: LOGGER_TARGET, "Intensity {new:?}");
+                if new != intensity {
+                    intensity = new;
+                    emit(WorkoutEvent::IntensityChanged(new));
                 }
-                Some(Command::Resume) if clock.is_paused() => {
-                    clock.resume();
-                    emit(WorkoutEvent::Resumed);
+            }
+            Some(Command::SkipStep { from }) => {
+                let just_began = step_began.is_some_and(|at| at.elapsed() < SKIP_GUARD);
+                if from == step.start && step.end < live.plan().total() && !just_began {
+                    // Or it would grow by what was skipped.
+                    if changes.held_to.take().is_some() {
+                        emit_step(StepAction::LetGo);
+                    }
+                    emit_step(StepAction::Skipped {
+                        left_ms: millis(step.end.saturating_sub(now)),
+                    });
+                    skipped_to = step.end;
+                    clock.jump_to(step.end);
+                    let to_ms = millis(step.end);
+                    log::info!(target: LOGGER_TARGET, "Skipped to {to_ms} ms");
+                    emit(WorkoutEvent::Skipped { to_ms });
                 }
-                Some(Command::Pause | Command::Resume) => {}
-                Some(Command::SetIntensity(new)) => {
-                    log::info!(target: LOGGER_TARGET, "Intensity {new:?}");
-                    if new != intensity {
-                        intensity = new;
-                        emit(WorkoutEvent::IntensityChanged(new));
+            }
+            Some(Command::SetStepOffset { step: at, offset }) => {
+                if at == step.start {
+                    log::info!(target: LOGGER_TARGET, "Step offset {offset:?}");
+                    let (current, new) = match offset {
+                        StepOffset::Power(watts) => (&mut changes.power_offset, watts),
+                        StepOffset::Resistance(points) => (&mut changes.resistance_offset, points),
+                    };
+                    if *current != new {
+                        *current = new;
+                        emit_step(StepAction::OffsetChanged(offset));
                     }
                 }
-                Some(Command::SkipStep { from }) => {
-                    let just_began = step_began.is_some_and(|at| at.elapsed() < SKIP_GUARD);
-                    if from == step.start && step.end < total && !just_began {
-                        skipped_to = step.end;
-                        clock.jump_to(step.end);
-                        let to_ms = u64::try_from(step.end.as_millis()).unwrap_or(u64::MAX);
-                        log::info!(target: LOGGER_TARGET, "Skipped to {to_ms} ms");
-                        emit(WorkoutEvent::Skipped { to_ms });
+            }
+            Some(Command::SetErgOff {
+                step: at,
+                resistance,
+            }) => {
+                if at == step.start && matches!(segment.target, Target::Power(_)) {
+                    log::info!(target: LOGGER_TARGET, "ERG off: {resistance:?} %");
+                    let erg_off = resistance.map(|percent| percent.min(MAX_RESISTANCE));
+                    if erg_off != changes.erg_off {
+                        emit_step(erg_off.map_or(StepAction::ErgOn, |resistance| {
+                            StepAction::ErgOff { resistance }
+                        }));
+                    }
+                    changes.erg_off = erg_off;
+                    changes.resistance_offset = 0;
+                }
+            }
+            Some(Command::ExtendStep { step: at, by }) => {
+                // The step may have run out just now: then it is too late.
+                if at == step.start && now < step.end {
+                    let extended = live.add_time(changes.held_to.unwrap_or(whole_ms(now)), by);
+                    log::info!(target: LOGGER_TARGET, "Extended by {by:?}: {extended}");
+                    if extended {
+                        emit_step(StepAction::Extended { by_ms: millis(by) });
                     }
                 }
-                Some(Command::SetStepOffset { step: at, offset }) => {
-                    if at == step.start {
-                        log::info!(target: LOGGER_TARGET, "Step offset {offset:?}");
-                        match offset {
-                            StepOffset::Power(watts) => changes.power_offset = watts,
-                            StepOffset::Resistance(points) => changes.resistance_offset = points,
-                        }
+            }
+            Some(Command::SetHold { step: at, held }) => {
+                if at == step.start && now < step.end && held != changes.held_to.is_some() {
+                    log::info!(target: LOGGER_TARGET, "Held: {held}");
+                    changes.held_to = held.then(|| whole_ms(now));
+                    emit_step(if held {
+                        StepAction::Held
+                    } else {
+                        StepAction::LetGo
+                    });
+                }
+            }
+            Some(Command::RepeatStep { step: at }) => {
+                if at == step.start && now < step.end {
+                    let by_ms = millis(live.repeat_length(now));
+                    let repeated = live.repeat(now);
+                    log::info!(target: LOGGER_TARGET, "Repeated: {repeated}");
+                    if repeated {
+                        emit_step(StepAction::Repeated { by_ms });
                     }
                 }
-                Some(Command::SetErgOff { step: at, resistance }) => {
-                    if at == step.start && matches!(segment.target, Target::Power(_)) {
-                        log::info!(target: LOGGER_TARGET, "ERG off: {resistance:?} %");
-                        changes.erg_off = resistance.map(|percent| percent.min(MAX_RESISTANCE));
-                        changes.resistance_offset = 0;
-                    }
-                }
-                Some(Command::Stop) | None => break Phase::Stopped,
-            },
+            }
+            Some(Command::Stop) | None => break Phase::Stopped,
         }
     };
 
@@ -427,7 +587,7 @@ async fn run(
     status.send_replace(WorkoutStatus {
         phase: end,
         elapsed: clock.elapsed(),
-        total,
+        total: live.plan().total(),
         segment: None,
         target: Some(Target::Free),
         cadence: None,
@@ -436,10 +596,25 @@ async fn run(
         intensity,
         step_offset: 0,
         erg_off: None,
+        held: false,
+        repeat_length: Duration::ZERO,
+        steps: live.layout(),
     });
 }
 
 impl StepChanges {
+    /**
+     * Lets a held step grow with the time ridden since it last did, so as much of it is left.
+     * By whole ms, as the frontend names a step by its start in ms.
+     */
+    fn hold(&mut self, live: &mut LivePlan, elapsed: Duration) {
+        let to = whole_ms(elapsed);
+        if let Some(from) = self.held_to.filter(|from| *from < to) {
+            // Refused only when the workout can't get longer: then the step runs out.
+            self.held_to = live.add_time(from, to.saturating_sub(from)).then_some(to);
+        }
+    }
+
     /**
      * What the trainer does for `target` (adjusted by the intensity already), with the offset
      * in it and, when ERG is off, what that replaces.
@@ -489,6 +664,16 @@ fn offset_target(target: Target, offset: i16) -> Target {
         }
         Target::Power(_) | Target::Free => Intensity::Offset(offset).adjust(target),
     }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn whole_ms(duration: Duration) -> Duration {
+    duration.saturating_sub(Duration::from_nanos(u64::from(
+        duration.subsec_nanos() % 1_000_000,
+    )))
 }
 
 impl Clock {
@@ -983,9 +1168,16 @@ mod tests {
             );
             assert_eq!(end, (Phase::Finished, secs(180)));
             assert_eq!(
-                drain(&mut received)[..3],
+                drain(&mut received)[..4],
                 [
                     WorkoutEvent::TargetChanged(Target::Power(250)),
+                    WorkoutEvent::StepChanged {
+                        step: StepRef {
+                            planned: 0,
+                            start_ms: 0
+                        },
+                        action: StepAction::Skipped { left_ms: 20_000 },
+                    },
                     WorkoutEvent::Skipped { to_ms: 30_000 },
                     WorkoutEvent::TargetChanged(Target::Power(125)),
                 ]
@@ -1320,6 +1512,289 @@ mod tests {
         .await;
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_extended_step_ends_later_and_so_does_the_workout() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let plan = WorkoutPlan::new(&[steady(30, 1.0), steady(30, 0.5)], 200);
+            let handle = WorkoutHandle::start(plan, sink.clone());
+
+            sleep(Duration::from_millis(10_300)).await;
+            extend(&handle, 0, 30);
+            extend(&handle, 0, 30);
+            settle().await;
+            let status = handle.status().borrow().clone();
+            assert_eq!(status.total, secs(120));
+            assert_eq!(status.steps.unwrap()[1].start, secs(90));
+            sleep(secs(85)).await;
+            // Meant for the first step, but it has ended.
+            extend(&handle, 0, 30);
+            let end = wait_for_end(&handle).await;
+
+            assert_eq!(end, (Phase::Finished, secs(120)));
+            assert_eq!(
+                sink.targets(),
+                vec![
+                    (secs(0), Target::Power(200)),
+                    (secs(90), Target::Power(100)),
+                    (secs(120), Target::Free),
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_step_goes_on_with_as_much_left_until_it_is_let_go() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let plan = WorkoutPlan::new(&[steady(30, 1.0), steady(30, 0.5)], 200);
+            let handle = WorkoutHandle::start(plan, sink.clone());
+            let left = || {
+                let status = handle.status().borrow().clone();
+                status.steps.unwrap()[0].end - status.elapsed
+            };
+
+            sleep(Duration::from_millis(29_500)).await;
+            hold(&handle, 0, true);
+            for _ in 0..10 {
+                sleep(Duration::from_millis(3_700)).await;
+                assert!(handle.status().borrow().held);
+                assert_eq!(left(), Duration::from_millis(500));
+            }
+            hold(&handle, 0, false);
+            let end = wait_for_end(&handle).await;
+
+            assert_eq!(end, (Phase::Finished, secs(97)));
+            assert_eq!(
+                sink.targets(),
+                vec![
+                    (secs(0), Target::Power(200)),
+                    (secs(67), Target::Power(100)),
+                    (secs(97), Target::Free),
+                ]
+            );
+        })
+        .await;
+    }
+
+    /** The clock runs in ns, so a hold may begin less than a ms before the step ends. */
+    #[test]
+    fn a_hold_in_a_steps_last_ms_keeps_it_from_ending() {
+        let mut live = LivePlan::new(WorkoutPlan::new(&[steady(1, 1.0), steady(1, 0.5)], 200));
+        let mut now = Duration::from_nanos(999_999_999);
+        let mut changes = StepChanges {
+            held_to: Some(whole_ms(now)),
+            ..StepChanges::default()
+        };
+
+        for _ in 0..1_000 {
+            now += Duration::from_nanos(1_234_567);
+            changes.hold(&mut live, now);
+            let step = live.plan().step_at(now).unwrap();
+            assert_eq!(step.start, Duration::ZERO);
+            assert_eq!(step.end, whole_ms(step.end));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_step_can_be_skipped_and_the_next_is_not_held() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let (events, mut received) = mpsc::unbounded_channel();
+            let plan = WorkoutPlan::new(&[steady(30, 1.0), steady(30, 0.5)], 200);
+            let handle = WorkoutHandle::start_observed(plan, sink.clone(), events);
+
+            sleep(Duration::from_millis(29_900)).await;
+            hold(&handle, 0, true);
+            // More than was left, between two progresses.
+            sleep(Duration::from_millis(60_700)).await;
+            skip(&handle, 0);
+            settle().await;
+
+            let status = handle.status().borrow().clone();
+            assert!(!status.held);
+            assert_eq!(status.target, Some(Target::Power(100)));
+            // The time ridden and the 100 ms that were left.
+            let events = drain(&mut received);
+            assert!(events.contains(&WorkoutEvent::Skipped { to_ms: 90_700 }));
+            assert_eq!(
+                actions(&events),
+                [
+                    (0, StepAction::Held),
+                    (0, StepAction::LetGo),
+                    (0, StepAction::Skipped { left_ms: 100 }),
+                ]
+            );
+            assert_eq!(
+                wait_for_end(&handle).await,
+                (Phase::Finished, Duration::from_millis(120_700))
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_stands_still_with_a_pause_and_goes_on_after_it() {
+        guard(async {
+            let plan = WorkoutPlan::new(&[steady(30, 1.0), steady(30, 0.5)], 200);
+            let handle = WorkoutHandle::start(plan, RecordingSink::new());
+
+            sleep(secs(10)).await;
+            hold(&handle, 0, true);
+            sleep(secs(10)).await;
+            send(&handle, Command::Pause);
+            sleep(secs(100)).await;
+            assert!(handle.status().borrow().held);
+            assert_eq!(handle.status().borrow().total, secs(70));
+            send(&handle, Command::Resume);
+            sleep(secs(5)).await;
+            hold(&handle, 0, false);
+
+            assert_eq!(wait_for_end(&handle).await, (Phase::Finished, secs(75)));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_ramp_stays_at_its_power_and_then_goes_on() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let ramp = Block::Ramp {
+                duration_ms: 30_000,
+                power_low: 0.5,
+                power_high: 0.55,
+                cadence: None,
+            };
+            let handle = WorkoutHandle::start(WorkoutPlan::new(&[ramp], 200), sink.clone());
+
+            sleep(secs(12)).await;
+            hold(&handle, 0, true);
+            sleep(secs(60)).await;
+            hold(&handle, 0, false);
+            wait_for_end(&handle).await;
+
+            assert_eq!(
+                sink.targets(),
+                vec![
+                    (secs(0), Target::Power(100)),
+                    (secs(10), Target::Power(105)),
+                    (secs(80), Target::Power(110)),
+                    (secs(90), Target::Free),
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_wakes_for_the_end_of_the_cue_shown_but_not_for_the_next() {
+        guard(async {
+            let cue = |offset_ms, message: &str| Cue {
+                block: 0,
+                offset_ms,
+                message: message.to_owned(),
+                duration_ms: Some(5_000),
+            };
+            let workout = Workout {
+                name: "Cues".to_owned(),
+                blocks: vec![steady(60, 1.0)],
+                cues: vec![cue(0, "Go"), cue(10_000, "Harder")],
+            };
+            let plan = WorkoutPlan::of_workout(&workout, 200);
+            let handle = WorkoutHandle::start(plan, RecordingSink::new());
+
+            sleep(Duration::from_millis(4_100)).await;
+            hold(&handle, 0, true);
+            settle().await;
+            assert_eq!(handle.status().borrow().cue.as_deref(), Some("Go"));
+            sleep(secs(1)).await;
+            assert_eq!(handle.status().borrow().cue, None);
+
+            // Just before the next cue would have come, which stays as far ahead.
+            sleep(secs(30)).await;
+            assert_eq!(handle.status().borrow().cue, None);
+            hold(&handle, 0, false);
+            sleep(secs(6)).await;
+            assert_eq!(handle.status().borrow().cue.as_deref(), Some("Harder"));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_repeated_interval_comes_once_more_after_its_recovery() {
+        guard(async {
+            let sink = RecordingSink::new();
+            let handle = WorkoutHandle::start(intervals(1, 20, 10), sink.clone());
+
+            sleep(secs(5)).await;
+            assert_eq!(handle.status().borrow().repeat_length, secs(30));
+            repeat(&handle, 0);
+            settle().await;
+            assert_eq!(handle.status().borrow().total, secs(60));
+            sleep(secs(20)).await;
+            // Meant for the on part, but it has ended.
+            repeat(&handle, 0);
+            wait_for_end(&handle).await;
+
+            assert_eq!(
+                sink.targets(),
+                vec![
+                    (secs(0), Target::Power(250)),
+                    (secs(20), Target::Power(125)),
+                    (secs(30), Target::Power(250)),
+                    (secs(50), Target::Power(125)),
+                    (secs(60), Target::Free),
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_change_of_a_step_is_an_event_once_with_the_step_it_was_for() {
+        guard(async {
+            let (events, mut received) = mpsc::unbounded_channel();
+            let handle =
+                WorkoutHandle::start_observed(intervals(1, 30, 30), RecordingSink::new(), events);
+
+            sleep(secs(5)).await;
+            offset_step(&handle, 0, 10);
+            offset_step(&handle, 0, 10);
+            erg_off(&handle, 0, None);
+            erg_off(&handle, 0, Some(40));
+            settle().await;
+            offset_resistance(&handle, 0, 5);
+            erg_off(&handle, 0, None);
+            hold(&handle, 0, false);
+            repeat(&handle, 0);
+            // For a step that isn't being ridden
+            extend(&handle, 30, 30);
+            // The repeated on part: the same step of the plan, elsewhere in the ride.
+            sleep(secs(60)).await;
+            extend(&handle, 60, 30);
+            settle().await;
+
+            let events = drain(&mut received);
+            assert_eq!(
+                actions(&events),
+                [
+                    (0, StepAction::OffsetChanged(StepOffset::Power(10))),
+                    (0, StepAction::ErgOff { resistance: 40 }),
+                    (0, StepAction::OffsetChanged(StepOffset::Resistance(5))),
+                    (0, StepAction::ErgOn),
+                    (0, StepAction::Repeated { by_ms: 60_000 }),
+                    (60_000, StepAction::Extended { by_ms: 30_000 }),
+                ]
+            );
+            assert!(events.iter().all(|event| !matches!(
+                event,
+                WorkoutEvent::StepChanged { step, .. } if step.planned != 0
+            )));
+        })
+        .await;
+    }
+
     #[test]
     fn an_offset_leaves_a_rest_at_0_w_and_a_free_ride_as_they_are() {
         assert_eq!(offset_target(Target::Power(0), -5), Target::Power(0));
@@ -1400,6 +1875,46 @@ mod tests {
                 resistance,
             },
         );
+    }
+
+    fn extend(handle: &WorkoutHandle, step_secs: u64, by_secs: u64) {
+        send(
+            handle,
+            Command::ExtendStep {
+                step: secs(step_secs),
+                by: secs(by_secs),
+            },
+        );
+    }
+
+    fn hold(handle: &WorkoutHandle, step_secs: u64, held: bool) {
+        send(
+            handle,
+            Command::SetHold {
+                step: secs(step_secs),
+                held,
+            },
+        );
+    }
+
+    fn repeat(handle: &WorkoutHandle, step_secs: u64) {
+        send(
+            handle,
+            Command::RepeatStep {
+                step: secs(step_secs),
+            },
+        );
+    }
+
+    /** What the rider did, each with the start of the step it was for, ms */
+    fn actions(events: &[WorkoutEvent]) -> Vec<(u64, StepAction)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                WorkoutEvent::StepChanged { step, action } => Some((step.start_ms, *action)),
+                _ => None,
+            })
+            .collect()
     }
 
     fn drain(received: &mut mpsc::UnboundedReceiver<WorkoutEvent>) -> Vec<WorkoutEvent> {
