@@ -20,6 +20,7 @@ import { toaster } from '@/components/ui/toaster';
 import { errorMessage, showError } from '@/errors';
 import { CompletedWorkoutSummary, END_LABELS } from '@/history/history.models';
 import { PerceivedEffortPicker } from '@/history/PerceivedEffortPicker';
+import { RideRecording } from '@/history/RideRecording';
 import { RideStatsGrid } from '@/history/RideStats';
 import { useCompletedWorkout, useDeleteCompletedWorkout } from '@/history/useHistory';
 import { RideUpload } from '@/intervals/RideUpload';
@@ -32,7 +33,6 @@ import {
   useSetPlannedWorkoutNote,
 } from '@/plan/usePlannedWorkouts';
 import { formatDateTime, useDateFormat } from '@/profile';
-import { RecordingChart } from '@/workout/RecordingChart';
 import { useCopyWorkoutToLibrary } from '@/workout/useWorkoutLibrary';
 import { DELETED_WORKOUT, EntrySelection, PlanEntry, formatDuration } from './calendar.models';
 import { StatusBadge } from './EntryStatus';
@@ -343,7 +343,7 @@ const RideDetails = ({ id, onClose }: { id: number; onClose: () => void }) => {
             <RideUpload ride={ride} />
             <PerceivedEffortPicker ride={ride} />
             <RideStatsGrid ride={ride} />
-            <RecordingChart series={ride.series} />
+            <RideRecording ride={ride} />
           </Stack>
         )}
       </Drawer.Body>

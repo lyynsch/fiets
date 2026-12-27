@@ -72,8 +72,19 @@ change lifts a limitation, remove its entry in the same commit.
   import (same bytes) and keeps its fractions.
 - **A skipped interval can't be brought back**, and the last one can't be skipped (stop the
   workout instead).
-- **The history doesn't show what was skipped.** A ride keeps its skips, but its chart and the
-  FIT file have only the time ridden. The **This interval** offset shows in the recorded target.
+- **What was changed during a ride stays in Fiets, on the device that recorded it.** The ride's
+  chart and list show the intervals skipped, extended, held, repeated or offset, ERG off, the
+  intensity and the pauses. The FIT file has only the time ridden and its pauses, so intervals.icu
+  doesn't show the rest, and a ride synced from another device has only its summary. Rides from
+  before this was recorded show their intensity and pauses only. The planned workout isn't drawn
+  beside the ride.
+- **Added time can't be taken back.** Skip the rest of the interval instead; a repeat is skipped
+  one interval at a time.
+- **Repeat only knows the workout's own repeats.** An interval of an interval block or a repeat
+  group comes again with the rest of its round. In a file that writes each interval as a step of
+  its own (every .mrc and .erg, some FIT and .zwo files), only the interval itself comes again,
+  without its recovery.
+- **No remotes.** Handlebar remotes and media buttons don't control the ride.
 - **Cues can't be edited.** A workout's text events are shown in the library and on the ride
   screen, and the editor keeps them with their block (a cue past a shortened block's end goes
   when saved), but can't add, change or remove one. A ride's record doesn't keep them either.

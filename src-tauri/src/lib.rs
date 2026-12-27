@@ -79,9 +79,10 @@ use commands::{
     profile::{get_user_profile, save_user_profile},
     trainer::set_target_power,
     workout::{
-        get_live_recording, get_selected_workout, get_workout_status, pause_workout,
-        resume_workout, set_workout_erg_off, set_workout_intensity, set_workout_step_offset,
-        skip_workout_step, start_workout, stop_workout,
+        extend_workout_step, get_live_recording, get_selected_workout, get_workout_status,
+        pause_workout, repeat_workout_step, resume_workout, set_workout_erg_off,
+        set_workout_intensity, set_workout_step_held, set_workout_step_offset, skip_workout_step,
+        start_workout, stop_workout,
     },
 };
 use ride::{
@@ -352,6 +353,9 @@ pub(crate) fn build_app<R: Runtime>(
             set_workout_step_offset,
             set_workout_erg_off,
             skip_workout_step,
+            extend_workout_step,
+            set_workout_step_held,
+            repeat_workout_step,
             get_workout_status,
             get_selected_workout,
             get_live_recording,

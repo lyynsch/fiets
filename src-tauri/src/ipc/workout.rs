@@ -1,5 +1,8 @@
+use std::time::Duration;
+
 use fiets_workout::{
     intensity::Intensity,
+    live_plan::LiveStep,
     runner::{ErgOff, Phase, StepOffset},
     workout_parser::{Block, Cue},
 };
@@ -17,6 +20,7 @@ pub struct WorkoutProgressDto {
     pub phase: PhaseDto,
     /** Where in the workout: the time ridden plus what was skipped. Frozen while paused */
     pub elapsed_ms: u64,
+    /** With what the rider added */
     pub total_ms: u64,
     /** W. None without a power target: a resistance, a free ride, a pause, or the workout ended */
     pub target_power: Option<u16>,
@@ -37,6 +41,12 @@ pub struct WorkoutProgressDto {
     pub step_offset: i16,
     /** Set while the rider has ERG off in a step with a power target */
     pub erg_off: Option<ErgOffDto>,
+    /** The current step is held: it goes on, the time left standing still */
+    pub held: bool,
+    /** How much longer repeating the current step now makes the workout; 0 once it has ended */
+    pub repeat_ms: u64,
+    /** The steps as they are now; null while they are the workout's, nothing added */
+    pub steps: Option<Vec<LiveStepDto>>,
     /** Paused until the rider pedals, not by them */
     pub waits_for_pedalling: bool,
     /** Paused until the rider pedals for the first time: the workout hasn't started */
@@ -101,6 +111,25 @@ pub enum IntensityDto {
     Offset(i16),
     /** % of each power target, 100 is the workout as planned */
     Percent(u16),
+}
+
+/** `LiveStep`: a step (an interval as the rider sees it) with what the rider added to it */
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveStepDto {
+    /** Index of the workout's step that this is, or repeats: those with a duration, in order */
+    pub planned: usize,
+    pub start_ms: u64,
+    pub duration_ms: u64,
+    pub added: Vec<AddedTimeDto>,
+}
+
+/** `AddedTime`: `atMs` ridden into the step, its target stays as it was for `durationMs` */
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddedTimeDto {
+    pub at_ms: u64,
+    pub duration_ms: u64,
 }
 
 /** `ErgOff` */
@@ -179,6 +208,12 @@ impl From<&WorkoutProgress> for WorkoutProgressDto {
             intensity: progress.intensity.into(),
             step_offset: progress.step_offset,
             erg_off: progress.erg_off.map(ErgOffDto::from),
+            held: progress.held,
+            repeat_ms: progress.repeat_ms,
+            steps: progress
+                .steps
+                .as_ref()
+                .map(|steps| steps.iter().map(LiveStepDto::from).collect()),
             waits_for_pedalling: progress.waits_for_pedalling,
             waits_to_start: progress.waits_to_start,
         }
@@ -203,6 +238,28 @@ impl From<ErgOff> for ErgOffDto {
             planned_power: erg_off.planned_power,
         }
     }
+}
+
+impl From<&LiveStep> for LiveStepDto {
+    fn from(step: &LiveStep) -> LiveStepDto {
+        LiveStepDto {
+            planned: step.planned,
+            start_ms: millis(step.start),
+            duration_ms: millis(step.end.saturating_sub(step.start)),
+            added: step
+                .added
+                .iter()
+                .map(|added| AddedTimeDto {
+                    at_ms: millis(added.at),
+                    duration_ms: millis(added.length),
+                })
+                .collect(),
+        }
+    }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 impl From<StepOffsetDto> for StepOffset {
@@ -362,6 +419,10 @@ impl From<BlockDto> for Block {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use fiets_workout::live_plan::AddedTime;
+
     use super::*;
 
     #[test]
@@ -381,6 +442,17 @@ mod tests {
                 resistance: 55,
                 planned_power: 240,
             }),
+            held: true,
+            repeat_ms: 30_000,
+            steps: Some(Arc::new([LiveStep {
+                start: Duration::from_secs(5),
+                end: Duration::from_secs(60),
+                planned: 1,
+                added: vec![AddedTime {
+                    at: Duration::from_secs(10),
+                    length: Duration::from_secs(30),
+                }],
+            }])),
             waits_for_pedalling: true,
             waits_to_start: false,
         };
@@ -399,6 +471,14 @@ mod tests {
                 "intensity": { "kind": "offset", "value": -10 },
                 "stepOffset": 5,
                 "ergOff": { "resistance": 55, "plannedPower": 240 },
+                "held": true,
+                "repeatMs": 30_000,
+                "steps": [{
+                    "planned": 1,
+                    "startMs": 5_000,
+                    "durationMs": 55_000,
+                    "added": [{ "atMs": 10_000, "durationMs": 30_000 }],
+                }],
                 "waitsForPedalling": true,
                 "waitsToStart": false,
             })

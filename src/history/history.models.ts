@@ -77,6 +77,33 @@ export interface RideStats {
   averageCadenceRpm: number | null;
 }
 
+/** `StepActionDto` in src-tauri/src/ipc/recording.rs: what the rider did to an interval */
+export type StepAction =
+  | { kind: 'extended'; byMs: number }
+  /** Held from here on, until `letGo` */
+  | { kind: 'held' }
+  | { kind: 'letGo' }
+  /** It comes once more, with the rest of its round, which takes `byMs` */
+  | { kind: 'repeated'; byMs: number }
+  | { kind: 'skipped'; leftMs: number }
+  /** W, the interval's offset from here on */
+  | { kind: 'powerOffset'; watts: number }
+  /** Percentage points, the same of a resistance */
+  | { kind: 'resistanceOffset'; percent: number }
+  /** %, held instead of the interval's power */
+  | { kind: 'ergOff'; resistance: number }
+  | { kind: 'ergOn' };
+
+/** `StepChangeDto` */
+export interface StepChange {
+  workoutMs: number;
+  /** Index of the workout's interval that it is, or repeats */
+  step: number;
+  /** Where it starts in the workout as ridden: tells an interval from its repeats */
+  stepStartMs: number;
+  action: StepAction;
+}
+
 /** `CompletedWorkoutDetail`: a completed workout with its series, `get_completed_workout` */
 export interface CompletedWorkoutDetail extends CompletedWorkoutSummary {
   /** W */
@@ -84,6 +111,9 @@ export interface CompletedWorkoutDetail extends CompletedWorkoutSummary {
   stats: RideStats;
   pauses: Pause[];
   intensities: IntensityChangeDto[];
+  stepChanges: StepChange[];
+  /** How many intervals the workout has, as planned */
+  stepCount: number;
   series: Series;
 }
 

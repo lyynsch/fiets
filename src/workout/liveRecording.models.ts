@@ -48,7 +48,7 @@ export interface IntensityChangeDto {
 export interface Skip {
   atMs: number;
   workoutMs: number;
-  /** Where in the workout it went on, ms from its start as planned */
+  /** Where in the workout it went on, ms from its start with what the rider had added */
   toMs: number;
 }
 
@@ -83,6 +83,8 @@ export type RecordingUpdateEvent =
   | { kind: 'resumed' }
   | { kind: 'intensityChanged'; intensity: Intensity }
   | { kind: 'skipped'; toMs: number }
+  /** What the rider did to an interval: only a finished ride shows it */
+  | { kind: 'stepChanged' }
   | { kind: 'targetChanged'; power: number | null }
   | { kind: 'ended'; phase: WorkoutPhase };
 
@@ -152,6 +154,7 @@ export const applyUpdate = (recording: LiveRecording, update: RecordingUpdate): 
   const series = recording.series;
   switch (event.kind) {
     case 'started':
+    case 'stepChanged':
       break;
     case 'trainer':
       next.series = {
@@ -192,7 +195,7 @@ export const applyUpdate = (recording: LiveRecording, update: RecordingUpdate): 
 
 /** Where in the workout a point was recorded */
 export interface Place {
-  /** ms from the workout's start as planned */
+  /** ms from the workout's start, with what the rider added */
   ms: number;
   /** The first point after a skip: a line to it would cross what wasn't ridden */
   afterSkip: boolean;
@@ -211,4 +214,10 @@ export const placesInWorkout = (points: Points<unknown>, skips: Skip[]): Place[]
     }
     return { ms: workoutMs + aheadMs, afterSkip };
   });
+};
+
+/** The time ridden as m:ss, also from an hour on, as on the recording's charts */
+export const formatWorkoutTime = (ms: number): string => {
+  const seconds = Math.floor(ms / 1000);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 };

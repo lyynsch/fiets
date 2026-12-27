@@ -16,7 +16,7 @@ use crate::record::{
 use crate::recorder::{
     JournalError, JournalHeader, RecordFallback, RecordingId, RecordingJournal, UnsavedRecord,
 };
-use crate::runner::{Phase, WorkoutEvent};
+use crate::runner::{Phase, StepAction, StepRef, WorkoutEvent};
 use crate::target::{Target, TargetSink};
 use crate::workout_parser::{Block, Workout};
 
@@ -418,6 +418,16 @@ fn suite_events() -> Vec<StampedEvent> {
         (
             3_500,
             RecordingEvent::Workout(WorkoutEvent::IntensityChanged(Intensity::Percent(95))),
+        ),
+        (
+            3_700,
+            RecordingEvent::Workout(WorkoutEvent::StepChanged {
+                step: StepRef {
+                    planned: 0,
+                    start_ms: 0,
+                },
+                action: StepAction::Extended { by_ms: 30_000 },
+            }),
         ),
         (
             3_800,

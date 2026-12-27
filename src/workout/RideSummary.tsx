@@ -4,12 +4,12 @@ import { DELETED_WORKOUT } from '@/calendar/calendar.models';
 import { errorMessage } from '@/errors';
 import { END_LABELS } from '@/history/history.models';
 import { PerceivedEffortPicker } from '@/history/PerceivedEffortPicker';
+import { RideRecording } from '@/history/RideRecording';
 import { RideStatsGrid } from '@/history/RideStats';
 import { useCompletedWorkoutOfRecording } from '@/history/useHistory';
 import { RideUpload } from '@/intervals/RideUpload';
 import { Page } from '@/layout';
 import { formatDateTime, useDateFormat } from '@/profile';
-import { RecordingChart } from './RecordingChart';
 
 /**
  * The ride just ended: how hard it felt, asked of the rider, and its stats and chart, as the
@@ -55,7 +55,7 @@ export const RideSummary = ({
           </Stack>
           <PerceivedEffortPicker ride={ride} />
           <RideStatsGrid ride={ride} />
-          <RecordingChart series={ride.series} />
+          <RideRecording ride={ride} />
         </Stack>
       )}
     </Page>

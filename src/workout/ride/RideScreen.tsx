@@ -9,7 +9,7 @@ import { LiveRecording } from '../liveRecording.models';
 import { WorkoutChart } from '../WorkoutChart';
 import { asWorkoutBlock } from '../workoutBlocks.models';
 import { SelectedWorkout } from '../workoutLibrary.models';
-import { profileShapes } from '../workoutProfile.models';
+import { liveShapes, profileShapes } from '../workoutProfile.models';
 import { WorkoutProgress } from '../workoutProgress.models';
 import {
   AVERAGE_MS,
@@ -25,6 +25,7 @@ import { RideControls } from './RideControls';
 import { IntervalTile, MetricTile, PowerTile, TotalTile } from './RideTiles';
 import { useErgToggle } from './useErgToggle';
 import { useIntensity } from './useIntensity';
+import { useIntervalCommands } from './useIntervalCommands';
 import { useIntervalOffset } from './useIntervalOffset';
 import { useRideKeys } from './useRideKeys';
 
@@ -47,7 +48,8 @@ interface RideScreenProps {
  * What the rider sees while riding: the workout's messages (for one that has any), the power
  * against the target, the time left in the interval and in the workout, heart rate and
  * cadence, big enough to read from the bike, the workout with the ride over it, and at the
- * bottom the interval's offset, ERG on or off, skipping it, and the intensity. Pause sits at the top; Stop shows only on the overlay while paused,
+ * bottom the interval's offset, the intensity, ERG on or off, and holding, extending, repeating
+ * or skipping the interval. Pause sits at the top; Stop shows only on the overlay while paused,
  * so a workout can't be ended by a slip.
  *
  * From `md` on it fills the window's height without scrolling: the values scale with it and
@@ -61,24 +63,20 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
   const togglePause = useCallback(() => (paused ? resume() : pause()), [paused]);
   const blocks = useMemo(() => workout?.blocks.map(asWorkoutBlock) ?? [], [workout]);
   const hasCues = (workout?.cues.length ?? 0) > 0;
-  const shapes = useMemo(() => profileShapes(blocks), [blocks]);
+  const planned = useMemo(() => profileShapes(blocks), [blocks]);
+  const shapes = useMemo(() => liveShapes(planned, progress.steps), [planned, progress.steps]);
   const interval = currentInterval(shapes, progress.elapsedMs);
 
   const offset = useIntervalOffset(progress, interval);
   const erg = useErgToggle(progress, interval);
-  // The last interval isn't skipped: that would end the workout, which only Stop does.
-  const intervalStartMs = interval?.next ? interval.shape.startMs : null;
-  const skip = useCallback(() => {
-    if (intervalStartMs !== null) {
-      invoke('skip_workout_step', { stepStartMs: intervalStartMs }).catch((e) =>
-        showError('Failed to skip the interval', e)
-      );
-    }
-  }, [intervalStartMs]);
+  const { skip, extend, toggleHold, repeat } = useIntervalCommands(progress, interval);
   useRideKeys({
     onStep: intensity.step,
     onStepInterval: offset.step,
-    onSkip: skip,
+    onSkip: () => skip?.(),
+    onExtend: () => extend?.(),
+    onToggleHold: () => toggleHold?.(),
+    onRepeat: () => repeat?.(),
     onToggleErg: () => erg.toggle?.(),
     onTogglePause: togglePause,
   });
@@ -134,7 +132,12 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
               deviation={deviation}
               paused={paused}
             />
-            <IntervalTile interval={interval} ftp={progress.ftp} intensity={progress.intensity} />
+            <IntervalTile
+              interval={interval}
+              ftp={progress.ftp}
+              intensity={progress.intensity}
+              held={progress.held}
+            />
             <TotalTile
               remainingMs={remainingMs(progress.totalMs, progress.elapsedMs)}
               totalMs={progress.totalMs}
@@ -168,10 +171,11 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
           ftp={progress.ftp}
           height={{ base: '48', md: 'auto' }}
           flex={{ md: 1 }}
-          minHeight={{ md: '28' }}
+          minHeight={{ md: '24' }}
           ride={{
             elapsedMs: progress.elapsedMs,
             intensity: progress.intensity,
+            steps: progress.steps,
             skips: recording?.skips ?? [],
             power: recording?.series.power ?? EMPTY,
             heartRate: recording?.series.heartRate ?? EMPTY,
@@ -182,7 +186,10 @@ export const RideScreen = ({ progress, workout, recording }: RideScreenProps) =>
       <RideControls
         offset={offset}
         erg={erg}
-        onSkip={intervalStartMs !== null ? skip : null}
+        hold={{ held: progress.held, toggle: toggleHold }}
+        onExtend={extend}
+        repeat={{ addsMs: progress.repeatMs, onRepeat: repeat }}
+        onSkip={skip}
         intensity={intensity}
       />
     </Flex>

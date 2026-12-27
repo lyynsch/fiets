@@ -126,33 +126,43 @@ Checks (`LIMITATIONS.md`): *A trainer that also advertises the Heart Rate Servic
 5. [ ] **Skip** an interval (or N). The trainer takes the next interval's target, the
        countdowns and the chart's cursor jump there, and the power line has a gap. Skip is
        off in the last interval. After the ride, the summary's time is the time ridden.
-6. [x] Pause and resume with Space. The trainer lets go while paused and takes the target
+6. [ ] In a steady interval press **+30 s** (or X) twice: a minute more is left in the interval
+       and in the total, the chart grows, and the trainer's target stays. **Hold** (or H): it says
+       **Held**, both countdowns stand still while the target and the recording go on. Stop
+       pedalling meanwhile: it pauses, and is still held after. Let it go: the time left counts
+       on. In a ramp, holding keeps the power of that moment, and the ramp goes on after it.
+7. [ ] In an on interval press **Repeat** (or R): the total grows by the time on the button, and
+       after the recovery the interval and its recovery come once more. Do the same in a block
+       outside a repeat: it comes again right after itself. After the ride, the summary's chart
+       and the list below it show each of these (skips, offsets and ERG off too) at the time you
+       did it, and so does the ride in the **Calendar**.
+8. [x] Pause and resume with Space. The trainer lets go while paused and takes the target
        again on resume.
-7. [ ] If the trainer has its own pause/stop button: press it. The ride screen shows the pause
+9. [ ] If the trainer has its own pause/stop button: press it. The ride screen shows the pause
        overlay; resume from the trainer if it can, else from Fiets.
        - does not apply
-8. [x] A free ride block releases the target: flat road, or the lowest resistance level.
-9. [ ] Ride a workout with **Resistance** blocks at 20, 40 and 60 % between steady ones. The
+10. [x] A free ride block releases the target: flat road, or the lowest resistance level.
+11. [ ] Ride a workout with **Resistance** blocks at 20, 40 and 60 % between steady ones. The
        trainer leaves ERG: the power follows your legs and gears, and each level is clearly
        harder than the last. The log says `Resistance 40 % is level ...`. **This interval**
        changes it by 5 % a tap. The next steady block is back in ERG at its target. Note which
        percentage suits a sprint, and whether 100 % is still rideable. A trainer that can't
        hold a resistance says so once and rides the blocks freely.
-10. [ ] In a steady block, press **ERG on** (or E). It says **ERG off**, the trainer holds the
+12. [ ] In a steady block, press **ERG on** (or E). It says **ERG off**, the trainer holds the
        resistance shown and the power follows your legs and gears; the planned power stays on
        the power tile. Change the level with **This interval**. Press it again: ERG is back at
        the target within a few seconds, without a jolt. Turn it off once more and ride into
        the next interval: ERG is on again by itself. Turning it off there starts at the level
        you last used.
-11. [x] Leave the mouse and keyboard alone for longer than the screen's blank timeout (lower
+13. [x] Leave the mouse and keyboard alone for longer than the screen's blank timeout (lower
        it in the system settings first if it's long). The screen stays on while the workout
        runs and while it's paused. After the workout it goes off as usual again.
-12. [ ] Note whether the numbers are readable from the saddle. Make the window lower and
+14. [ ] Note whether the numbers are readable from the saddle. Make the window lower and
        narrower: the ride screen shrinks to fit and never needs scrolling (a phone-narrow
        window may).
-13. [x] Let it finish. The summary shows the ride. Power, cadence, speed, distance and heart rate
+15. [x] Let it finish. The summary shows the ride. Power, cadence, speed, distance and heart rate
        all have values for the whole ride, with no unexpected gaps. It is in the **Calendar**.
-14. [ ] Ride a short one from each imported format (section 10: a `.mrc`, an `.erg` and a FIT
+16. [ ] Ride a short one from each imported format (section 10: a `.mrc`, an `.erg` and a FIT
         file, a few minutes of each is enough; **Ready** shows the targets in watts). The
         trainer holds the watts the file means: an `.erg`'s watts as written (or scaled by
         your FTP over the file's FTP, if it has one), a `.mrc`'s and FIT's percent of your FTP.

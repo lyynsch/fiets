@@ -12,8 +12,9 @@ Everything stays on your device, in the app's data folder (unless you turn on sy
 between your devices, below):
 
 - your profile (name, weight, FTP, display settings),
-- your workouts, planned workouts and completed rides (power, cadence, speed, heart rate, and
-  how hard you said a ride felt),
+- your workouts, planned workouts and completed rides (power, cadence, speed, heart rate, what you
+  changed during the ride, such as an interval skipped or made longer, and how hard you said a ride
+  felt),
 - the Bluetooth devices you last connected, to connect them again at startup.
 
 If you connect intervals.icu, its access token is kept in your operating system's keychain. On

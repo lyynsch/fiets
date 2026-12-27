@@ -10,6 +10,7 @@ use tokio::time::Instant;
 use fiets_ftms::gatt::GattPeripheral;
 use fiets_workout::{
     intensity::Intensity,
+    live_plan::LiveStep,
     plan::WorkoutPlan,
     record::Measurement,
     recorder::RecordingJournal,
@@ -88,6 +89,7 @@ pub struct WorkoutProgress {
     pub phase: Phase,
     /** Where in the workout: the time ridden plus what was skipped. Frozen while paused */
     pub elapsed_ms: u64,
+    /** With what the rider added */
     pub total_ms: u64,
     /** W. None without a power target: a resistance, a free ride, a pause, or the workout ended */
     pub target_power: Option<u16>,
@@ -108,6 +110,12 @@ pub struct WorkoutProgress {
     pub step_offset: i16,
     /** Some while the rider has ERG off in a step with a power target */
     pub erg_off: Option<ErgOff>,
+    /** The current step is held: it goes on until the rider lets it */
+    pub held: bool,
+    /** How much longer repeating the current step now makes the workout; 0 once it has ended */
+    pub repeat_ms: u64,
+    /** The steps as they are now; None while the rider added nothing */
+    pub steps: Option<Arc<[LiveStep]>>,
     /** Paused until the rider pedals (`AutoPause`), not by them */
     pub waits_for_pedalling: bool,
     /** Paused until the rider pedals for the first time: the workout hasn't really started */
@@ -384,6 +392,9 @@ impl From<&WorkoutStatus> for WorkoutProgress {
             intensity: status.intensity,
             step_offset: status.step_offset,
             erg_off: status.erg_off,
+            held: status.held,
+            repeat_ms: millis(status.repeat_length),
+            steps: status.steps.clone(),
             waits_for_pedalling: false,
             waits_to_start: false,
         }
@@ -1124,6 +1135,9 @@ mod tests {
             intensity: Intensity::Offset(10),
             step_offset: 0,
             erg_off: None,
+            held: false,
+            repeat_ms: 0,
+            steps: None,
             waits_for_pedalling: false,
             waits_to_start: false,
         }

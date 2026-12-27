@@ -6,8 +6,15 @@ import { placesInWorkout, Points, Skip } from './liveRecording.models';
 import { applyIntensity } from './ride/ride.models';
 import { SERIES_COLORS } from './seriesColors';
 import { WorkoutBlock } from './workoutBlocks.models';
-import { ProfileShape, profileShapes, zoneColor, tokenVar } from './workoutProfile.models';
-import { Intensity } from './workoutProgress.models';
+import {
+  liveShapes,
+  ProfileShape,
+  profileShapes,
+  shapeOutline,
+  zoneColor,
+  tokenVar,
+} from './workoutProfile.models';
+import { Intensity, LiveStep } from './workoutProgress.models';
 
 /** What the ride screen draws over the workout: the ride so far and where it is now */
 export interface RideOverlay {
@@ -15,6 +22,8 @@ export interface RideOverlay {
   elapsedMs: number;
   /** Applied to every block's power, as the trainer gets it */
   intensity: Intensity;
+  /** The intervals with what the rider added to them; null: as in the blocks */
+  steps: LiveStep[] | null;
   /** Where the ride jumped ahead; its lines break there */
   skips: Skip[];
   /** W over workout time */
@@ -56,7 +65,8 @@ export const WorkoutChart = ({
   ...boxProps
 }: WorkoutChartProps) => {
   const mode = useColorModeValue<'light' | 'dark'>('light', 'dark');
-  const shapes = useMemo(() => profileShapes(blocks), [blocks]);
+  const steps = ride?.steps ?? null;
+  const shapes = useMemo(() => liveShapes(profileShapes(blocks), steps), [blocks, steps]);
   const totalMs = shapes.reduce((sum, shape) => sum + shape.durationMs, 0);
   const intensity = ride?.intensity;
   // Everything below is in the chart's unit, which has this many to FTP.
@@ -209,7 +219,7 @@ export const WorkoutChart = ({
       {heartRate && (
         <Box
           position="relative"
-          minWidth="12"
+          minWidth="14"
           textStyle="xs"
           style={{ color: SERIES_COLORS.heartRate[mode] }}>
           {heartRate.ticks.map((bpm) => (
@@ -219,7 +229,8 @@ export const WorkoutChart = ({
               insetStart={0}
               top={`${(1 - heartRate.toUnit(bpm)) * 100}%`}
               transform="translateY(-50%)"
-              lineHeight="1">
+              lineHeight="1"
+              whiteSpace="nowrap">
               {bpm} bpm
             </Text>
           ))}
@@ -263,6 +274,9 @@ const Shape = ({
 }) => {
   const [x0, x1] = [shape.startMs, shape.startMs + shape.durationMs];
   const [from, to] = [level(shape.from), level(shape.to)];
+  const outline = shapeOutline(shape)
+    .map((point) => `${point.ms},${top - level(point.level)}`)
+    .join(' ');
   const color = shape.free
     ? 'var(--chakra-colors-gray-muted)'
     : tokenVar(zoneColor((shape.from + shape.to) / 2));
@@ -276,7 +290,7 @@ const Shape = ({
   const cadence = shape.cadence === null ? '' : `, ${shape.cadence} rpm`;
   return (
     <polygon
-      points={`${x0},${top} ${x0},${top - from} ${x1},${top - to} ${x1},${top}`}
+      points={`${x0},${top} ${outline} ${x1},${top}`}
       fill={color}
       opacity={dimmed ? 0.35 : 1}
       stroke="var(--chakra-colors-bg-panel)"
