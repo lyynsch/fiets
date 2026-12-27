@@ -309,7 +309,8 @@ or a tap meant for a step that just ran out, may already name the next step, and
 can't be skipped, as that would end the workout. The rider can also add to the plan
 while riding it: more time in a step, a step held until they let it go (time added as it passes,
 so the time left stands still), or a step once more, with the rest of its round when it is in an
-interval block or a repeat group. The runner changes its own copy of the plan, only from the
+interval block or a repeat group. None of these begins within that first second of a step either,
+as the added time can't be taken back. The runner changes its own copy of the plan, only from the
 present moment on, so the place in the workout stays the time ridden plus what was skipped, and
 the recorded times need nothing new; the status lists the steps as they are once they differ from the
 workout's, and the UI lays its shapes out by that list. An offset leaves a target that has power at
