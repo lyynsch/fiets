@@ -62,7 +62,11 @@ pub async fn export_to_path(
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let part = path.with_file_name(format!(".{name}.{}.part", Uuid::new_v4()));
     let result = async {
-        let summary = export(File::create_new(&part)?, format, source).await?;
+        let file = File::create_new(&part)?;
+        let written = file.try_clone()?;
+        let summary = export(file, format, source).await?;
+        // On the disk before it replaces an earlier export.
+        spawn_blocking(move || written.sync_all()).await??;
         fs::rename(&part, path)?;
         Ok(summary)
     }
@@ -77,7 +81,8 @@ pub async fn export_to_path(
 /**
  * Writes the archive to `file`. A workout or recording this Fiets can't read (a newer one's,
  * synced or before a downgrade) is left out and counted; any other failure ends the export.
- * One ride is in memory at a time.
+ * One ride is in memory at a time. `file` may be a pipe (from a phone's file picker), so it is
+ * neither sought in nor synced to the disk.
  */
 pub async fn export(
     file: File,
@@ -139,9 +144,7 @@ pub async fn export(
         .await??;
     }
     spawn_blocking(move || {
-        let mut file = archive.finish()?;
-        file.flush()?;
-        file.sync_all()?;
+        archive.finish()?.flush()?;
         Ok::<_, ExportError>(())
     })
     .await??;
@@ -249,6 +252,53 @@ mod tests {
              1,1,150,225,90.3,,,\r\n\
              6,3,160,225,,,,\r\n"
         );
+    }
+
+    #[tokio::test]
+    async fn csv_has_the_workout_as_ridden_once_the_library_has_not() {
+        let (dir, store) = store();
+        let labels = WorkoutLabels {
+            category: None,
+            tags: vec![],
+        };
+        let entry = store.library.create(&workout(), &labels).await.unwrap();
+        ride(&store, entry.id.0).await;
+        store.library.delete(entry.id).await.unwrap();
+        let path = dir.path().join("export.zip");
+
+        export_to_path(&path, ExportFormatDto::Csv, source(&store))
+            .await
+            .unwrap();
+
+        let files = unzip(&path);
+        let rides = text(&files, "rides.csv");
+        assert!(rides.contains(",\"Sweet <spot>, 2×10\",,,"), "{rides}");
+        let blocks = text(&files, "ride_workout_blocks.csv");
+        assert!(blocks.starts_with("ride_id,position,"), "{blocks}");
+        assert!(blocks.contains(",1,steady,,600,90,,,,,,\r\n"), "{blocks}");
+        let named = |name: &String| name.starts_with("rides/") && name.contains("Sweet-spot-2-10");
+        assert!(files.keys().any(named), "{:?}", files.keys());
+    }
+
+    /** What some of Android's document providers give to write to */
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn it_can_be_written_to_a_pipe() {
+        let (dir, store) = store();
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let read = std::thread::spawn(move || {
+            let mut bytes = vec![];
+            reader.read_to_end(&mut bytes).map(|_| bytes)
+        });
+        let file = File::from(std::os::fd::OwnedFd::from(writer));
+
+        export(file, ExportFormatDto::Json, source(&store))
+            .await
+            .unwrap();
+
+        let path = dir.path().join("export.zip");
+        std::fs::write(&path, read.join().unwrap().unwrap()).unwrap();
+        assert!(unzip(&path).contains_key("rides.json"));
     }
 
     #[tokio::test]

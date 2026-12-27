@@ -15,7 +15,8 @@ use crate::ipc::{
 
 /**
  * A CSV file (RFC 4180): commas, a header, CRLF. Times are ISO 8601 with the computer's
- * offset, durations seconds, an unknown value an empty cell.
+ * offset, durations seconds, an unknown value an empty cell. What someone wrote (a name, a note)
+ * goes through `text`.
  */
 pub struct Table {
     text: String,
@@ -45,7 +46,7 @@ pub fn profile_table(profile: Option<&UserProfile>) -> Table {
     let mut table = Table::new(&["name", "weight_kg", "ftp_w"]);
     if let Some(profile) = profile {
         table.row([
-            profile.name.clone(),
+            text(&profile.name),
             cell(profile.weight_kg),
             cell(profile.ftp),
         ]);
@@ -67,10 +68,10 @@ pub fn workouts_table(workouts: &[ExportedWorkout]) -> Table {
         let workout = &exported.workout;
         table.row([
             workout.id.to_string(),
-            workout.name.clone(),
+            text(&workout.name),
             exported.in_library.to_string(),
             workout.category.map(category).unwrap_or_default().into(),
-            workout.tags.join("; "),
+            text(&workout.tags.join("; ")),
             seconds(workout.duration_ms),
             exported.file.clone(),
         ]);
@@ -80,20 +81,7 @@ pub fn workouts_table(workouts: &[ExportedWorkout]) -> Table {
 
 /** A row per block; the blocks of repeat group 3 are 3.1, 3.2, ... */
 pub fn blocks_table(workouts: &[ExportedWorkout]) -> Table {
-    let mut table = Table::new(&[
-        "workout_id",
-        "position",
-        "type",
-        "repeat",
-        "duration_s",
-        "power_percent_ftp",
-        "power_end_percent_ftp",
-        "cadence_rpm",
-        "resistance_percent",
-        "off_duration_s",
-        "off_power_percent_ftp",
-        "off_cadence_rpm",
-    ]);
+    let mut table = new_blocks_table("workout_id");
     for exported in workouts {
         let id = exported.workout.id;
         add_blocks(&mut table, id, "", &exported.workout.blocks);
@@ -116,11 +104,39 @@ pub fn cues_table(workouts: &[ExportedWorkout]) -> Table {
                 (cue.block + 1).to_string(),
                 seconds(cue.offset_ms),
                 cue.duration_ms.map(seconds).unwrap_or_default(),
-                cue.message.clone(),
+                text(&cue.message),
             ]);
         }
     }
     table
+}
+
+/** The blocks of the workouts as they were ridden, in the columns of `blocks_table` */
+pub fn ridden_blocks_table() -> Table {
+    new_blocks_table("ride_id")
+}
+
+pub fn add_ridden_blocks(table: &mut Table, exported: &ExportedRide) {
+    let id = exported.ride.summary.id;
+    add_blocks(table, id, "", &exported.ridden_workout.blocks);
+}
+
+/** `id`: the column that says whose blocks they are */
+fn new_blocks_table(id: &str) -> Table {
+    Table::new(&[
+        id,
+        "position",
+        "type",
+        "repeat",
+        "duration_s",
+        "power_percent_ftp",
+        "power_end_percent_ftp",
+        "cadence_rpm",
+        "resistance_percent",
+        "off_duration_s",
+        "off_power_percent_ftp",
+        "off_cadence_rpm",
+    ])
 }
 
 pub fn plans_table(plans: &[PlannedWorkoutDto]) -> Table {
@@ -140,8 +156,8 @@ pub fn plans_table(plans: &[PlannedWorkoutDto]) -> Table {
             plan.id.to_string(),
             time(plan.planned_for),
             cell(plan.workout_id),
-            cell(plan.workout_name.as_ref()),
-            cell(plan.note.as_ref()),
+            text(plan.workout_name.as_deref().unwrap_or_default()),
+            text(plan.note.as_deref().unwrap_or_default()),
             time(plan.created_at),
             cell(plan.intervals_event_id),
             rides.join("; "),
@@ -177,19 +193,25 @@ pub fn rides_table() -> Table {
     ])
 }
 
-/** `recorded`: the ride with its recording, None if that isn't here */
+/**
+ * `recorded`: the ride with its recording, None if that isn't here. The workout's name is the
+ * one it was ridden under, as the library's may have changed or be gone since.
+ */
 pub fn add_ride(
     table: &mut Table,
     exported: &ExportedRideSummary,
     recorded: Option<&ExportedRide>,
 ) {
     let ride = &exported.ride;
+    let workout_name = recorded
+        .map(|recorded| recorded.ridden_workout.name.as_str())
+        .or(ride.workout_name.as_deref());
     let stats: Option<&RideStatsDto> = recorded.map(|recorded| &recorded.ride.stats);
     table.row([
         ride.id.to_string(),
         time(ride.started_at),
         time(ride.ended_at),
-        cell(ride.workout_name.as_ref()),
+        text(workout_name.unwrap_or_default()),
         cell(ride.workout_id),
         cell(ride.planned_workout_id),
         end(ride.end).into(),
@@ -372,7 +394,7 @@ pub fn recording_table(recording: &Recording) -> Table {
     table
 }
 
-fn add_blocks(table: &mut Table, workout_id: i64, group: &str, blocks: &[BlockDto]) {
+fn add_blocks(table: &mut Table, id: i64, group: &str, blocks: &[BlockDto]) {
     for (index, block) in blocks.iter().enumerate() {
         let position = format!("{group}{}", index + 1);
         let mut row = BlockRow::default();
@@ -441,7 +463,7 @@ fn add_blocks(table: &mut Table, workout_id: i64, group: &str, blocks: &[BlockDt
             }
         }
         table.row([
-            workout_id.to_string(),
+            id.to_string(),
             position.clone(),
             row.kind.into(),
             row.repeat,
@@ -455,7 +477,7 @@ fn add_blocks(table: &mut Table, workout_id: i64, group: &str, blocks: &[BlockDt
             row.off_cadence,
         ]);
         if let BlockDto::Repeat { blocks, .. } = block {
-            add_blocks(table, workout_id, &format!("{position}."), blocks);
+            add_blocks(table, id, &format!("{position}."), blocks);
         }
     }
 }
@@ -473,6 +495,18 @@ struct BlockRow {
     off_duration: String,
     off_power: String,
     off_cadence: String,
+}
+
+/**
+ * What someone wrote, perhaps the author of a downloaded workout. A spreadsheet would run it as
+ * a formula if it starts like one, so an apostrophe goes before it.
+ */
+fn text(written: &str) -> String {
+    if written.starts_with(['=', '+', '-', '@', '\t', '\r', '\n']) {
+        format!("'{written}")
+    } else {
+        written.to_owned()
+    }
 }
 
 fn quoted(cell: &str) -> String {
@@ -553,6 +587,24 @@ mod tests {
             table.into_text(),
             "name\r\nPlain\r\n\"2×10, \"\"hard\"\"\"\r\n\"two\nlines\"\r\n"
         );
+    }
+
+    #[test]
+    fn text_never_starts_a_formula() {
+        for formula in [
+            "=1+1",
+            "+1",
+            "-5 W steps",
+            "@SUM(A1)",
+            "\t=1",
+            "\r=1",
+            "\n=1",
+        ] {
+            assert_eq!(text(formula), format!("'{formula}"));
+        }
+        for harmless in ["", "Sweet spot", "2×10 = hard", "'quoted'"] {
+            assert_eq!(text(harmless), harmless);
+        }
     }
 
     #[test]

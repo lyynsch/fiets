@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::history::{CompletedWorkoutDetail, CompletedWorkoutSummary};
 use super::library::WorkoutDetail;
 use super::recording::SkipDto;
-use super::workout::{BlockDto, CueDto};
+use super::workout::BlockDto;
 
 /**
  * How the tables of a data export are written (`export_data` takes it). `ExportFormat` in
@@ -61,7 +61,7 @@ pub struct ExportedRide {
     #[serde(flatten)]
     pub ride: CompletedWorkoutDetail,
     pub skips: Vec<SkipDto>,
-    /** The workout as it was when it was ridden */
+    /** The workout as it was when it was ridden, without its cues: a recording doesn't keep them */
     pub ridden_workout: RiddenWorkoutDto,
 }
 
@@ -70,7 +70,6 @@ pub struct ExportedRide {
 pub struct RiddenWorkoutDto {
     pub name: String,
     pub blocks: Vec<BlockDto>,
-    pub cues: Vec<CueDto>,
 }
 
 impl ExportedWorkout {
@@ -99,7 +98,6 @@ impl From<&Workout> for RiddenWorkoutDto {
         RiddenWorkoutDto {
             name: workout.name.clone(),
             blocks: workout.blocks.iter().map(BlockDto::from).collect(),
-            cues: workout.cues.iter().map(CueDto::from).collect(),
         }
     }
 }

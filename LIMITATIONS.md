@@ -98,6 +98,8 @@ change lifts a limitation, remove its entry in the same commit.
   and the profile can't be brought back from it.
 - **A ride recorded on another device is exported without its recording**, which stays on that
   device. Export there to get it.
+- **A ride's workout is exported without its cues.** A recording doesn't keep them; they are only
+  with the workout in the library.
 - **The .zwo files hold less than the tables.** The format has no fixed resistance (written as
   a free ride) and no repeat groups (written out).
 - **Exporting on Android isn't tried.** It writes to the `content://` URI the system's file

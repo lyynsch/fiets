@@ -33,6 +33,7 @@ pub struct Archive {
     rides: Vec<ExportedRideSummary>,
     rides_table: csv::Table,
     events_table: csv::Table,
+    ridden_blocks_table: csv::Table,
 }
 
 impl Archive {
@@ -46,6 +47,7 @@ impl Archive {
             rides: vec![],
             rides_table: csv::rides_table(),
             events_table: csv::ride_events_table(),
+            ridden_blocks_table: csv::ridden_blocks_table(),
         }
     }
 
@@ -103,8 +105,8 @@ impl Archive {
         ride: HistoryEntry,
         recorded: Option<CompletedWorkout>,
     ) -> Result<(), ExportError> {
-        let file = recorded.as_ref().map(|_| {
-            let name = ride.workout_name.as_deref().unwrap_or("Ride");
+        let file = recorded.as_ref().map(|recorded| {
+            let name = &recorded.record.recording.workout.name;
             let day = Local
                 .timestamp_millis_opt(ride.started_at)
                 .single()
@@ -135,6 +137,7 @@ impl Archive {
             csv::add_ride(&mut self.rides_table, &summary, exported.as_ref());
             if let Some(ride) = &exported {
                 csv::add_ride_events(&mut self.events_table, ride);
+                csv::add_ridden_blocks(&mut self.ridden_blocks_table, ride);
             }
         }
         self.rides.push(summary);
@@ -145,10 +148,13 @@ impl Archive {
     pub fn finish(mut self) -> Result<File, ExportError> {
         match self.format {
             ExportFormatDto::Csv => {
-                let rides = std::mem::replace(&mut self.rides_table, csv::Table::new(&[]));
-                let events = std::mem::replace(&mut self.events_table, csv::Table::new(&[]));
+                let take = |table: &mut csv::Table| std::mem::replace(table, csv::Table::new(&[]));
+                let rides = take(&mut self.rides_table);
+                let events = take(&mut self.events_table);
+                let blocks = take(&mut self.ridden_blocks_table);
                 self.add_table("rides", rides)?;
                 self.add_table("ride_events", events)?;
+                self.add_table("ride_workout_blocks", blocks)?;
             }
             _ => {
                 let rides = serde_json::to_string_pretty(&self.rides)?;

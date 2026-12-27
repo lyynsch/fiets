@@ -132,7 +132,8 @@ src-tauri/src/
                    export/ (the data export, Tauri-free: export/export_to_path: a zip with the workouts as
                    .zwo, the rides as FIT and everything as CSV, JSON or XML, a ride in memory at
                    a time, what can't be read left out and counted; archive.rs (the zip, written
-                   without seeking), csv.rs (the tables: a new field needs its column), xml.rs
+                   without seeking), csv.rs (the tables: a new field needs its column, what someone wrote goes
+                   through `text`, so it can't be a formula), xml.rs
                    (JSON as elements), README.txt (in the zip: the files and units)),
                    vault.rs (TokenVault: one secret per VaultEntry (Intervals, CloudSync) in the
                    OS keychain; MemoryVault),

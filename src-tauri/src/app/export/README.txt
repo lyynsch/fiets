@@ -14,7 +14,9 @@ plans      the planned workouts
 rides      every ride's summary; "file" names its files in rides/. A ride recorded on another
            device has none: export on that device to get its recording. In CSV, what happened
            during the rides (pauses, intensity changes, intervals skipped, extended, held or
-           repeated) is in ride_events; "interval" is the interval's number in the workout.
+           repeated) is in ride_events; "interval" is the interval's number in the workout. The
+           blocks as they were ridden, whatever became of the workout in the library since, are
+           in ride_workout_blocks, and "workout_name" is the name it had then.
 
 Units
 
@@ -24,4 +26,6 @@ of FTP (0.9 is 90 %). In a ride's series, tMs counts from the start with pauses,
 without them; power is W, cadence rpm, speed km/h, distance m, heartRate bpm.
 
 CSV: the unit is in the column's name. elapsed_s counts from the start with pauses, workout_s
-without them. An empty cell means the value isn't known.
+without them. An empty cell means the value isn't known. A text (a name, tag, note or cue) that
+starts with =, +, -, @, a tab or a line break has an apostrophe (') before it, so a spreadsheet
+doesn't run it as a formula.
