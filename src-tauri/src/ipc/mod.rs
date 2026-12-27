@@ -7,6 +7,7 @@
 pub mod android;
 pub mod built_in;
 pub mod device;
+pub mod export;
 pub mod history;
 pub mod intervals;
 pub mod library;

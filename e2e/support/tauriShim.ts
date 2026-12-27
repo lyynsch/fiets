@@ -46,6 +46,7 @@ export function installTauriShim(backend: string): void {
         listeners.delete(Number(args.eventId));
         return null;
       case 'plugin:dialog|open':
+      case 'plugin:dialog|save':
         return exposed('__e2eOpenFileDialog')(args);
       case 'plugin:shell|open':
         return exposed('__e2eOpenUrl')(args);

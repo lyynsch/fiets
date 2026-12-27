@@ -5,6 +5,7 @@ mod device_list;
 pub mod emitters;
 pub mod error;
 pub mod events;
+pub mod export;
 pub mod intervals;
 pub mod pending_errors;
 pub mod quit_requests;

@@ -10,6 +10,7 @@ use serde::ser::{Serialize, SerializeStruct, Serializer};
 use thiserror::Error;
 
 use crate::{
+    app::export::ExportError,
     app::intervals::IntervalsServiceError,
     app::sync::SyncServiceError,
     bluetooth::{discovery::DeviceKind, error::BluetoothError},
@@ -70,6 +71,9 @@ pub enum AppError {
     /** Connecting the storage to sync through, or syncing, failed */
     #[error(transparent)]
     Sync(SyncServiceError),
+    /** Writing the data export failed */
+    #[error(transparent)]
+    Export(ExportError),
 }
 
 impl AppError {
@@ -96,6 +100,7 @@ impl AppError {
             AppError::Intervals(_) => "intervals",
             AppError::AnotherAthlete { .. } => "anotherAthlete",
             AppError::Sync(_) => "sync",
+            AppError::Export(_) => "export",
         }
     }
 }
@@ -132,6 +137,16 @@ impl From<SyncServiceError> for AppError {
         match error {
             SyncServiceError::Storage(error) => AppError::Storage(error),
             error => AppError::Sync(error),
+        }
+    }
+}
+
+impl From<ExportError> for AppError {
+    /** A database failure is one, wherever it happened */
+    fn from(error: ExportError) -> Self {
+        match error {
+            ExportError::Storage(error) => AppError::Storage(error),
+            error => AppError::Export(error),
         }
     }
 }
@@ -217,7 +232,8 @@ mod tests {
             | AppError::Storage(_)
             | AppError::Intervals(_)
             | AppError::AnotherAthlete { .. }
-            | AppError::Sync(_) => (),
+            | AppError::Sync(_)
+            | AppError::Export(_) => (),
         };
         vec![
             AppError::BluetoothUnavailable(BluetoothError::NoAdapter),
@@ -241,6 +257,7 @@ mod tests {
                 signed_in: "B".into(),
             },
             AppError::Sync(SyncServiceError::NotConfigured),
+            AppError::Export(ExportError::File(std::io::Error::other("disk full"))),
         ]
     }
 

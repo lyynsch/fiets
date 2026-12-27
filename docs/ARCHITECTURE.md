@@ -415,6 +415,17 @@ snapshot before. Turning sync off forgets the storage and the token and keeps th
 files. cr-sqlite itself isn't used: it needs a nightly toolchain and a native extension per
 platform, looks unmaintained, and its CRRs allow neither UNIQUE keys nor foreign keys.
 
+### Exporting the data
+
+`export_data` writes one zip (`app/export/`): every workout as .zwo and every ride recorded here
+as FIT, for other apps, and everything as CSV, JSON or XML. JSON is the wire types of `ipc/` as
+they are, and XML the same tree as elements, so a new field is in both by itself; the CSV
+columns are written by hand (`app/export/csv.rs`) and need it added. Rides are read, encoded and
+compressed one at a time, off the async threads, so a long history doesn't fill the memory or
+hold up a ride. The zip is written without seeking, for Android's `content://` files; a path is
+written beside its place and moved there once complete. A workout or recording this version
+can't read is left out and counted in the answer.
+
 ## Database
 
 One SQLite file in the app data folder keeps the workout library, the rider's profile, the

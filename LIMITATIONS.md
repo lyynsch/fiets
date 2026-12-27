@@ -91,8 +91,18 @@ change lifts a limitation, remove its entry in the same commit.
 - **A cue's message is cut to 500 characters** when a workout is imported.
 - **Cues are timed to the whole second in the .zwo sent to intervals.icu.** A cue in a repeat
   group goes in the run it falls in.
-- **No export.** The library and the rides can't be exported yet, other than a ride's upload
-  to intervals.icu as a FIT file.
+
+## Data export
+
+- **An export can't be imported as a whole.** Its .zwo files can, one at a time; plans, rides
+  and the profile can't be brought back from it.
+- **A ride recorded on another device is exported without its recording**, which stays on that
+  device. Export there to get it.
+- **The .zwo files hold less than the tables.** The format has no fixed resistance (written as
+  a free ride) and no repeat groups (written out).
+- **Exporting on Android isn't tried.** It writes to the `content://` URI the system's file
+  picker gives. A failed export may leave an incomplete file there; on a computer it is written
+  beside the file first and only then replaces it.
 
 ## Ride history
 

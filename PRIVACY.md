@@ -1,6 +1,6 @@
 # Fiets – Privacy Policy
 
-_Last updated: 8 December 2026_
+_Last updated: 27 December 2026_
 
 Fiets is an app for computers and Android phones that controls smart bike trainers and heart
 rate monitors over Bluetooth. It runs on your device and has no server of its own: the developer receives none
@@ -63,6 +63,12 @@ intervals.icu token: in your operating system's keychain, on Android encrypted w
 key. Turning syncing off deletes that token; the files stay in the storage, and you can delete them
 there yourself (Google Drive: Settings → Manage apps → Fiets → Delete hidden app data; a
 folder: its `Fiets sync` folder).
+
+## Exporting your data
+
+Profile → Data → Export writes everything above (except the devices, tokens and sync files) to a
+zip file where you choose. It isn't encrypted and includes your heart rate and weight, so mind
+where you keep it and who you give it to. Fiets sends it nowhere.
 
 ## No tracking
 

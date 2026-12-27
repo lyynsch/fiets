@@ -1,6 +1,6 @@
 {
   "identifier": "main",
-  "description": "What the main window may use: the app's own commands and events, opening a workout file, and opening a link in the browser",
+  "description": "What the main window may use: the app's own commands and events, opening a workout file, saving the data export, and opening a link in the browser",
   "local": true,
   "windows": [
     "main"
@@ -8,6 +8,7 @@
   "permissions": [
     "core:default",
     "dialog:allow-open",
+    "dialog:allow-save",
     "shell:allow-open"
   ]
 }
