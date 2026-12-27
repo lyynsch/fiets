@@ -56,6 +56,7 @@ use commands::{
         get_discovered_devices, get_reconnect_status, start_device_discovery, stop_device_discovery,
         stop_reconnecting,
     },
+    export::export_data,
     intervals::{
         cancel_connect_intervals, connect_intervals, disconnect_intervals, get_intervals_status,
         sync_intervals, upload_completed_workout,
@@ -365,6 +366,7 @@ pub(crate) fn build_app<R: Runtime>(
             set_perceived_effort,
             delete_completed_workout,
             take_recovered_rides,
+            export_data,
             get_intervals_status,
             connect_intervals,
             cancel_connect_intervals,

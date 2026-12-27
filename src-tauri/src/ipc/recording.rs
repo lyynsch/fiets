@@ -224,7 +224,8 @@ impl IntensityChangeDto {
 }
 
 impl SkipDto {
-    fn all(recording: &Recording) -> Vec<SkipDto> {
+    /** The recording's skips, each with its workout time */
+    pub fn all(recording: &Recording) -> Vec<SkipDto> {
         recording
             .skips
             .iter()

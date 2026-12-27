@@ -6,6 +6,7 @@ import { Page } from '@/layout';
 const TABS = [
   { to: '/profile', label: 'Personal' },
   { to: '/profile/sync', label: 'Sync' },
+  { to: '/profile/data', label: 'Data' },
 ];
 
 /** The profile: a tab per subpage, the subpage's route below them. */

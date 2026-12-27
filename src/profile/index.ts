@@ -1,3 +1,4 @@
+export { DataSettings } from './DataSettings';
 export { PersonalSettings } from './PersonalSettings';
 export { ProfilePage } from './ProfilePage';
 export { SyncSettings } from './SyncSettings';

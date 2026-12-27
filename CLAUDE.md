@@ -129,6 +129,12 @@ src-tauri/src/
                    merge each other device's new files in order, a snapshot over a gap, upload
                    this device's changes, a snapshot every 7 days or 50 files and prune); Tauri-free, tested
                    against MemoryFolder and folders in temp dirs),
+                   export/ (the data export, Tauri-free: export/export_to_path: a zip with the workouts as
+                   .zwo, the rides as FIT and everything as CSV, JSON or XML, a ride in memory at
+                   a time, what can't be read left out and counted; archive.rs (the zip, written
+                   without seeking), csv.rs (the tables: a new field needs its column, what someone wrote goes
+                   through `text`, so it can't be a formula), xml.rs
+                   (JSON as elements), README.txt (in the zip: the files and units)),
                    vault.rs (TokenVault: one secret per VaultEntry (Intervals, CloudSync) in the
                    OS keychain; MemoryVault),
                    pending_errors.rs (PendingAppErrors: the APP_ERRORs held until the
@@ -163,7 +169,8 @@ src-tauri/src/
                    connect/cancel_connect/disconnect_intervals, sync_intervals,
                    upload_completed_workout), sync.rs (get_sync_status, connect_sync (a
                    provider, a folder for `folder`), cancel_connect_sync, disconnect_sync,
-                   sync_now, rename_sync_device, remove_sync_device, keep_sync_profile),
+                   sync_now, rename_sync_device, remove_sync_device, keep_sync_profile), export.rs (export_data: to a path or
+                   Android's content:// URI),
                    device.rs (Bluetooth status, scan, connect, which also
                    sets up the trainer, connect/disconnect the heart rate monitor,
                    get_devices_in_use: both slots' devices, connected or reconnecting,
@@ -191,7 +198,8 @@ src-tauri/src/
                    RideStatsDto and the series as in the live recording),
                    profile.rs (UserProfile with the weight in kg, the date format and the weight unit),
                    intervals.rs (IntervalsStatusDto), sync.rs (SyncStatusDto, SyncProviderDto
-                   (also an argument)); a ride's UploadDto in history.rs and a
+                   (also an argument)), export.rs (ExportFormatDto, ExportSummaryDto, the exported
+                   workouts and rides, over the types above); a ride's UploadDto in history.rs and a
                    plan's intervalsEventId in plan.rs; android.rs: what the Kotlin plugins
                    answer and take
   bluetooth/       BLE discovery/connection (DeviceContext: follow_events, the one task that
@@ -398,7 +406,7 @@ crates/
 src/
   routing.tsx      routes: /calendar (also what / redirects to), /library (+ /new, /:id/edit),
                    /device, /workout (only through Ride, not in the sidebar), /profile
-                   (+ /sync) (children of App.tsx, which shows them in the AppShell)
+                   (+ /sync, /data) (children of App.tsx, which shows them in the AppShell)
   layout/          AppShell (collapsible Sidebar + the page in Chakra's Container: its gutters
                    4/6/8, the same space above and below; a narrow window (a phone) has the
                    BottomNav instead; while a workout runs only /workout, without either;
@@ -480,13 +488,15 @@ src/
                    now, disconnect), RideUpload (a ride's upload: open, upload, try again; in the
                    calendar's ride and the summary), useIntervals (useFollowIntervals in App.tsx:
                    INTERVALS_STATUS into the query cache, a new revision reloads plans and history)
-  profile/         ProfilePage: a tab per subpage (Personal at /profile, Sync at /profile/sync)
+  export/          DataExport (the profile Data tab's card: the format, Export), useExportData (the save
+                   dialog, export_data, a toast with what was written), export.models.ts
+  profile/         ProfilePage: a tab per subpage (Personal at /profile, Sync at /profile/sync, Data at /profile/data)
                    over the subpage's route; PersonalSettings: read-only rows, one field edited at
                    a time and saved alone (name, weight, FTP, date format, weight unit);
                    SyncSettings: the intervals.icu and sync cards; Section; useUserProfile; useDateFormat +
                    formatDate/formatDateTime (profile.models.ts): how every date is written
 e2e/               Playwright tests (*.e2e.ts, playwright.config.ts at the root): library, built-in workouts, plans and the calendar,
-                   profile, sync (through a folder in a temp dir). support/: backend.ts (Backend: a fiets-e2e per test with its own database; invoke
+                   profile, sync (through a folder in a temp dir), data export. support/: backend.ts (Backend: a fiets-e2e per test with its own database; invoke
                    for setting up and checking), tauriShim.ts (window.__TAURI_INTERNALS__ over HTTP to it, events
                    by polling; the file dialog and opening links go to the test), fixtures.ts (test with
                    backend, fileDialog.willPick(file), openedUrls), globalSetup.ts (cargo build of the server);
@@ -538,7 +548,7 @@ use none of the other crates and are the only ones that use `reqwest`.
   `asChild`). Color mode comes from `next-themes` via `src/components/ui/color-mode.tsx`.
 - TanStack Query is `@tanstack/react-query` (v5). The legacy v3 `react-query` package is gone.
 - Permissions live in `src-tauri/capabilities/main.json`: only what the frontend uses (core,
-  opening a file, opening a link). A new plugin call from JS needs its permission there.
+  opening a file, saving one, opening a link). A new plugin call from JS needs its permission there.
 - The CSP (`app.security.csp` in `tauri.conf.json`) applies to the built app only; `tauri dev`
   loads the Vite server without it. Styles need `'unsafe-inline'` (Chakra's emotion adds
   `<style>` tags at runtime), so `style-src` is left out of Tauri's nonce injection

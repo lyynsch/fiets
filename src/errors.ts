@@ -19,7 +19,8 @@ export type AppErrorKind =
   | 'storage'
   | 'intervals'
   | 'anotherAthlete'
-  | 'sync';
+  | 'sync'
+  | 'export';
 
 /** What every backend command rejects with. */
 export interface AppError {

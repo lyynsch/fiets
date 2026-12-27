@@ -45,6 +45,7 @@ in ERG mode, records every ride and keeps your plans in step with
 | 📈 **Ride history and stats** | Distance, average, maximum and normalized power, intensity factor, TSS, work in kJ, heart rate and cadence, with a chart of the ride and what you changed on the way (intervals skipped, extended, held, repeated or offset, the intensity, pauses). After each ride you say how hard it felt (easy, moderate, hard, very hard). |
 | ☁️ **intervals.icu** (optional) | Uploads your rides as FIT activities (with how hard they felt as their RPE) and syncs planned workouts with your intervals.icu calendar in both directions. |
 | 🔄 **Sync between devices** (optional) | Your library, plans and profile the same on all your devices, through your own Google Drive, or a folder that iCloud Drive or Syncthing keeps in step. No Fiets server; edits made offline on two devices merge. Not in a release yet, and Google Drive isn't tried yet (see [`LIMITATIONS.md`](LIMITATIONS.md)). |
+| 📦 **Your data in open formats** | Export everything at once as a zip: the workouts as `.zwo`, the rides as FIT, and all of it (profile, library, plans, rides with their recordings) as CSV, JSON or XML. |
 | 🌗 **Light and dark mode** | Follows the system, or switch it in the sidebar (on a computer). |
 
 Control is **ERG mode**: the trainer must accept power targets. Blocks, or any interval with ERG
@@ -159,6 +160,11 @@ hidden app data folder, or `Fiets sync` in the folder you picked), as one file p
 change and a snapshot now and then. Of a ride only its summary goes; its recording stays on the
 device. The first start after updating from v0.1.0 keeps a copy of the database beside it
 (`fiets.db.v1-backup-<time>`).
+
+To take your data with you, export it under Profile → Data: a zip with the workouts as `.zwo`
+files, the rides as FIT files, and everything as CSV, JSON or XML. The `README.txt` in it explains
+the files and their units. A ride recorded on another device is in it without its recording.
+
 What Fiets stores and sends is described in the [privacy policy](PRIVACY.md).
 
 ## Development and contributing
