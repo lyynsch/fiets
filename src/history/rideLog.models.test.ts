@@ -135,6 +135,15 @@ describe('rideLog', () => {
       [800_000, 'Paused', '1:00'],
     ]);
   });
+
+  it('leaves out the pause the ride was stopped from', () => {
+    const pauses = [
+      { startMs: 800_000, endMs: 860_000, workoutMs: 800_000 },
+      { startMs: 1_860_000, endMs: 1_863_000, workoutMs: 1_800_000 },
+    ];
+
+    expect(log({ workoutMs: 1_800_000, pauses })).toEqual([[800_000, 'Paused', '1:00']]);
+  });
 });
 
 describe('markerRows', () => {

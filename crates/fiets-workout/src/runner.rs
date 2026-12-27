@@ -28,11 +28,12 @@ pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
  */
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 /**
- * How long after a step follows another a skip is ignored. The status names the new step at
- * once, so the second tap of a double tap, or a tap meant for a step that just ran out, may
- * already name the new one, and a skip can't be taken back.
+ * How long after a step follows another a skip, more time, a repeat or a hold is ignored. The
+ * status names the new step at once, so the second tap of a double tap, or a tap meant for a
+ * step that just ran out, may already name the new one, and none of these can be taken back
+ * (a hold leaves the step longer).
  */
-pub const SKIP_GUARD: Duration = Duration::from_secs(1);
+pub const STEP_GUARD: Duration = Duration::from_secs(1);
 const COMMAND_BUFFER: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +54,7 @@ pub enum Command {
     SetIntensity(Intensity),
     /**
      * Goes on with the step after the one that starts at `from`, workout time. Ignored when
-     * another step is being ridden (it ended meanwhile), within `SKIP_GUARD` of the step
+     * another step is being ridden (it ended meanwhile), within `STEP_GUARD` of the step
      * following another, skipped or ridden to its end, and for the last step: a slip must not
      * end the workout. A cue from before the new step isn't shown any more. While paused, the
      * workout stays paused.
@@ -83,7 +84,7 @@ pub enum Command {
     /**
      * Makes the step that starts at `step` longer by `by`, whole ms: its target now stays for
      * that much more, then the step goes on (a ramp from where it was). Ignored when another
-     * step is being ridden.
+     * step is being ridden, and within `STEP_GUARD` of the step following another.
      */
     ExtendStep {
         step: Duration,
@@ -92,7 +93,7 @@ pub enum Command {
     /**
      * Holds the step that starts at `step`: it goes on at its target now, the time left in it
      * standing still, until `held` is false again or the step is skipped. Ignored when another
-     * step is being ridden.
+     * step is being ridden, and `held` true within `STEP_GUARD` of the step following another.
      */
     SetHold {
         step: Duration,
@@ -101,7 +102,7 @@ pub enum Command {
     /**
      * Rides the step that starts at `step` once more, as planned (`LivePlan::repeat`): its run
      * of an interval or repeat group after that run, or itself after itself. Ignored when
-     * another step is being ridden.
+     * another step is being ridden, and within `STEP_GUARD` of the step following another.
      */
     RepeatStep {
         step: Duration,
@@ -499,6 +500,8 @@ async fn run(
         if hold == Hold::RanOut {
             emit_step(StepAction::LetGo);
         }
+        // A tap may have been meant for the step before.
+        let just_began = step_began.is_some_and(|at| at.elapsed() < STEP_GUARD);
         match command {
             Some(Command::Pause) if !clock.is_paused() => {
                 clock.pause();
@@ -517,7 +520,6 @@ async fn run(
                 }
             }
             Some(Command::SkipStep { from }) => {
-                let just_began = step_began.is_some_and(|at| at.elapsed() < SKIP_GUARD);
                 if from == step.start && step.end < live.plan().total() && !just_began {
                     // Or it would grow by what was skipped.
                     if changes.held_to.take().is_some() {
@@ -568,7 +570,7 @@ async fn run(
             }
             Some(Command::ExtendStep { step: at, by }) => {
                 // The step may have run out just now: then it is too late.
-                if at == step.start && now < step.end {
+                if at == step.start && now < step.end && !just_began {
                     let extended = live.add_time(changes.held_to.unwrap_or(whole_ms(now)), by);
                     log::info!(target: LOGGER_TARGET, "Extended by {by:?}: {extended}");
                     if extended {
@@ -577,7 +579,12 @@ async fn run(
                 }
             }
             Some(Command::SetHold { step: at, held }) => {
-                if at == step.start && now < step.end && held != changes.held_to.is_some() {
+                let too_soon = held && just_began;
+                if at == step.start
+                    && now < step.end
+                    && held != changes.held_to.is_some()
+                    && !too_soon
+                {
                     log::info!(target: LOGGER_TARGET, "Held: {held}");
                     changes.held_to = held.then(|| whole_ms(now));
                     emit_step(if held {
@@ -588,7 +595,7 @@ async fn run(
                 }
             }
             Some(Command::RepeatStep { step: at }) => {
-                if at == step.start && now < step.end {
+                if at == step.start && now < step.end && !just_began {
                     let by_ms = millis(live.repeat_length(now));
                     let repeated = live.repeat(now);
                     log::info!(target: LOGGER_TARGET, "Repeated: {repeated}");
@@ -1228,7 +1235,7 @@ mod tests {
             settle().await;
             assert_eq!(handle.status().borrow().segment, Some(1));
 
-            sleep(SKIP_GUARD).await;
+            sleep(STEP_GUARD).await;
             skip(&handle, 30);
             settle().await;
             assert_eq!(handle.status().borrow().segment, Some(2));
@@ -1246,7 +1253,7 @@ mod tests {
             settle().await;
             assert_eq!(handle.status().borrow().segment, Some(1));
 
-            sleep(SKIP_GUARD).await;
+            sleep(STEP_GUARD).await;
             skip(&handle, 30);
             settle().await;
             assert_eq!(handle.status().borrow().segment, Some(2));
@@ -1814,6 +1821,34 @@ mod tests {
                     (secs(60), Target::Free),
                 ]
             );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tap_just_after_a_step_ran_out_does_not_make_the_next_one_longer() {
+        guard(async {
+            let (events, mut received) = mpsc::unbounded_channel();
+            let plan = WorkoutPlan::new(&[steady(30, 1.0), steady(30, 0.5)], 200);
+            let handle = WorkoutHandle::start_observed(plan, RecordingSink::new(), events);
+            let tap_each = || {
+                extend(&handle, 30, 30);
+                repeat(&handle, 30);
+                hold(&handle, 30, true);
+            };
+
+            sleep(Duration::from_millis(30_200)).await;
+            tap_each();
+            settle().await;
+            assert_eq!(actions(&drain(&mut received)), []);
+            assert_eq!(handle.status().borrow().total, secs(60));
+            assert!(!handle.status().borrow().held);
+
+            sleep(STEP_GUARD).await;
+            tap_each();
+            settle().await;
+            assert_eq!(actions(&drain(&mut received)).len(), 3);
+            assert!(handle.status().borrow().held);
         })
         .await;
     }

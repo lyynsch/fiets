@@ -146,9 +146,10 @@ const intensityEntries = ({ intensities }: CompletedWorkoutDetail): RideLogEntry
 const describeIntensity = ({ kind, value }: Intensity): string =>
   kind === 'percent' ? `${value} %` : `${signed(value)} W`;
 
-const pauseEntries = ({ pauses }: CompletedWorkoutDetail): RideLogEntry[] =>
+/** Without the pause the ride was stopped from: Stop is only there while paused */
+const pauseEntries = ({ pauses, workoutMs: riddenMs }: CompletedWorkoutDetail): RideLogEntry[] =>
   pauses.flatMap(({ startMs, endMs, workoutMs }) =>
-    endMs === null || workoutMs < START_MS
+    endMs === null || workoutMs < START_MS || workoutMs >= riddenMs
       ? []
       : [{ workoutMs, title: 'Paused', detail: formatDuration(endMs - startMs) }]
   );
