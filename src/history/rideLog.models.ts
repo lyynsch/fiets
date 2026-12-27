@@ -44,16 +44,23 @@ const intervalEntries = ({
       ? []
       : [
           {
-            workoutMs: changes[0].workoutMs,
+            // Not the interval's first change, which may be one that isn't shown.
+            workoutMs: Math.min(...parts.map((part) => part.workoutMs)),
             title: `Interval ${changes[0].step + 1} of ${stepCount}`,
-            detail: parts.join(', '),
+            detail: parts.map((part) => part.text).join(', '),
           },
         ];
   });
 };
 
+/** One thing the rider did to an interval, and when (first) */
+interface Part {
+  workoutMs: number;
+  text: string;
+}
+
 /** What the rider did to one interval, the same things taken together */
-const describeInterval = (changes: StepChange[], endMs: number): string[] => {
+const describeInterval = (changes: StepChange[], endMs: number): Part[] => {
   const of = <K extends StepAction['kind']>(kind: K) =>
     changes.flatMap(({ workoutMs, action }) =>
       action.kind === kind ? [{ workoutMs, ...(action as Extract<StepAction, { kind: K }>) }] : []
@@ -63,12 +70,16 @@ const describeInterval = (changes: StepChange[], endMs: number): string[] => {
     (changes.slice(from).find(({ action }) => action.kind === kind)?.workoutMs ?? endMs) - startMs;
   const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
 
-  const extendedMs = sum(of('extended').map((action) => action.byMs));
-  const heldMs = sum(
-    changes.map(({ workoutMs, action }, i) =>
-      action.kind === 'held' ? lasted(workoutMs, 'letGo', i) : 0
-    )
-  );
+  /** The things done, if any, as one part from the first of them */
+  const together = <T extends { workoutMs: number }>(
+    done: T[],
+    text: (done: T[]) => string
+  ): Part[] => (done.length > 0 ? [{ workoutMs: done[0].workoutMs, text: text(done) }] : []);
+
+  const holds = changes.flatMap(({ workoutMs, action }, i) => {
+    const heldMs = action.kind === 'held' ? lasted(workoutMs, 'letGo', i) : 0;
+    return heldMs >= MIN_HOLD_MS ? [{ workoutMs, heldMs }] : [];
+  });
   const watts = settled(of('powerOffset').map((a) => ({ workoutMs: a.workoutMs, value: a.watts })));
   const resistance = settled(
     of('resistanceOffset').map((a) => ({ workoutMs: a.workoutMs, value: a.percent }))
@@ -79,39 +90,42 @@ const describeInterval = (changes: StepChange[], endMs: number): string[] => {
     }
     const on = changes.slice(i).some((later) => later.action.kind === 'ergOn');
     const time = on ? ` for ${formatDuration(lasted(workoutMs, 'ergOn', i))}` : '';
-    return [`ERG off at ${action.resistance} %${time}`];
+    return [{ workoutMs, text: `ERG off at ${action.resistance} %${time}` }];
   });
-  const repeats = of('repeated');
-  const skipped = of('skipped');
 
   return [
-    ...(extendedMs > 0 ? [`+${formatDuration(extendedMs)}`] : []),
-    ...(heldMs >= MIN_HOLD_MS ? [`held ${formatDuration(heldMs)}`] : []),
-    ...(watts.length > 0 ? [watts.map((value) => `${signed(value)} W`).join(' → ')] : []),
+    ...together(
+      of('extended'),
+      (extended) => `+${formatDuration(sum(extended.map((action) => action.byMs)))}`
+    ),
+    ...together(holds, (held) => `held ${formatDuration(sum(held.map((hold) => hold.heldMs)))}`),
+    ...together(watts, (offsets) => offsets.map(({ value }) => `${signed(value)} W`).join(' → ')),
     ...ergOff,
-    ...(resistance.length > 0
-      ? [`resistance ${resistance.map((value) => `${signed(value)} %`).join(' → ')}`]
-      : []),
-    ...(repeats.length > 0
-      ? [
-          `repeated${repeats.length > 1 ? ` ${repeats.length}×` : ''} ` +
-            `(+${formatDuration(sum(repeats.map((action) => action.byMs)))})`,
-        ]
-      : []),
-    ...skipped.map((action) => `skipped the last ${formatDuration(action.leftMs)}`),
+    ...together(
+      resistance,
+      (offsets) => `resistance ${offsets.map(({ value }) => `${signed(value)} %`).join(' → ')}`
+    ),
+    ...together(
+      of('repeated'),
+      (repeats) =>
+        `repeated${repeats.length > 1 ? ` ${repeats.length}×` : ''} ` +
+        `(+${formatDuration(sum(repeats.map((action) => action.byMs)))})`
+    ),
+    ...of('skipped').map(({ workoutMs, leftMs }) => ({
+      workoutMs,
+      text: `skipped the last ${formatDuration(leftMs)}`,
+    })),
   ];
 };
 
 /** The offsets ridden, from 0, without those only tapped through; none when it stayed at 0 */
-const settled = (offsets: { workoutMs: number; value: number }[]): number[] => {
-  const ridden = offsets.filter(
-    ({ workoutMs }, i) =>
-      i === offsets.length - 1 || offsets[i + 1].workoutMs - workoutMs >= SETTLE_MS
-  );
-  return ridden
-    .map(({ value }) => value)
-    .filter((value, i, values) => value !== (i === 0 ? 0 : values[i - 1]));
-};
+const settled = <T extends { workoutMs: number; value: number }>(offsets: T[]): T[] =>
+  offsets
+    .filter(
+      ({ workoutMs }, i) =>
+        i === offsets.length - 1 || offsets[i + 1].workoutMs - workoutMs >= SETTLE_MS
+    )
+    .filter(({ value }, i, ridden) => value !== (i === 0 ? 0 : ridden[i - 1].value));
 
 const intensityEntries = ({ intensities }: CompletedWorkoutDetail): RideLogEntry[] => {
   // The first is what the ride started with.

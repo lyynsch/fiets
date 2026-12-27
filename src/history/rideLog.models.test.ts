@@ -72,6 +72,33 @@ describe('rideLog', () => {
     expect(log({ stepChanges: [off, on] })[0][2]).toBe('ERG off at 40 % for 1:20');
   });
 
+  it('shows the resistance back at 0 when ERG went off again at the level found', () => {
+    const stepChanges = [
+      change(700_000, { kind: 'ergOff', resistance: 40 }),
+      change(720_000, { kind: 'resistanceOffset', percent: 5 }),
+      change(760_000, { kind: 'resistanceOffset', percent: 0 }),
+      change(760_000, { kind: 'ergOn' }),
+      change(780_000, { kind: 'ergOff', resistance: 45 }),
+    ];
+
+    expect(log({ stepChanges })[0][2]).toBe(
+      'ERG off at 40 % for 1:00, ERG off at 45 %, resistance +5 % → 0 %'
+    );
+  });
+
+  it('is at the first change shown, not at one left out before it', () => {
+    const skipped = change(1_140_000, { kind: 'skipped', leftMs: 60_000 });
+    const tappedBack = [
+      change(660_000, { kind: 'powerOffset', watts: 5 }),
+      change(662_000, { kind: 'powerOffset', watts: 0 }),
+    ];
+    const slip = [change(660_000, { kind: 'held' }), change(660_300, { kind: 'letGo' })];
+    const entry = [[1_140_000, 'Interval 3 of 8', 'skipped the last 1:00']];
+
+    expect(log({ stepChanges: [...tappedBack, skipped] })).toEqual(entry);
+    expect(log({ stepChanges: [...slip, skipped] })).toEqual(entry);
+  });
+
   it('counts a hold the ride ended in, and leaves out one let go at once', () => {
     const held = change(2_940_000, { kind: 'held' });
 

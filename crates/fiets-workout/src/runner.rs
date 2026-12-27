@@ -245,6 +245,15 @@ struct StepChanges {
     held_to: Option<Duration>,
 }
 
+/** What became of a step's hold as the time went on */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /** Still held, or not held before either */
+    AsItWas,
+    /** The workout can't get longer, so the step isn't held any more and runs out */
+    RanOut,
+}
+
 /**
  * A started workout. There is no idle state: creating a handle starts the runner task, which
  * sets each segment's target on the sink at the segment's start. Dropping the handle aborts it.
@@ -383,6 +392,11 @@ async fn run(
             let _ = events.send(event);
         }
     };
+    // The step that starts at `start`, as it is in `live` now.
+    let step_ref = |live: &LivePlan, start| StepRef {
+        planned: live.planned_index_at(start).unwrap_or_default(),
+        start_ms: millis(start),
+    };
     let ftp = plan.ftp();
     let mut live = LivePlan::new(plan);
     let mut intensity = Intensity::default();
@@ -395,7 +409,12 @@ async fn run(
     let mut last_target = None;
     let end = loop {
         let elapsed = clock.elapsed();
-        changes.hold(&mut live, elapsed);
+        if changes.hold(&mut live, elapsed) == Hold::RanOut {
+            emit(WorkoutEvent::StepChanged {
+                step: step_ref(&live, changes.step),
+                action: StepAction::LetGo,
+            });
+        }
         let plan = live.plan();
         let (Some((index, &segment)), Some(step)) =
             (plan.segment_at(elapsed), plan.step_at(elapsed))
@@ -464,22 +483,22 @@ async fn run(
         };
         // A held step grew since, and a skip goes to its end.
         let now = clock.elapsed();
-        changes.hold(&mut live, now);
+        let hold = changes.hold(&mut live, now);
         let step = match changes.held_to {
             Some(_) => live.plan().step_at(now).unwrap_or(step),
             None => step,
         };
         // As it is before the command, which may add steps after it but none before.
-        let step_ref = StepRef {
-            planned: live.planned_index_at(step.start).unwrap_or_default(),
-            start_ms: millis(step.start),
-        };
+        let changed_step = step_ref(&live, step.start);
         let emit_step = |action| {
             emit(WorkoutEvent::StepChanged {
-                step: step_ref,
+                step: changed_step,
                 action,
             });
         };
+        if hold == Hold::RanOut {
+            emit_step(StepAction::LetGo);
+        }
         match command {
             Some(Command::Pause) if !clock.is_paused() => {
                 clock.pause();
@@ -534,13 +553,17 @@ async fn run(
                 if at == step.start && matches!(segment.target, Target::Power(_)) {
                     log::info!(target: LOGGER_TARGET, "ERG off: {resistance:?} %");
                     let erg_off = resistance.map(|percent| percent.min(MAX_RESISTANCE));
+                    // Each time ERG is off starts without an offset.
+                    if changes.resistance_offset != 0 {
+                        changes.resistance_offset = 0;
+                        emit_step(StepAction::OffsetChanged(StepOffset::Resistance(0)));
+                    }
                     if erg_off != changes.erg_off {
                         emit_step(erg_off.map_or(StepAction::ErgOn, |resistance| {
                             StepAction::ErgOff { resistance }
                         }));
                     }
                     changes.erg_off = erg_off;
-                    changes.resistance_offset = 0;
                 }
             }
             Some(Command::ExtendStep { step: at, by }) => {
@@ -607,11 +630,17 @@ impl StepChanges {
      * Lets a held step grow with the time ridden since it last did, so as much of it is left.
      * By whole ms, as the frontend names a step by its start in ms.
      */
-    fn hold(&mut self, live: &mut LivePlan, elapsed: Duration) {
+    fn hold(&mut self, live: &mut LivePlan, elapsed: Duration) -> Hold {
         let to = whole_ms(elapsed);
-        if let Some(from) = self.held_to.filter(|from| *from < to) {
-            // Refused only when the workout can't get longer: then the step runs out.
-            self.held_to = live.add_time(from, to.saturating_sub(from)).then_some(to);
+        let Some(from) = self.held_to.filter(|from| *from < to) else {
+            return Hold::AsItWas;
+        };
+        if live.add_time(from, to.saturating_sub(from)) {
+            self.held_to = Some(to);
+            Hold::AsItWas
+        } else {
+            self.held_to = None;
+            Hold::RanOut
         }
     }
 
@@ -731,6 +760,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        live_plan::MAX_TOTAL,
         testing::RecordingSink,
         workout_parser::{Block, Cue, Workout},
     };
@@ -1590,7 +1620,7 @@ mod tests {
 
         for _ in 0..1_000 {
             now += Duration::from_nanos(1_234_567);
-            changes.hold(&mut live, now);
+            assert_eq!(changes.hold(&mut live, now), Hold::AsItWas);
             let step = live.plan().step_at(now).unwrap();
             assert_eq!(step.start, Duration::ZERO);
             assert_eq!(step.end, whole_ms(step.end));
@@ -1632,6 +1662,43 @@ mod tests {
             );
         })
         .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_ends_with_an_event_when_the_workout_cannot_get_longer() {
+        // Noticed at a progress, or by a command between two.
+        for command_at in [None, Some(Duration::from_millis(10_050))] {
+            guard(async {
+                let (events, mut received) = mpsc::unbounded_channel();
+                let plan = WorkoutPlan::new(&[steady(30, 1.0), steady(30, 0.5)], 200);
+                let handle = WorkoutHandle::start_observed(plan, RecordingSink::new(), events);
+
+                // Leaves 10 s to hold.
+                extend(&handle, 0, (MAX_TOTAL - secs(70)).as_secs());
+                hold(&handle, 0, true);
+                sleep(secs(9)).await;
+                assert!(handle.status().borrow().held);
+                if let Some(at) = command_at {
+                    sleep(at - secs(9)).await;
+                    set_intensity(&handle, Intensity::Percent(90));
+                    settle().await;
+                } else {
+                    sleep(secs(5)).await;
+                }
+
+                assert!(!handle.status().borrow().held);
+                let by_ms = millis(MAX_TOTAL - secs(70));
+                assert_eq!(
+                    actions(&drain(&mut received)),
+                    [
+                        (0, StepAction::Extended { by_ms }),
+                        (0, StepAction::Held),
+                        (0, StepAction::LetGo),
+                    ]
+                );
+            })
+            .await;
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1782,6 +1849,8 @@ mod tests {
                     (0, StepAction::OffsetChanged(StepOffset::Power(10))),
                     (0, StepAction::ErgOff { resistance: 40 }),
                     (0, StepAction::OffsetChanged(StepOffset::Resistance(5))),
+                    // ERG on takes the offset with it.
+                    (0, StepAction::OffsetChanged(StepOffset::Resistance(0))),
                     (0, StepAction::ErgOn),
                     (0, StepAction::Repeated { by_ms: 60_000 }),
                     (60_000, StepAction::Extended { by_ms: 30_000 }),
