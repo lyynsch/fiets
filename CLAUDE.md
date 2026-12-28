@@ -240,7 +240,7 @@ src-tauri/src/
                    which send_command routes through it) and runs the AutoPause
                    (auto_pause.rs: the workout waits for pedalling (paused 2 s after the first
                    measurement without it), pauses 3 s after it
-                   stops, resumes only its own pauses, a command of its that doesn't show
+                   stops (not in a rest, a step at 0 W: 3 s from its end), resumes only its own pauses, a command of its that doesn't show
                    in the phase within 2 s forgotten; waits_for_pedalling and
                    waits_to_start in the progress)), Recordings<J> (recordings.rs:
                    starts each workout's WorkoutRecorder from its RecorderSetup<J> (the

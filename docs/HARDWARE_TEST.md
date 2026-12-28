@@ -114,7 +114,8 @@ Checks (`LIMITATIONS.md`): *A trainer that also advertises the Heart Rate Servic
        time stands at 0. Pedal: it starts within a second. Stop pedalling: after about 3 s it
        pauses (*Pedal to go on*) and the trainer lets go. Pedal again: it resumes and the
        trainer takes the target. Pause with Space while pedalling: it stays paused until you
-       resume.
+       resume. In a block at 0 W, stop pedalling: it runs on, and pauses about 3 s into the
+       next block if you still don't pedal.
 2. [x] The trainer holds each block's target power (ERG). The resistance changes at each
        block, and the power tile follows the target. Its color: within 5 % is fine, 10 %
        warns, and nothing is judged for 5 s after a target change. Note whether that
