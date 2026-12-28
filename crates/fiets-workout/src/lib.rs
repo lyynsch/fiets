@@ -2,6 +2,7 @@ pub mod erg;
 pub mod fit;
 pub mod fit_workout;
 pub mod intensity;
+pub mod laps;
 pub mod live_plan;
 pub mod plan;
 pub mod recipes;

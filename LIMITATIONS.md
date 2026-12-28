@@ -24,7 +24,10 @@ change lifts a limitation, remove its entry in the same commit.
 - **A resistance is only a free ride outside Fiets.** The .zwo sent to intervals.icu can't say it,
   and a FIT step with a resistance target isn't imported (its unit isn't given). A ride's record
   has a block's resistance in its workout, but not one held with the **ERG** button; its chart
-  shows no target in either.
+  shows no target in either. In a ride's FIT file the resistance is only in the step's name.
+- **A ramp is one step with a power range in a ride's FIT file**, as FIT has no ramps: it doesn't
+  say whether the power went up or down.
+- **A target of 0 W is 1 W in a ride's FIT file**, as FIT can't say 0 W in watts.
 - **Cadence targets are only shown.** The rider sees them; the trainer never gets them.
 - **The auto start and pause can't be switched off or tuned.** A workout waits for pedalling
   (10 rpm, or 10 W without a cadence; it runs for the first 2 s, while a trainer's cadence
@@ -75,8 +78,10 @@ change lifts a limitation, remove its entry in the same commit.
   workout instead).
 - **What was changed during a ride stays in Fiets, on the device that recorded it.** The ride's
   chart and list show the intervals skipped, extended, held, repeated or offset, ERG off, the
-  intensity and the pauses. The FIT file has only the time ridden and its pauses, so intervals.icu
-  doesn't show the rest, and a ride synced from another device has only its summary. Rides from
+  intensity and the pauses. The FIT file has a lap per interval as ridden (a
+  skipped one is shorter, an extended or held one longer, a repeated one there again) and the
+  pauses, but its targets are the planned ones: without the intensity, an interval's offset or ERG
+  off. And a ride synced from another device has only its summary. Rides from
   before this was recorded show their intensity and pauses only. The planned workout isn't drawn
   beside the ride.
 - **Added time can't be taken back.** Skip the rest of the interval instead; a repeat is skipped

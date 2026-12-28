@@ -1,12 +1,16 @@
 //! Writes a finished ride as a FIT activity file, the format training platforms
-//! (intervals.icu) import: a record per second of riding, the pauses as timer events, one lap,
-//! one session (indoor cycling) and the activity.
+//! (intervals.icu) import: the workout's steps with their targets, a record per second of
+//! riding, the pauses as timer events, a lap per step ridden, one session (indoor cycling) and
+//! the activity.
 //!
 //! Only what a FIT reader needs is written: little-endian messages, one local message type per
 //! kind, each defined once before its first data message. Field numbers and enums are the FIT
 //! SDK profile's.
 
+use crate::laps::laps;
+use crate::plan::WorkoutPlan;
 use crate::record::{Recording, TimeSeries, WorkoutRecord};
+use crate::target::Target;
 
 /** A value is used for that long after its point, as the ride stats do */
 const MAX_HOLD_MS: u64 = 3_000;
@@ -18,10 +22,17 @@ const PROTOCOL_VERSION: u8 = 0x10;
 const PROFILE_VERSION: u16 = 2_132;
 /** "development": not a registered manufacturer */
 const MANUFACTURER_DEVELOPMENT: u16 = 255;
+/** The most a FIT `message_index` counts; its upper bits are flags */
+const MAX_MESSAGE_INDEX: u16 = 0x0FFF;
+/** Added to a power target in W; up to and including it, a target is a % of FTP */
+const WATTS_OFFSET: u32 = 1_000;
+/** The bytes of a string field at most, its NUL included */
+const MAX_STRING_SIZE: usize = 255;
 
 mod base {
     pub const ENUM: u8 = 0x00;
     pub const UINT8: u8 = 0x02;
+    pub const STRING: u8 = 0x07;
     pub const UINT16: u8 = 0x84;
     pub const UINT32: u8 = 0x86;
 }
@@ -32,6 +43,8 @@ mod mesg {
     pub const LAP: u16 = 19;
     pub const RECORD: u16 = 20;
     pub const EVENT: u16 = 21;
+    pub const WORKOUT: u16 = 26;
+    pub const WORKOUT_STEP: u16 = 27;
     pub const ACTIVITY: u16 = 34;
 }
 
@@ -50,7 +63,15 @@ mod event_type {
     pub const STOP_ALL: u8 = 4;
 }
 
+/** The FIT `wkt_step_target` enum */
+mod step_target {
+    pub const OPEN: u8 = 2;
+    pub const CADENCE: u8 = 3;
+    pub const POWER: u8 = 4;
+}
+
 const TIMESTAMP: u8 = 253;
+const MESSAGE_INDEX: u8 = 254;
 
 /**
  * The ride as a FIT activity file. Values the devices didn't send are left out of the
@@ -62,17 +83,20 @@ pub fn encode_activity(record: &WorkoutRecord) -> Vec<u8> {
     let mut file = FitWriter::default();
     let at = |ms: u64| start.saturating_add(u32::try_from(ms / 1_000).unwrap_or(u32::MAX));
     let end = at(record.elapsed_ms);
-    let timer_ms = u32::try_from(record.workout_ms()).unwrap_or(u32::MAX);
+    let timer_ms = u32_or_max(record.workout_ms());
+    let plan = WorkoutPlan::new(&record.recording.workout.blocks, record.recording.ftp_w);
 
     file.message(
         LocalType::FileId,
         &[
             Field::enumeration(0, 4), // type: activity
             Field::u16(1, MANUFACTURER_DEVELOPMENT),
-            Field::u16(2, 0), // product
+            Field::u16(2, 0),     // product
             Field::u32(4, start), // time_created
         ],
     );
+
+    write_workout(&mut file, &record.recording.workout.name, &plan);
 
     file.message(LocalType::Event, &timer_event(start, event_type::START));
     for pause in &record.recording.pauses {
@@ -81,7 +105,10 @@ pub fn encode_activity(record: &WorkoutRecord) -> Vec<u8> {
             &timer_event(at(pause.start_ms), event_type::STOP_ALL),
         );
         if let Some(end_ms) = pause.end_ms {
-            file.message(LocalType::Event, &timer_event(at(end_ms), event_type::START));
+            file.message(
+                LocalType::Event,
+                &timer_event(at(end_ms), event_type::START),
+            );
         }
     }
 
@@ -116,19 +143,35 @@ pub fn encode_activity(record: &WorkoutRecord) -> Vec<u8> {
     }
 
     file.message(LocalType::Event, &timer_event(end, event_type::STOP_ALL));
-    let elapsed_ms = u32::try_from(record.elapsed_ms).unwrap_or(u32::MAX);
-    file.message(
-        LocalType::Lap,
-        &[
-            Field::u32(TIMESTAMP, end),
+    let laps = laps(record, &plan);
+    for (index, lap) in laps.iter().enumerate() {
+        let ridden = |t_ms| record.recording.workout_ms(t_ms);
+        let distance = |t_ms| latest(&samples.distance_cm, t_ms).unwrap_or(0);
+        let mut fields = vec![
+            Field::u32(TIMESTAMP, at(lap.end_ms)),
             Field::enumeration(0, event::LAP),
             Field::enumeration(1, event_type::STOP),
-            Field::u32(2, start),      // start_time
-            Field::u32(7, elapsed_ms), // total_elapsed_time, s * 1000
-            Field::u32(8, timer_ms),   // total_timer_time, s * 1000
-            Field::u32(9, samples.total_distance_cm()),
-        ],
-    );
+            Field::u32(2, at(lap.start_ms)), // start_time
+            // total_elapsed_time and total_timer_time, s * 1000
+            Field::u32(7, u32_or_max(lap.end_ms.saturating_sub(lap.start_ms))),
+            Field::u32(
+                8,
+                u32_or_max(ridden(lap.end_ms).saturating_sub(ridden(lap.start_ms))),
+            ),
+            Field::u32(
+                9,
+                distance(lap.end_ms).saturating_sub(distance(lap.start_ms)),
+            ),
+        ];
+        if let Some(index) = message_index(index) {
+            fields.push(Field::u16(MESSAGE_INDEX, index));
+        }
+        if let Some(step) = lap.step.and_then(message_index) {
+            fields.push(Field::u16(71, step)); // wkt_step_index
+        }
+        file.message(LocalType::Lap, &fields);
+    }
+    let elapsed_ms = u32_or_max(record.elapsed_ms);
     file.message(
         LocalType::Session,
         &[
@@ -142,7 +185,7 @@ pub fn encode_activity(record: &WorkoutRecord) -> Vec<u8> {
             Field::u32(8, timer_ms),
             Field::u32(9, samples.total_distance_cm()),
             Field::u16(25, 0), // first_lap_index
-            Field::u16(26, 1), // num_laps
+            Field::u16(26, u16::try_from(laps.len()).unwrap_or(u16::MAX)), // num_laps
         ],
     );
     file.message(
@@ -158,6 +201,93 @@ pub fn encode_activity(record: &WorkoutRecord) -> Vec<u8> {
     );
 
     file.finish()
+}
+
+/**
+ * The workout as planned, a step for each step of the plan, repeats written out, so a lap can
+ * name the one it was. Nothing for a workout without steps.
+ */
+fn write_workout(file: &mut FitWriter, name: &str, plan: &WorkoutPlan) {
+    let steps: Vec<(u16, Vec<Field>)> = (0..plan.step_count())
+        .map_while(|index| Some((message_index(index)?, step_fields(plan, index)?)))
+        .collect();
+    let Ok(count @ 1..) = u16::try_from(steps.len()) else {
+        return;
+    };
+    file.message(
+        LocalType::Workout,
+        &[
+            Field::enumeration(4, 2), // sport: cycling
+            Field::u16(6, count),     // num_valid_steps
+            Field::string(8, name),   // wkt_name
+        ],
+    );
+    for (index, mut fields) in steps {
+        fields.push(Field::u16(MESSAGE_INDEX, index));
+        file.message(LocalType::WorkoutStep, &fields);
+    }
+}
+
+/**
+ * A step's duration and targets. FIT has no ramp: it is the range of its powers. Nor does it
+ * say what a resistance is in, so that is the step's name and its target is open. 0 W can't be
+ * said in W either (1000 is 1000 % of FTP), so it is written as 1 W, which keeps a ramp's range
+ * in one unit.
+ */
+fn step_fields(plan: &WorkoutPlan, index: usize) -> Option<Vec<Field>> {
+    let step = plan.step(index)?;
+    let segments = plan.segments_of(index);
+    let first = segments.first()?;
+    let powers = segments.iter().filter_map(|segment| match segment.target {
+        Target::Power(watts) => Some(u32::from(watts.max(1)) + WATTS_OFFSET),
+        Target::Resistance(_) | Target::Free => None,
+    });
+    let power = powers.clone().min().zip(powers.max());
+    let cadence = first.cadence.map(u32::from);
+
+    let mut fields = vec![
+        Field::enumeration(1, 0), // duration_type: time
+        Field::u32(
+            2, // duration_value, ms
+            u32::try_from(step.end.saturating_sub(step.start).as_millis()).unwrap_or(u32::MAX),
+        ),
+    ];
+    if let Target::Resistance(percent) = first.target {
+        fields.push(Field::string(0, &format!("Resistance {percent} %"))); // wkt_step_name
+    }
+    // target_type, target_value (0: the custom range), the custom range's low and high
+    let target = |[kind, value, low, high]: [u8; 4], target: u8, range: (u32, u32)| {
+        [
+            Field::enumeration(kind, target),
+            Field::u32(value, 0),
+            Field::u32(low, range.0),
+            Field::u32(high, range.1),
+        ]
+    };
+    const PRIMARY: [u8; 4] = [3, 4, 5, 6];
+    const SECONDARY: [u8; 4] = [19, 20, 21, 22];
+    match (power, cadence) {
+        (Some(watts), cadence) => {
+            fields.extend(target(PRIMARY, step_target::POWER, watts));
+            if let Some(rpm) = cadence {
+                fields.extend(target(SECONDARY, step_target::CADENCE, (rpm, rpm)));
+            }
+        }
+        (None, Some(rpm)) => fields.extend(target(PRIMARY, step_target::CADENCE, (rpm, rpm))),
+        (None, None) => fields.push(Field::enumeration(3, step_target::OPEN)),
+    }
+    Some(fields)
+}
+
+/** `index` as a FIT `message_index`, None for one it can't count to */
+fn message_index(index: usize) -> Option<u16> {
+    u16::try_from(index)
+        .ok()
+        .filter(|&index| index <= MAX_MESSAGE_INDEX)
+}
+
+fn u32_or_max(value: u64) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
 }
 
 fn timer_event(timestamp: u32, kind: u8) -> [Field; 3] {
@@ -226,8 +356,7 @@ impl<'a> Samples<'a> {
     fn at(&self, t_ms: u64) -> Sample {
         let series = &self.recording.series;
         Sample {
-            power: held(&series.power_w, t_ms)
-                .and_then(|&watts| u16::try_from(watts.max(0)).ok()),
+            power: held(&series.power_w, t_ms).and_then(|&watts| u16::try_from(watts.max(0)).ok()),
             cadence: held(&series.cadence_rpm, t_ms).and_then(|&rpm| round_to_u8(rpm)),
             heart_rate: held(&series.heart_rate_bpm, t_ms)
                 .and_then(|bpm| bpm.and_then(|bpm| u8::try_from(bpm).ok())),
@@ -280,6 +409,8 @@ enum LocalType {
     Lap = 3,
     Session = 4,
     Activity = 5,
+    Workout = 6,
+    WorkoutStep = 7,
 }
 
 impl LocalType {
@@ -291,56 +422,60 @@ impl LocalType {
             LocalType::Lap => mesg::LAP,
             LocalType::Session => mesg::SESSION,
             LocalType::Activity => mesg::ACTIVITY,
+            LocalType::Workout => mesg::WORKOUT,
+            LocalType::WorkoutStep => mesg::WORKOUT_STEP,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Field {
     number: u8,
     base_type: u8,
-    value: u32,
+    /** Little-endian, at most 255 */
+    bytes: Vec<u8>,
 }
 
 impl Field {
     fn enumeration(number: u8, value: u8) -> Field {
-        Field {
-            number,
-            base_type: base::ENUM,
-            value: u32::from(value),
-        }
+        Field::new(number, base::ENUM, &[value])
     }
 
     fn u8(number: u8, value: u8) -> Field {
-        Field {
-            number,
-            base_type: base::UINT8,
-            value: u32::from(value),
-        }
+        Field::new(number, base::UINT8, &[value])
     }
 
     fn u16(number: u8, value: u16) -> Field {
-        Field {
-            number,
-            base_type: base::UINT16,
-            value: u32::from(value),
-        }
+        Field::new(number, base::UINT16, &value.to_le_bytes())
     }
 
     fn u32(number: u8, value: u32) -> Field {
+        Field::new(number, base::UINT32, &value.to_le_bytes())
+    }
+
+    /** `text` up to the last character that fits, and a NUL */
+    fn string(number: u8, text: &str) -> Field {
+        let mut bytes = Vec::new();
+        for c in text.chars().filter(|&c| c != '\0') {
+            if bytes.len() + c.len_utf8() >= MAX_STRING_SIZE {
+                break;
+            }
+            bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+        bytes.push(0);
+        Field::new(number, base::STRING, &bytes)
+    }
+
+    fn new(number: u8, base_type: u8, bytes: &[u8]) -> Field {
         Field {
             number,
-            base_type: base::UINT32,
-            value,
+            base_type,
+            bytes: bytes.to_vec(),
         }
     }
 
-    fn size(self) -> u8 {
-        match self.base_type {
-            base::UINT16 => 2,
-            base::UINT32 => 4,
-            _ => 1,
-        }
+    fn size(&self) -> u8 {
+        u8::try_from(self.bytes.len()).unwrap_or(u8::MAX)
     }
 }
 
@@ -351,8 +486,8 @@ impl Field {
 #[derive(Default)]
 struct FitWriter {
     data: Vec<u8>,
-    /** The field numbers and types each local type was last defined with */
-    defined: [Option<Vec<(u8, u8)>>; 6],
+    /** The field numbers, sizes and types each local type was last defined with */
+    defined: [Option<Vec<(u8, u8, u8)>>; 8],
 }
 
 impl FitWriter {
@@ -361,7 +496,10 @@ impl FitWriter {
     }
 
     fn message(&mut self, local: LocalType, fields: &[Field]) {
-        let layout: Vec<(u8, u8)> = fields.iter().map(|f| (f.number, f.base_type)).collect();
+        let layout: Vec<(u8, u8, u8)> = fields
+            .iter()
+            .map(|f| (f.number, f.size(), f.base_type))
+            .collect();
         let slot = local as usize;
         if self.defined.get(slot).and_then(Option::as_ref) != Some(&layout) {
             self.define(local, fields);
@@ -371,9 +509,7 @@ impl FitWriter {
         }
         self.data.push(local as u8);
         for field in fields {
-            let bytes = field.value.to_le_bytes();
-            self.data
-                .extend_from_slice(bytes.get(..usize::from(field.size())).unwrap_or(&bytes));
+            self.data.extend_from_slice(&field.bytes);
         }
     }
 
@@ -426,6 +562,8 @@ pub(crate) fn crc(bytes: &[u8]) -> u16 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use fitparser::profile::MesgNum;
     use fitparser::{FitDataRecord, Value};
 
@@ -434,7 +572,7 @@ mod tests {
         Measurement, RecordBuilder, RecordEnd, RecordingEvent, RecordingStart, TrainerMeasurement,
     };
     use crate::runner::WorkoutEvent;
-    use crate::workout_parser::Workout;
+    use crate::workout_parser::{Block, Workout};
 
     /** 2026-11-01T10:00:00Z */
     const STARTED_AT: i64 = 1_793_527_200_000;
@@ -443,7 +581,12 @@ mod tests {
     fn a_ride_is_a_valid_activity_with_a_record_per_second() {
         let record = ride(|builder| {
             for second in 0..=10 {
-                trainer(builder, second * 1_000, 200 + second as i16, second as u32 * 8);
+                trainer(
+                    builder,
+                    second * 1_000,
+                    200 + second as i16,
+                    second as u32 * 8,
+                );
                 heart_rate(builder, second * 1_000, Some(120));
             }
         });
@@ -516,6 +659,132 @@ mod tests {
     }
 
     #[test]
+    fn the_workouts_steps_have_their_targets() {
+        let blocks = vec![
+            Block::Ramp {
+                duration_ms: 60_000,
+                power_low: 0.6,
+                power_high: 0.4,
+                cadence: None,
+            },
+            Block::SteadyState {
+                duration_ms: 30_000,
+                power: 1.0,
+                cadence: Some(95),
+            },
+            Block::Resistance {
+                duration_ms: 20_000,
+                percent: 40,
+                cadence: None,
+            },
+            Block::FreeRide {
+                duration_ms: 10_000,
+                cadence: Some(80),
+            },
+        ];
+        let name = "é".repeat(200);
+        let record = ride_of(&name, blocks, |builder| trainer(builder, 5_000, 150, 0));
+
+        let messages = fitparser::from_bytes(&encode_activity(&record)).unwrap();
+
+        let workout = of_kind(&messages, MesgNum::Workout)[0];
+        assert_eq!(field(workout, "num_valid_steps"), Some(Value::UInt16(4)));
+        assert_eq!(
+            field(workout, "wkt_name"),
+            Some(Value::String("é".repeat(127))),
+            "cut at a whole character"
+        );
+        // The raw fields: fitparser names a target's after its type.
+        let plan = WorkoutPlan::new(&record.recording.workout.blocks, 250);
+        let steps: Vec<HashMap<u8, u32>> = (0..4)
+            .map(|index| {
+                let fields = step_fields(&plan, index).unwrap();
+                fields.iter().map(|f| (f.number, number(f))).collect()
+            })
+            .collect();
+        let range =
+            |step: usize, low: u8, high: u8| (steps[step].get(&low), steps[step].get(&high));
+        assert_eq!(steps.len(), 4);
+        assert_eq!(steps[0][&2], 60_000);
+        assert_eq!(steps[0][&3], u32::from(step_target::POWER));
+        assert_eq!(range(0, 5, 6), (Some(&1_100), Some(&1_150)));
+        assert_eq!(range(1, 5, 6), (Some(&1_250), Some(&1_250)));
+        assert_eq!(steps[1][&19], u32::from(step_target::CADENCE));
+        assert_eq!(range(1, 21, 22), (Some(&95), Some(&95)));
+        assert_eq!(steps[2][&3], u32::from(step_target::OPEN));
+        assert_eq!(steps[3][&3], u32::from(step_target::CADENCE));
+        assert_eq!(range(3, 5, 6), (Some(&80), Some(&80)));
+        assert_eq!(
+            field(of_kind(&messages, MesgNum::WorkoutStep)[2], "wkt_step_name"),
+            Some(Value::String("Resistance 40 %".into()))
+        );
+    }
+
+    #[test]
+    fn a_target_of_0_w_is_not_a_percentage_of_ftp() {
+        let blocks = [
+            Block::SteadyState {
+                duration_ms: 30_000,
+                power: 0.0,
+                cadence: None,
+            },
+            Block::Ramp {
+                duration_ms: 60_000,
+                power_low: 0.6,
+                power_high: 0.0,
+                cadence: None,
+            },
+        ];
+        let plan = WorkoutPlan::new(&blocks, 250);
+        let range = |index| {
+            let fields = step_fields(&plan, index).unwrap();
+            [5, 6].map(|n| fields.iter().find(|f| f.number == n).map(number))
+        };
+
+        assert_eq!(range(0), [Some(1_001), Some(1_001)]);
+        assert_eq!(range(1), [Some(1_001), Some(1_150)]);
+    }
+
+    #[test]
+    fn each_step_ridden_is_a_lap_that_names_it() {
+        let steady = |seconds: u64| Block::SteadyState {
+            duration_ms: seconds * 1_000,
+            power: 0.8,
+            cadence: None,
+        };
+        let record = ride_of("W", vec![steady(10), steady(20), steady(30)], |builder| {
+            for second in 0..=20 {
+                trainer(builder, second * 1_000, 200, second as u32 * 10);
+                match second {
+                    4 => builder.apply(4_000, &RecordingEvent::Workout(WorkoutEvent::Paused)),
+                    6 => builder.apply(6_000, &RecordingEvent::Workout(WorkoutEvent::Resumed)),
+                    // 3 s into the second step
+                    15 => builder.apply(
+                        15_000,
+                        &RecordingEvent::Workout(WorkoutEvent::Skipped { to_ms: 30_000 }),
+                    ),
+                    _ => {}
+                }
+            }
+        });
+
+        let messages = fitparser::from_bytes(&encode_activity(&record)).unwrap();
+
+        let laps = of_kind(&messages, MesgNum::Lap);
+        let of_laps = |name| -> Vec<_> { laps.iter().map(|lap| field(lap, name)).collect() };
+        let floats = |values: [f64; 3]| values.map(|value| Some(Value::Float64(value)));
+        let indexes = [0, 1, 2].map(|index| Some(Value::SInt64(index)));
+        assert_eq!(of_laps("message_index"), indexes);
+        assert_eq!(of_laps("wkt_step_index"), indexes);
+        assert_eq!(of_laps("total_elapsed_time"), floats([12.0, 3.0, 5.0]));
+        assert_eq!(of_laps("total_timer_time"), floats([10.0, 3.0, 5.0]));
+        assert_eq!(of_laps("total_distance"), floats([120.0, 30.0, 50.0]));
+        assert_eq!(of_laps("start_time")[1], of_laps("timestamp")[0]);
+        let session = of_kind(&messages, MesgNum::Session)[0];
+        assert_eq!(field(session, "num_laps"), Some(Value::UInt16(3)));
+    }
+
+    #[test]
     fn the_crc_is_the_fit_one() {
         // The FIT SDK's example: the CRC of a header without its CRC
         assert_eq!(crc(b""), 0);
@@ -526,10 +795,18 @@ mod tests {
     }
 
     fn ride(events: impl FnOnce(&mut RecordBuilder)) -> WorkoutRecord {
+        ride_of("W", vec![], events)
+    }
+
+    fn ride_of(
+        name: &str,
+        blocks: Vec<Block>,
+        events: impl FnOnce(&mut RecordBuilder),
+    ) -> WorkoutRecord {
         let mut builder = RecordBuilder::new(RecordingStart {
             workout: Workout {
-                name: "W".into(),
-                blocks: vec![],
+                name: name.into(),
+                blocks,
                 cues: vec![],
             },
             ftp_w: 250,
@@ -557,6 +834,11 @@ mod tests {
             t_ms,
             &RecordingEvent::Measurement(Measurement::HeartRate(bpm)),
         );
+    }
+
+    fn number(field: &Field) -> u32 {
+        let bytes = field.bytes.iter().take(4).rev();
+        bytes.fold(0, |value, &byte| (value << 8) | u32::from(byte))
     }
 
     fn of_kind(messages: &[FitDataRecord], kind: MesgNum) -> Vec<&FitDataRecord> {

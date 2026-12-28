@@ -3,7 +3,7 @@ Your Fiets data
 workouts/  every workout as a Zwift workout file (.zwo), which Fiets and most training apps
            read. The format has no fixed resistance: such a block is a free ride there.
 rides/     every ride recorded on this device as a FIT activity file (.fit), which most
-           training sites read, and beside it the whole recording in the format you picked.
+           training sites read, with a lap for each interval, and beside it the whole recording in the format you picked.
 
 The other files hold everything in the format you picked:
 

@@ -235,6 +235,8 @@ are the first real check of it.
 2. [x] Upload it to intervals.icu (section 9), or export the FIT file and open it in Golden
        Cheetah. Note the same numbers there. Differences of a few percent can come from how
        each tool fills gaps (see the entry). Larger ones are a bug.
+3. [ ] In a ride with an interval skipped, one extended and one repeated, the uploaded activity
+       (or the FIT file in Golden Cheetah) has a lap per interval, each as long as it was ridden.
 
 ## 9. intervals.icu
 

@@ -157,6 +157,16 @@ impl WorkoutPlan {
         Some(Step { start, end })
     }
 
+    /** The segments of the step at `index`: one, or a ramp's */
+    pub(crate) fn segments_of(&self, index: usize) -> &[Segment] {
+        let Some(step) = self.step(index) else {
+            return &[];
+        };
+        let from = self.segments.partition_point(|s| s.start < step.start);
+        let to = self.segments.partition_point(|s| s.start < step.end);
+        self.segments.get(from..to).unwrap_or_default()
+    }
+
     pub fn step_count(&self) -> usize {
         self.steps.len()
     }

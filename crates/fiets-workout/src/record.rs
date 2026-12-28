@@ -194,6 +194,22 @@ impl Recording {
     }
 
     /**
+     * When `workout_ms` of the workout had been ridden, the start of a pause that began then:
+     * the inverse of `workout_ms`.
+     */
+    pub fn t_ms_at(&self, workout_ms: u64) -> u64 {
+        let mut t_ms = workout_ms;
+        for pause in &self.pauses {
+            if t_ms <= pause.start_ms {
+                break;
+            }
+            let end_ms = pause.end_ms.unwrap_or(pause.start_ms);
+            t_ms = t_ms.saturating_add(end_ms.saturating_sub(pause.start_ms));
+        }
+        t_ms
+    }
+
+    /**
      * How long the workout was paused before `t_ms`, an open pause counting until then.
      */
     pub fn paused_ms_until(&self, t_ms: u64) -> u64 {
