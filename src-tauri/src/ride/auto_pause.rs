@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use fiets_workout::record::{Measurement, TrainerMeasurement};
-use fiets_workout::runner::{Command, Phase};
+use fiets_workout::runner::{Command, Phase, WorkoutStatus};
+use fiets_workout::target::Target;
 use tokio::time::Instant;
 
 /**
@@ -31,7 +32,8 @@ pub const START_GRACE: Duration = Duration::from_secs(2);
  * Starts the workout once the rider pedals and pauses it while they don't, from the trainer's
  * measurements. The workout starts running; without pedalling for `START_GRACE` from the first
  * measurement, it pauses until they start. Later, it pauses after `STOPPED_AFTER` without pedalling and resumes as
- * soon as they pedal again.
+ * soon as they pedal again. In a rest (`is_rest`) it doesn't pause: the rider may stop there, and
+ * has `STOPPED_AFTER` from its end to pedal again. The start still waits for pedalling.
  *
  * Only its own pauses are resumed: a pause of the rider's (in the app or on the trainer, which
  * `on_rider_command` hears of) stays until they resume, also one that came together with one of
@@ -58,6 +60,8 @@ pub struct AutoPause {
     first_measurement: Option<Instant>,
     /** The last measurement with pedalling since the workout last ran again */
     last_pedalling: Option<Instant>,
+    /** The workout is in a rest, where not pedalling is part of it */
+    resting: bool,
 }
 
 impl Default for AutoPause {
@@ -70,6 +74,7 @@ impl Default for AutoPause {
             waiting_to_start: true,
             first_measurement: None,
             last_pedalling: None,
+            resting: false,
         }
     }
 }
@@ -98,6 +103,17 @@ impl AutoPause {
             _ => {}
         }
         self.phase = phase;
+    }
+
+    /**
+     * Takes in whether the workout is in a rest at `now`.
+     */
+    pub fn on_rest(&mut self, resting: bool, now: Instant) {
+        if self.resting && !resting && self.last_pedalling.is_some() {
+            // Not pedalling counts from the rest's end.
+            self.last_pedalling = Some(now);
+        }
+        self.resting = resting;
     }
 
     /**
@@ -187,7 +203,7 @@ impl AutoPause {
 
     fn stopped_pedalling(&self, now: Instant) -> bool {
         match self.last_pedalling {
-            Some(last) => now.saturating_duration_since(last) >= STOPPED_AFTER,
+            Some(last) => !self.resting && now.saturating_duration_since(last) >= STOPPED_AFTER,
             None => {
                 self.waiting_to_start
                     && self
@@ -195,6 +211,17 @@ impl AutoPause {
                         .is_some_and(|first| now.saturating_duration_since(first) >= START_GRACE)
             }
         }
+    }
+}
+
+/**
+ * Whether the workout asks for no power now: a step at 0 W, also one ridden with ERG off. A free
+ * ride is none, as the rider rides there.
+ */
+pub fn is_rest(status: &WorkoutStatus) -> bool {
+    match status.erg_off {
+        Some(erg_off) => erg_off.planned_power == 0,
+        None => status.target == Some(Target::Power(0)),
     }
 }
 
@@ -250,7 +277,10 @@ mod tests {
         // Trainers send 0 rpm until they have timed two crank turns.
         assert_eq!(auto.on_measurement(&cadence(0.0), now), None);
         assert_eq!(auto.on_measurement(&cadence(0.0), now + SECOND), None);
-        assert_eq!(auto.on_measurement(&cadence(90.0), now + 3 * SECOND / 2), None);
+        assert_eq!(
+            auto.on_measurement(&cadence(90.0), now + 3 * SECOND / 2),
+            None
+        );
         assert_eq!(auto.on_measurement(&cadence(90.0), now + START_GRACE), None);
         assert!(!auto.waits_for_pedalling());
     }
@@ -293,6 +323,49 @@ mod tests {
             auto.on_measurement(&cadence(0.0), now + 10 * SECOND + STOPPED_AFTER),
             Some(Command::Pause)
         );
+    }
+
+    #[test]
+    fn a_rest_without_pedalling_runs_on_and_the_time_to_pedal_counts_from_its_end() {
+        let mut auto = AutoPause::default();
+        let now = Instant::now();
+        auto.on_measurement(&cadence(90.0), now);
+        auto.on_rest(true, now + SECOND);
+
+        assert_eq!(auto.on_measurement(&cadence(0.0), now + 2 * SECOND), None);
+        assert_eq!(auto.on_measurement(&cadence(0.0), now + 60 * SECOND), None);
+
+        let end = now + 61 * SECOND;
+        auto.on_rest(false, end);
+        assert_eq!(auto.on_measurement(&cadence(0.0), end + 2 * SECOND), None);
+        assert_eq!(
+            auto.on_measurement(&cadence(0.0), end + STOPPED_AFTER),
+            Some(Command::Pause)
+        );
+    }
+
+    #[test]
+    fn a_workout_that_begins_with_a_rest_still_waits_for_the_start() {
+        let mut auto = AutoPause::default();
+        auto.on_rest(true, Instant::now());
+        let now = not_pedalling_since_the_start(&mut auto, &cadence(0.0));
+
+        assert_eq!(
+            auto.on_measurement(&cadence(0.0), now),
+            Some(Command::Pause)
+        );
+    }
+
+    #[test]
+    fn a_rests_end_doesnt_pause_a_rider_who_resumed_without_pedalling() {
+        let mut auto = AutoPause::default();
+        let now = Instant::now();
+        auto.on_measurement(&cadence(90.0), now);
+        auto.on_rider_command(&Command::Resume, now);
+        auto.on_rest(true, now);
+        auto.on_rest(false, now + 10 * SECOND);
+
+        assert_eq!(auto.on_measurement(&cadence(0.0), now + 60 * SECOND), None);
     }
 
     #[test]
@@ -344,7 +417,10 @@ mod tests {
         let mut auto = AutoPause::default();
         let now = not_pedalling_since_the_start(&mut auto, &cadence(0.0));
 
-        assert_eq!(auto.on_measurement(&cadence(0.0), now), Some(Command::Pause));
+        assert_eq!(
+            auto.on_measurement(&cadence(0.0), now),
+            Some(Command::Pause)
+        );
         // Still running: the pause never arrived.
         assert_eq!(auto.on_measurement(&cadence(0.0), now + SECOND), None);
         assert_eq!(
@@ -397,7 +473,10 @@ mod tests {
 
         auto.on_rider_command(&Command::Pause, now + STOPPED_AFTER);
 
-        assert_eq!(auto.on_measurement(&cadence(0.0), now + STOPPED_AFTER), None);
+        assert_eq!(
+            auto.on_measurement(&cadence(0.0), now + STOPPED_AFTER),
+            None
+        );
         auto.on_phase(Phase::Paused);
         assert!(!auto.waits_for_pedalling());
     }
@@ -452,7 +531,10 @@ mod tests {
         let mut auto = AutoPause::default();
         let now = not_pedalling_since_the_start(&mut auto, &cadence(5.0));
 
-        assert_eq!(auto.on_measurement(&cadence(5.0), now), Some(Command::Pause));
+        assert_eq!(
+            auto.on_measurement(&cadence(5.0), now),
+            Some(Command::Pause)
+        );
     }
 
     #[test]

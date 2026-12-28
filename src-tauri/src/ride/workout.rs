@@ -2,11 +2,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use thiserror::Error;
-use tokio::sync::broadcast::{self, error::RecvError};
-use tokio::sync::mpsc::{self, error::TrySendError};
-use tokio::sync::{watch, Mutex};
-use tokio::time::Instant;
 use fiets_ftms::gatt::GattPeripheral;
 use fiets_workout::{
     intensity::Intensity,
@@ -18,8 +13,13 @@ use fiets_workout::{
     target::{Target, TargetSink},
     workout_parser::Workout,
 };
+use thiserror::Error;
+use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::mpsc::{self, error::TrySendError};
+use tokio::sync::{watch, Mutex};
+use tokio::time::Instant;
 
-use super::auto_pause::AutoPause;
+use super::auto_pause::{is_rest, AutoPause};
 use super::recordings::Recordings;
 use super::trainer::{Trainer, TrainerEvent};
 
@@ -433,7 +433,8 @@ impl ProgressPublisher {
  *   hears it.
  * - Pauses and resumes the workout when the rider does that on the trainer, and passes on
  *   those they make in the app: `AutoPause` hears of both first.
- * - Starts it once the rider pedals, and pauses it while they don't (`AutoPause`).
+ * - Starts it once the rider pedals, and pauses it while they don't, except in a rest
+ *   (`AutoPause`).
  *
  * Ends on a terminal phase, or when the runner is gone, which is published as stopped.
  */
@@ -451,9 +452,13 @@ async fn follow_workout(
     } = followed;
     let mut auto_pause = AutoPause::default();
     loop {
-        let mut current = WorkoutProgress::from(&*status.borrow_and_update());
+        let (mut current, resting) = {
+            let status = status.borrow_and_update();
+            (WorkoutProgress::from(&*status), is_rest(&status))
+        };
         let phase = current.phase;
         auto_pause.on_phase(phase);
+        auto_pause.on_rest(resting, Instant::now());
         current.waits_for_pedalling = auto_pause.waits_for_pedalling();
         current.waits_to_start = auto_pause.waits_to_start();
         progress.publish(workout, current);
@@ -557,7 +562,6 @@ fn send(commands: &mpsc::Sender<Command>, command: Command) {
 mod tests {
     use std::time::Duration;
 
-    use tokio::time::{sleep, timeout};
     use fiets_workout::{
         record::{Measurement, RecordEnd, TrainerMeasurement},
         runner::PAUSE_TARGET,
@@ -565,6 +569,7 @@ mod tests {
         testing::{MemoryJournal, RecordingSink},
         workout_parser::Block,
     };
+    use tokio::time::{sleep, timeout};
 
     use super::*;
     use crate::ride::auto_pause::START_GRACE;
@@ -1010,6 +1015,45 @@ mod tests {
             assert!(stopped.waits_for_pedalling);
             assert!(!stopped.waits_to_start);
             assert_eq!(sink.last(), Some(PAUSE_TARGET));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rest_runs_on_without_pedalling_and_the_next_block_pauses() {
+        guard(async {
+            let rest = Block::SteadyState {
+                duration_ms: 30_000,
+                power: 0.0,
+                cadence: None,
+            };
+            let state = selected(vec![steady(10), rest, steady(60)]).await;
+            let measurements = broadcast::channel(16).0;
+            let recordings = recorder_on(MemoryJournal::new(), measurements.clone());
+            state.start(200, trainer(), &recordings).await.unwrap();
+            let mut progress = state.progress_changes();
+            wait_for_phase(&mut progress, Phase::Running).await;
+
+            // Off the seconds, so no measurement falls on a block's start.
+            sleep(Duration::from_millis(500)).await;
+            for second in 0..42 {
+                let rpm = if second < 9 { 90.0 } else { 0.0 };
+                measurements.send(pedalling(rpm)).unwrap();
+                sleep(Duration::from_secs(1)).await;
+                assert_eq!(
+                    state.progress().unwrap().phase,
+                    Phase::Running,
+                    "{second} s"
+                );
+            }
+
+            for _ in 0..2 {
+                measurements.send(pedalling(0.0)).unwrap();
+                sleep(Duration::from_secs(1)).await;
+            }
+            let paused = state.progress().unwrap();
+            assert_eq!(paused.phase, Phase::Paused);
+            assert!(paused.waits_for_pedalling);
         })
         .await;
     }
