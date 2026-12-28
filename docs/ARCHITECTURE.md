@@ -353,7 +353,7 @@ the uploads, and the frontend reloads them.
 | Question | Decision | Why |
 |---|---|---|
 | What is uploaded | Every ride started since connecting; older ones when the rider asks | Connecting shouldn't flood the account with the history; one button covers the rest. |
-| Upload format | FIT, written by `fiets-workout` (a record per second, pauses as timer events, indoor cycling) | What intervals.icu reads best, compact, and no dependency. |
+| Upload format | FIT, written by `fiets-workout` (a record per second, pauses as timer events, the workout's steps with their targets, a lap per step ridden, indoor cycling) | What intervals.icu reads best, compact, and no dependency. |
 | Upload duplicates | The queue row says uploaded; intervals.icu also recognizes the same file | A retry after a lost answer finds the activity already there. |
 | A ride for a plan | Uploaded with the plan's event as `paired_event_id` | intervals.icu marks its planned workout done. |
 | Workouts both ways | As .zwo: Fiets writes one (`to_zwo`) and lists events with `ext=zwo` | One format Fiets already parses; one call lists the calendar with its workouts (the default rate limit is 100 calls a day per rider). |

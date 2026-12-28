@@ -31,7 +31,7 @@ Only if you choose to connect your intervals.icu account, Fiets:
 - reads and writes the planned workouts in your intervals.icu calendar (name, date and the
   workout), to keep them in step with Fiets' calendar,
 - uploads the rides you do from then on, and older ones you choose to upload, as activities (a FIT file with power, cadence, speed,
-  heart rate, the workout's name and your FTP),
+  heart rate, the workout's name, its steps with their targets and when you rode each, and your FTP),
 - sets how hard you said an uploaded ride felt as that activity's perceived exertion (RPE),
   and again when you change it.
 

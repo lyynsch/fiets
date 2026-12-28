@@ -302,7 +302,9 @@ crates/
                    chosen nearest the zone's work share under its cap, endurance around it;
                    outline: the main set chosen; offered_minutes: 15-min steps; catalog.rs:
                    two or three per Zone, ids stored with what is made from them), fit.rs
-                   (encode_activity: a WorkoutRecord as a FIT activity file),
+                   (encode_activity: a WorkoutRecord as a FIT activity file, with the workout's
+                   steps and targets as planned and a lap per step ridden), laps.rs (laps: when the
+                   ride was in which step, the rider's changes and skips made again on a LivePlan),
                    intensity.rs (Intensity: W added to each power target or a % of it),
                    stats.rs (RideStats::of a WorkoutRecord: distance, average/max/normalized
                    power, IF, TSS, kJ, heart rate, cadence; per second of workout time, a value
